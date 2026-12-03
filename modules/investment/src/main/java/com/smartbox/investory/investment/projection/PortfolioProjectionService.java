@@ -366,26 +366,12 @@ public class PortfolioProjectionService {
                     nz(row.getAmount()),
                     decimal(row.getAmountInPortfolioBaseCurrency()),
                     row.getPortfolioConversionStatus(),
-                    accountFlowAmount(row, parseCategory(row.getNormalizedCategory())),
                     performanceFlowAmount(row, parseCategory(row.getNormalizedCategory())),
                     decimal(row.getAmountInAccountCurrency()),
                     row.getAccountConversionStatus(),
                     row.getDate(),
                     row.getComment()))
         .toList();
-  }
-
-  private static BigDecimal accountFlowAmount(
-      NormalizedCashOperationRepository.NormalizedCashOperationRow row,
-      NormalizedCategory category) {
-    if (row.getAccountFlowAmountInPortfolioBaseCurrency() != null) {
-      return decimal(row.getAccountFlowAmountInPortfolioBaseCurrency());
-    }
-    return switch (category) {
-      case EXTERNAL_DEPOSIT, EXTERNAL_WITHDRAWAL, INTERNAL_TRANSFER_IN, INTERNAL_TRANSFER_OUT ->
-          decimal(row.getAmountInPortfolioBaseCurrency());
-      default -> null;
-    };
   }
 
   private static BigDecimal performanceFlowAmount(
@@ -848,7 +834,6 @@ public class PortfolioProjectionService {
             normalized,
             amountBase,
             amountAccountCurrency,
-            normalized.accountFlowAmountInPortfolioBaseCurrency(),
             normalized.performanceFlowAmountInPortfolioBaseCurrency(),
             cashOnlyAccounts.contains(normalized.accountId()));
 
@@ -1053,9 +1038,8 @@ public class PortfolioProjectionService {
           BigDecimal costBase = acc.costBase.compareTo(EPSILON) > 0 ? acc.costBase : ZERO;
           BigDecimal unrealizedProfit = marketValue.subtract(costBase);
           /*
-           * Canonical account profit is the equity bridge after the account boundary flows stored
-           * on this row. This keeps the persisted fact provable from account_daily alone; provider
-           * P/L and the detailed cash-operation classifications remain diagnostics/components.
+           * Persist the same performance flows used in the equity bridge. Account funding
+           * allocations remain available directly from the normalized cash ledger.
            */
           BigDecimal accountBoundaryFlow = acc.deposits.subtract(acc.withdrawals);
           BigDecimal dailyProfit =
@@ -1233,7 +1217,6 @@ public class PortfolioProjectionService {
       BigDecimal amount,
       BigDecimal amountInPortfolioBaseCurrency,
       String portfolioConversionStatus,
-      BigDecimal accountFlowAmountInPortfolioBaseCurrency,
       BigDecimal performanceFlowAmountInPortfolioBaseCurrency,
       BigDecimal amountInAccountCurrency,
       String accountConversionStatus,
@@ -1484,7 +1467,6 @@ public class PortfolioProjectionService {
   private static final class AccountMonthAccumulator {
     BigDecimal deposits = ZERO;
     BigDecimal withdrawals = ZERO;
-    BigDecimal performanceFlow = ZERO;
     BigDecimal buys = ZERO;
     BigDecimal sells = ZERO;
     BigDecimal dividends = ZERO;
@@ -1503,19 +1485,15 @@ public class PortfolioProjectionService {
         CanonicalNormalizedCashOperation normalized,
         BigDecimal amountBase,
         BigDecimal amountAccountCurrency,
-        BigDecimal accountFlowAmountInPortfolioBaseCurrency,
         BigDecimal performanceFlowAmountInPortfolioBaseCurrency,
         boolean cashOnlyAccount) {
       cashDeltaAccountCurrency = cashDeltaAccountCurrency.add(amountAccountCurrency);
-      if (accountFlowAmountInPortfolioBaseCurrency != null) {
-        if (accountFlowAmountInPortfolioBaseCurrency.signum() >= 0) {
-          deposits = deposits.add(accountFlowAmountInPortfolioBaseCurrency);
-        } else {
-          withdrawals = withdrawals.subtract(accountFlowAmountInPortfolioBaseCurrency);
-        }
-      }
       if (performanceFlowAmountInPortfolioBaseCurrency != null) {
-        performanceFlow = performanceFlow.add(performanceFlowAmountInPortfolioBaseCurrency);
+        if (performanceFlowAmountInPortfolioBaseCurrency.signum() >= 0) {
+          deposits = deposits.add(performanceFlowAmountInPortfolioBaseCurrency);
+        } else {
+          withdrawals = withdrawals.subtract(performanceFlowAmountInPortfolioBaseCurrency);
+        }
       }
       switch (normalized.normalizedCategory()) {
         case EXTERNAL_DEPOSIT:
@@ -1583,7 +1561,6 @@ public class PortfolioProjectionService {
            * fake investment loss or gain in account_daily and every monthly aggregate above it.
            */
           if (cashOnlyAccount) {
-            performanceFlow = performanceFlow.add(amountBase);
             if (normalized.normalizedCategory() == NormalizedCategory.TRADE_PURCHASE) {
               withdrawals = withdrawals.add(amountBase.abs());
             } else {

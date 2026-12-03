@@ -40,6 +40,9 @@ Reporting keeps three flow concepts separate:
 - performance flow: only external funding and genuine tracked-account transfers that must be removed
   from account-level investment performance. `INTERNAL_BOOKKEEPING`, `FX_CONVERSION`, and ambiguous
   `CORRECTION` rows are not performance flow by default.
+  The daily account projection stores these boundary flows in `account_daily.deposits` and
+  `account_daily.withdrawals` and uses them for daily profit and return. Account funding continues
+  to come from the normalized ledger.
 
 The dashboard Accounts popup's Net deposit column shows account funding. Its total sums the
 displayed accounts' funding in portfolio base currency, including signed transfers. It does not

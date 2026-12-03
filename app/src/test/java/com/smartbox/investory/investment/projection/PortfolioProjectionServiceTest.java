@@ -2130,6 +2130,61 @@ class PortfolioProjectionServiceTest {
     rebookedPurchase.setSymbol("VHYD");
     rebookedPurchase.setDate(day2);
 
+    var normalizedBookkeeping =
+        org.mockito.Mockito.spy(
+            normalizedRow(
+                2L,
+                90000001L,
+                "USD",
+                "USD",
+                "USD",
+                "SUBACCOUNT_TRANSFER",
+                "INTERNAL_BOOKKEEPING",
+                null,
+                6044.12,
+                6044.12,
+                6044.12,
+                bookkeeping.getComment(),
+                day2.toLocalDate()));
+    org.mockito.Mockito.doReturn(6044.12)
+        .when(normalizedBookkeeping)
+        .getAccountFlowAmountInPortfolioBaseCurrency();
+    org.mockito.Mockito.doReturn(0.0)
+        .when(normalizedBookkeeping)
+        .getPerformanceFlowAmountInPortfolioBaseCurrency();
+    when(normalizedCashOperationRepository.findAllDetailedByAccountIdIn(any()))
+        .thenReturn(
+            List.of(
+                normalizedRow(
+                    1L,
+                    90000001L,
+                    "USD",
+                    "USD",
+                    "USD",
+                    "DEPOSIT",
+                    "EXTERNAL_DEPOSIT",
+                    null,
+                    10000.0,
+                    10000.0,
+                    10000.0,
+                    null,
+                    day1.toLocalDate()),
+                normalizedBookkeeping,
+                normalizedRow(
+                    3L,
+                    90000001L,
+                    "USD",
+                    "USD",
+                    "USD",
+                    "STOCK_PURCHASE",
+                    "TRADE_PURCHASE",
+                    "VHYD",
+                    -6044.12,
+                    -6044.12,
+                    -6044.12,
+                    null,
+                    day2.toLocalDate())));
+
     when(accountRepository.findAll()).thenReturn(List.of(account(90000001L, CurrencyType.USD)));
     when(openedPositionRepository.findOpen()).thenReturn(List.of());
     when(closedPositionRepository.findClosed()).thenReturn(List.of());
@@ -2155,6 +2210,9 @@ class PortfolioProjectionServiceTest {
             .findFirst()
             .orElseThrow();
 
+    assertEquals(0.0, rebookingDay.getDeposits().doubleValue(), 0.0001);
+    assertEquals(0.0, rebookingDay.getWithdrawals().doubleValue(), 0.0001);
+    assertEquals(0.0, rebookingDay.getDailyReturn(), 0.0001);
     assertEquals(10000.0, rebookingDay.getEquity(), 0.0001);
     assertEquals(0.0, rebookingDay.getDailyProfitAmount(), 0.0001);
   }
