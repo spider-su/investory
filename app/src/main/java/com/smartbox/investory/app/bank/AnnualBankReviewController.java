@@ -94,7 +94,10 @@ public class AnnualBankReviewController {
     model.addAttribute("totals", new TreeMap<>(report.totals()));
     model.addAttribute("normalized", normalized);
     model.addAttribute("incompleteApprovals", approvals.history(profileId, year, authentication));
-    model.addAttribute("canApproveIncomplete", canWrite && approvals.canApprove(year, coverage));
+    boolean hasIncompleteCoverage = canWrite && approvals.hasIncompleteCoverage(year, coverage);
+    boolean openDraft = hasIncompleteCoverage && approvals.hasDraft(profileId, year);
+    model.addAttribute("canApproveIncomplete", openDraft);
+    model.addAttribute("incompleteApprovalNeedsDraft", hasIncompleteCoverage && !openDraft);
     if (canWrite) {
       var planningTotals =
           portfolio.localCurrency() == portfolio.baseCurrency()
@@ -152,7 +155,8 @@ public class AnnualBankReviewController {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
     checkWrite(profileId, authentication);
-    var coverage = coverage(profileId, reviewYear(year));
+    var period = reviewYear(year);
+    var coverage = coverage(profileId, period);
     var report = report(profileId, year, coverage);
     var normalized = normalize(portfolio(profileId).baseCurrency(), report);
     var classifications =
@@ -179,7 +183,9 @@ public class AnnualBankReviewController {
             normalized.totals(),
             normalized.unavailable(),
             classifications,
-            statementIds));
+            statementIds,
+            ledger.statementCoverageWindows(
+                profileId, period.atDay(1), period.atDay(period.length()))));
     return redirect(profileId, year);
   }
 

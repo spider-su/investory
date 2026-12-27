@@ -95,6 +95,30 @@ public class BankStatementLedger {
         profileId);
   }
 
+  @Transactional(readOnly = true)
+  public List<CoverageWindow> statementCoverageWindows(
+      long profileId, LocalDate from, LocalDate through) {
+    return jdbc.query(
+        """
+        SELECT a.id AS account_id, s.id AS statement_id,
+               GREATEST(s.period_start, ?) AS covered_from, LEAST(s.period_end, ?) AS covered_through
+        FROM investory.bank_ledger_account a
+        JOIN investory.bank_ledger_statement s ON s.account_id = a.id
+        WHERE a.profile_id = ? AND s.period_end >= ? AND s.period_start <= ?
+        ORDER BY a.id, s.period_start, s.id
+        """,
+        (rs, index) ->
+            new CoverageWindow(
+                rs.getLong("account_id"), rs.getLong("statement_id"),
+                rs.getObject("covered_from", LocalDate.class),
+                    rs.getObject("covered_through", LocalDate.class)),
+        from,
+        through,
+        profileId,
+        from,
+        through);
+  }
+
   public List<LedgerTransaction> transactions(long profileId, LocalDate from, LocalDate through) {
     return jdbc.query(
         """
@@ -243,6 +267,9 @@ public class BankStatementLedger {
   }
 
   public record Account(long id, String externalAccountId, String currency) {}
+
+  public record CoverageWindow(
+      long accountId, long statementId, LocalDate from, LocalDate through) {}
 
   public record LedgerTransaction(
       long statementId, int sourceOrdinal, ExternalBankTransaction transaction) {}

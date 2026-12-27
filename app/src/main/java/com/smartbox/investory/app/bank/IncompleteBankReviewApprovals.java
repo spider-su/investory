@@ -1,10 +1,9 @@
 package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.config.AuthorizationService;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.CoverageWindow;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Totals;
-import com.smartbox.investory.retirement.api.RetirementTimelineApi;
-import com.smartbox.investory.retirement.api.model.PlanningYearStatus;
 import com.smartbox.investory.ui.retirement.simulation.IncompleteBankReviewReader;
 import java.time.Clock;
 import java.time.Instant;
@@ -25,39 +24,43 @@ public class IncompleteBankReviewApprovals implements IncompleteBankReviewReader
   private final JdbcTemplate jdbc;
   private final ObjectMapper json;
   private final AuthorizationService authorization;
-  private final RetirementTimelineApi timeline;
   private final Clock clock;
 
   public IncompleteBankReviewApprovals(
-      JdbcTemplate jdbc,
-      ObjectMapper json,
-      AuthorizationService authorization,
-      RetirementTimelineApi timeline,
-      Clock clock) {
+      JdbcTemplate jdbc, ObjectMapper json, AuthorizationService authorization, Clock clock) {
     this.jdbc = jdbc;
     this.json = json;
     this.authorization = authorization;
-    this.timeline = timeline;
     this.clock = clock;
   }
 
-  boolean canApprove(int year, Map<Long, Integer> coverage) {
+  boolean hasIncompleteCoverage(int year, Map<Long, Integer> coverage) {
     return year < Year.now(clock).getValue()
-        && coverage.values().stream().anyMatch(days -> days > 0);
+        && coverage.values().stream().anyMatch(days -> days > 0)
+        && coverage.values().stream().anyMatch(days -> days < Year.of(year).length());
+  }
+
+  boolean hasDraft(long profileId, int year) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            """
+        SELECT EXISTS (SELECT 1 FROM investory.retirement_planning_years
+                       WHERE portfolio_id = ? AND planning_year = ? AND status = 'DRAFT')
+        """,
+            Boolean.class,
+            profileId,
+            year));
   }
 
   void approve(long profileId, int year, String reason, Authentication actor, Evidence evidence) {
-    if (!canApprove(year, evidence.coverage())) {
+    if (!hasIncompleteCoverage(year, evidence.coverage())) {
       throw new ResponseStatusException(
           HttpStatus.UNPROCESSABLE_ENTITY,
-          "Approval requires a historical year with statement evidence");
+          "Approval requires a historical year with incomplete statement coverage");
     }
     if (reason.isBlank() || reason.length() > 500) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "Enter an incomplete coverage reason (up to 500 characters)");
-    }
-    if (timeline.createHistoricalDraft(profileId, year).status() != PlanningYearStatus.DRAFT) {
-      throw new ResponseStatusException(HttpStatus.CONFLICT, "Reopen this Planning year first");
     }
     int inserted =
         jdbc.update(
@@ -143,12 +146,14 @@ public class IncompleteBankReviewApprovals implements IncompleteBankReviewReader
       Totals normalizedTotals,
       String normalizationUnavailable,
       Map<Kind, Long> classifications,
-      List<Long> bookingStatementIds) {
+      List<Long> bookingStatementIds,
+      List<CoverageWindow> coverageWindows) {
     public Evidence {
       coverage = Map.copyOf(coverage);
       bookedTotals = Map.copyOf(bookedTotals);
       classifications = Map.copyOf(classifications);
       bookingStatementIds = List.copyOf(bookingStatementIds);
+      coverageWindows = List.copyOf(coverageWindows);
     }
   }
 }

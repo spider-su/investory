@@ -104,9 +104,10 @@
       </form>
     </section>
   </div>
-  <section class="my-3" id="incomplete-approvals" th:if="${canApproveIncomplete or !incompleteApprovals.isEmpty()}">
+  <section class="my-3" id="incomplete-approvals" th:if="${canApproveIncomplete or incompleteApprovalNeedsDraft or !incompleteApprovals.isEmpty()}">
     <h2>Incomplete approvals</h2>
     <p>These revisions preserve provisional bank evidence. They do not finalize Planning, change actuals, or update a Retirement plan.</p>
+    <p th:if="${incompleteApprovalNeedsDraft}">Open or reopen the historical draft from <a th:href="@{/portfolios/{profileId}/simulation(profileId=${profileId})}">Planning</a> before approving incomplete coverage.</p>
     <form method="post" th:if="${canApproveIncomplete}"
         th:action="@{/portfolios/{profileId}/annual-bank-review/{year}/approve-incomplete(profileId=${profileId},year=${year})}">
       <label class="form-label" for="bank-incomplete-reason">What coverage is missing?</label>
@@ -119,6 +120,10 @@
       <p th:text="${'Approved by ' + approval.approvedBy + ' at ' + approval.approvedAt}"></p>
       <ul>
         <li th:each="coverageEntry : ${approval.evidence.coverage}" th:text="${'Account ' + coverageEntry.key + ': ' + coverageEntry.value + ' of ' + daysInReviewYear + ' days covered'}"></li>
+      </ul>
+      <ul>
+        <li th:each="window : ${approval.evidence.coverageWindows}"
+            th:text="|Account ${window.accountId}, statement ${window.statementId}: ${window.from} through ${window.through}|"></li>
       </ul>
       <p th:text="${approval.evidence.unresolvedBookings + ' bookings needed review'}"></p>
       <p>Source: mBank booked transactions, owner classifications and reciprocal transfer matching. Estimates are not actual spending.</p>

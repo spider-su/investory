@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,9 +13,6 @@ import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
-import com.smartbox.investory.retirement.api.RetirementTimelineApi;
-import com.smartbox.investory.retirement.api.model.PastPlanningYear;
-import com.smartbox.investory.retirement.api.model.PlanningYearStatus;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.portfolio.PortfolioContext;
@@ -223,7 +219,7 @@ class FlywayMigrationChainIT {
         assertEquals(totals, missingFx.export(1, 2026, null).getBody());
         review.classify(1, 2026, purchases, "RESET", null, null);
         assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,0,0,true"));
-        ledger.registerAccount(1, "00000000000000000000000001", "PLN");
+        long secondary = ledger.registerAccount(1, "00000000000000000000000001", "PLN");
         review.classify(1, 2026, List.of(statement + ":3"), "ESTIMATED_ALLOCATION", null, null);
         review.classify(1, 2026, List.of(statement + ":2"), "TAX", null, null);
         assertTrue(
@@ -231,19 +227,6 @@ class FlywayMigrationChainIT {
                 .exportNormalized(1, 2026, null)
                 .getBody()
                 .contains("2026,PLN,-5.00,0,0,5.00,-5.00,true"));
-        var timeline = mock(RetirementTimelineApi.class);
-        var draft = mock(PastPlanningYear.class);
-        when(draft.status()).thenReturn(PlanningYearStatus.DRAFT);
-        when(timeline.createHistoricalDraft(1L, 2025))
-            .thenAnswer(
-                call -> {
-                  jdbc.update(
-                      """
-              INSERT INTO investory.retirement_planning_years (portfolio_id, planning_year, status)
-              VALUES (1, 2025, 'DRAFT') ON CONFLICT DO NOTHING
-              """);
-                  return draft;
-                });
         var owner = new TestingAuthenticationToken("synthetic-reviewer", "unused");
         when(authorization.canReadScoped(1L, owner)).thenReturn(true);
         when(authorization.canWriteScoped(1L, owner)).thenReturn(true);
@@ -252,7 +235,6 @@ class FlywayMigrationChainIT {
                 jdbc,
                 new ObjectMapper(),
                 authorization,
-                timeline,
                 Clock.fixed(Instant.parse("2026-07-01T00:00:00Z"), ZoneOffset.UTC));
         var approvingReview =
             new AnnualBankReviewController(
@@ -263,24 +245,71 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 approvals);
-        ledger.importStatement(
-            1,
-            account,
-            start.minusYears(1),
-            end.minusYears(1),
-            csv.replace("2026-", "2025-").getBytes(cp1250));
+        long bookedStatement =
+            ledger.importStatement(
+                1,
+                account,
+                start.minusYears(1),
+                end.minusYears(1),
+                csv.replace("2026-", "2025-").getBytes(cp1250));
+        long emptyStatement =
+            ledger.importStatement(
+                1,
+                secondary,
+                start.minusYears(1),
+                end.minusYears(1),
+                """
+            #Waluta;PLN
+            #Saldo pocz\u0105tkowe;50,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+            #Liczba operacji;0
+            #Suma uzna\u0144;0,00
+            #Suma obci\u0105\u017ce\u0144;0,00
+            #Saldo ko\u0144cowe;50,00
+            """
+                    .getBytes(cp1250));
         assertThrows(
             ResponseStatusException.class,
             () -> approvingReview.approveIncomplete(1, 2025, "Missing statements", null));
+        assertEquals(
+            409,
+            assertThrows(
+                    ResponseStatusException.class,
+                    () -> approvingReview.approveIncomplete(1, 2025, "Missing statements", owner))
+                .getStatusCode()
+                .value());
+        assertEquals(
+            0,
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.retirement_planning_years WHERE portfolio_id=1 AND planning_year=2025",
+                Integer.class));
+        jdbc.update(
+            """
+            INSERT INTO investory.retirement_planning_years (portfolio_id, planning_year, status, state)
+            VALUES (1, 2025, 'DRAFT', '{"synthetic":"unchanged"}')
+            """);
         approvingReview.approveIncomplete(1, 2025, "Missing statements", owner);
         var first = approvals.history(1, 2025, owner).getFirst();
         assertEquals("Missing statements", first.reason());
         assertEquals("synthetic-reviewer", first.approvedBy());
         assertEquals(31, first.evidence().coverage().get(account));
+        assertEquals(List.of(bookedStatement), first.evidence().bookingStatementIds());
+        assertEquals(
+            List.of(
+                new BankStatementLedger.CoverageWindow(
+                    account, bookedStatement, start.minusYears(1), end.minusYears(1)),
+                new BankStatementLedger.CoverageWindow(
+                    secondary, emptyStatement, start.minusYears(1), end.minusYears(1))),
+            first.evidence().coverageWindows());
         assertEquals(3, first.evidence().unresolvedBookings());
         assertEquals(
             new BigDecimal("-5.00"), first.evidence().bookedTotals().get("PLN").cashChange());
         assertTrue(approvals.history(2, 2025, owner).isEmpty());
+        assertEquals(
+            "unchanged",
+            jdbc.queryForObject(
+                "SELECT state->>'synthetic' FROM investory.retirement_planning_years WHERE portfolio_id=1 AND planning_year=2025",
+                String.class));
         assertEquals(
             "DRAFT",
             jdbc.queryForObject(
@@ -288,7 +317,19 @@ class FlywayMigrationChainIT {
                 String.class));
         approvingReview.approveIncomplete(1, 2025, "Still missing statements", owner);
         assertEquals(first, approvals.history(1, 2025, owner).getLast());
-        verify(timeline, never()).closeHistoricalDraft(1L, 2025);
+        jdbc.update(
+            """
+            UPDATE investory.retirement_planning_years SET status='CLOSED'
+            WHERE portfolio_id=1 AND planning_year=2025
+            """);
+        assertEquals(
+            409,
+            assertThrows(
+                    ResponseStatusException.class,
+                    () -> approvingReview.approveIncomplete(1, 2025, "Already closed", owner))
+                .getStatusCode()
+                .value());
+        assertEquals(2, approvals.history(1, 2025, owner).size());
         try (Statement sql = connection.createStatement()) {
           var savepoint = connection.setSavepoint();
           assertThrows(
