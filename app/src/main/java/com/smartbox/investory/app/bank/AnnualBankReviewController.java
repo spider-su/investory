@@ -1,9 +1,11 @@
 package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.Evidence;
+import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.NormalizationExclusion;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Breakdown;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
@@ -17,13 +19,17 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.Year;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,6 +40,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -70,29 +77,38 @@ public class AnnualBankReviewController {
   }
 
   @GetMapping
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public String review(
       @PathVariable long profileId,
       @PathVariable int year,
+      @ModelAttribute("filter") ReviewFilter filter,
       Authentication authentication,
       Model model) {
     checkRead(profileId, authentication);
     var period = reviewYear(year);
+    filter.validate();
     var rows = rows(profileId);
     var accounts = ledger.accounts(profileId);
     var coverage = coverage(profileId, period);
     var report = report(year, rows, decisions(profileId), uncoveredAccounts(accounts, coverage));
     var unresolved = report.needsReview().size();
     var portfolio = portfolio(profileId);
-    var normalized = normalize(portfolio.baseCurrency(), report);
+    var exclusions = normalizationExclusions(profileId, period);
+    var normalized = normalize(portfolio.baseCurrency(), report, exclusions.keySet());
     boolean canWrite = authorization.canWriteScoped(profileId, authentication);
     model.addAttribute("profileId", profileId);
     model.addAttribute("year", year);
     model.addAttribute("accounts", accounts);
     model.addAttribute("coveredDaysByAccount", coverage);
+    model.addAttribute(
+        "bankCoverageWindows",
+        ledger.statementCoverageWindows(profileId, period.atDay(1), period.atDay(period.length())));
     model.addAttribute("daysInReviewYear", period.length());
-    model.addAttribute("totals", new TreeMap<>(report.totals()));
+    model.addAttribute("bankFlows", flowRows(report));
     model.addAttribute("normalized", normalized);
+    model.addAttribute("normalizedExcludedCount", exclusions.size());
+    model.addAttribute("normalizedIncludedCount", report.bookings().size() - exclusions.size());
+    model.addAttribute("bankKinds", Kind.values());
     model.addAttribute("incompleteApprovals", approvals.history(profileId, year, authentication));
     boolean hasIncompleteCoverage = canWrite && approvals.hasIncompleteCoverage(year, coverage);
     boolean openDraft = hasIncompleteCoverage && approvals.hasDraft(profileId, year);
@@ -100,9 +116,9 @@ public class AnnualBankReviewController {
     model.addAttribute("incompleteApprovalNeedsDraft", hasIncompleteCoverage && !openDraft);
     if (canWrite) {
       var planningTotals =
-          portfolio.localCurrency() == portfolio.baseCurrency()
+          portfolio.localCurrency() == portfolio.baseCurrency() && exclusions.isEmpty()
               ? normalized
-              : normalize(portfolio.localCurrency(), report);
+              : normalize(portfolio.localCurrency(), report, Set.of());
       var spending = spending(planningTotals);
       var planningBlocker = planning.blocker(year, coverage, unresolved, spending);
       model.addAttribute("planningBlocker", planningBlocker);
@@ -129,17 +145,19 @@ public class AnnualBankReviewController {
                   var kind = classifications.get(id);
                   return new ReviewRow(
                       id.statementId() + ":" + id.sourceOrdinal(),
+                      row.accountId(),
                       transaction.bookingDate(),
                       transaction.remittanceInformation(),
+                      row.title(),
+                      transaction.counterpartyName(),
+                      transaction.counterpartyAccount(),
+                      row.rawCounterpartyAccount(),
                       transaction.amount().toPlainString(),
                       transaction.currency(),
-                      switch (kind) {
-                        case REVIEW -> "Needs review";
-                        case OWNED_TRANSFER -> "Owned transfer";
-                        case ESTIMATED_ALLOCATION -> "Estimated allocation";
-                        default -> kind.name();
-                      });
+                      kind,
+                      exclusions.get(id));
                 })
+            .filter(filter::includes)
             .toList());
     return "annual-bank-review";
   }
@@ -158,7 +176,8 @@ public class AnnualBankReviewController {
     var period = reviewYear(year);
     var coverage = coverage(profileId, period);
     var report = report(profileId, year, coverage);
-    var normalized = normalize(portfolio(profileId).baseCurrency(), report);
+    var exclusions = normalizationExclusions(profileId, period);
+    var normalized = normalize(portfolio(profileId).baseCurrency(), report, exclusions.keySet());
     var classifications =
         report.bookings().stream()
             .collect(
@@ -185,7 +204,8 @@ public class AnnualBankReviewController {
             classifications,
             statementIds,
             ledger.statementCoverageWindows(
-                profileId, period.atDay(1), period.atDay(period.length()))));
+                profileId, period.atDay(1), period.atDay(period.length())),
+            exclusions.values().stream().toList()));
     return redirect(profileId, year);
   }
 
@@ -203,9 +223,10 @@ public class AnnualBankReviewController {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "Confirm the review coverage first");
     }
-    var coverage = coverage(profileId, reviewYear(year));
+    var period = reviewYear(year);
+    var coverage = coverage(profileId, period);
     var report = report(profileId, year, coverage);
-    var normalized = normalize(portfolio(profileId).localCurrency(), report);
+    var normalized = normalize(portfolio(profileId).localCurrency(), report, Set.of());
     planning.stage(
         profileId,
         year,
@@ -213,7 +234,8 @@ public class AnnualBankReviewController {
         report.needsReview().size(),
         spending(normalized),
         core,
-        discretionary);
+        discretionary,
+        ledger.statementCoverageWindows(profileId, period.atDay(1), period.atDay(period.length())));
     return "redirect:/portfolios/" + profileId + "/simulation/timeline/" + year;
   }
 
@@ -261,23 +283,13 @@ public class AnnualBankReviewController {
       @RequestParam(required = false) String related,
       Authentication authentication) {
     checkWrite(profileId, authentication);
-    Map<EntryId, Integer> owned =
-        rows(profileId).stream()
-            .collect(
-                Collectors.toMap(
-                    row -> new EntryId(row.statementId(), row.sourceOrdinal()),
-                    row -> row.transaction().bookingDate().getYear()));
+    var owned = ownedBookingYears(profileId);
     EntryId original = related == null || related.isBlank() ? null : parseId(related);
     if (original != null && !owned.containsKey(original)) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "Related bank row is not available");
     }
-    var ids = selected.stream().map(AnnualBankReviewController::parseId).distinct().toList();
-    if (ids.isEmpty()
-        || ids.stream().anyMatch(id -> !Integer.valueOf(year).equals(owned.get(id)))) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_REQUEST, "Select rows from this review year");
-    }
+    var ids = selectedInYear(selected, owned, year);
     if (classification.equals("RESET")) {
       for (EntryId id : ids) {
         jdbc.update(
@@ -319,38 +331,86 @@ public class AnnualBankReviewController {
     return redirect(profileId, year);
   }
 
+  @PostMapping("/normalization")
+  @Transactional
+  public String decideNormalization(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam List<String> selected,
+      @RequestParam boolean excluded,
+      @RequestParam(required = false) String normalizationReason,
+      Authentication authentication) {
+    checkWrite(profileId, authentication);
+    var ids = selectedInYear(selected, ownedBookingYears(profileId), year);
+    String reason = normalizationReason == null ? "" : normalizationReason.strip();
+    if (excluded && reason.length() > 500) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use up to 500 characters");
+    }
+    for (var id : ids) {
+      if (excluded) {
+        jdbc.update(
+            """
+            INSERT INTO investory.bank_review_normalization_exclusion
+                (statement_id, source_ordinal, reason)
+            VALUES (?, ?, ?)
+            ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET reason = excluded.reason
+            """,
+            id.statementId(),
+            id.sourceOrdinal(),
+            reason.isEmpty() ? null : reason);
+      } else {
+        jdbc.update(
+            """
+            DELETE FROM investory.bank_review_normalization_exclusion
+            WHERE statement_id = ? AND source_ordinal = ?
+            """,
+            id.statementId(),
+            id.sourceOrdinal());
+      }
+    }
+    return redirect(profileId, year);
+  }
+
   @GetMapping(value = "/totals.csv", produces = "text/csv")
   @Transactional(readOnly = true)
   public ResponseEntity<String> export(
       @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
     checkRead(profileId, authentication);
     var report = report(profileId, year, coverage(profileId, reviewYear(year)));
-    return export(year, report.totals(), "annual-bank-review-" + year);
+    return export(year, report.totals(), "annual-bank-review-" + year, "net_booked_cash");
   }
 
   @GetMapping(value = "/normalized.csv", produces = "text/csv")
-  @Transactional(readOnly = true)
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ResponseEntity<String> exportNormalized(
       @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
     checkRead(profileId, authentication);
+    var period = reviewYear(year);
     var normalized =
         normalize(
             portfolio(profileId).baseCurrency(),
-            report(profileId, year, coverage(profileId, reviewYear(year))));
+            report(profileId, year, coverage(profileId, period)),
+            normalizationExclusions(profileId, period).keySet());
     if (normalized.totals() == null) {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, normalized.unavailable());
     }
     return export(
         year,
         Map.of(normalized.currency().name(), normalized.totals()),
-        "annual-bank-review-" + year + "-normalized");
+        "annual-bank-review-" + year + "-normalized",
+        "net_reviewed_cash");
   }
 
   private static ResponseEntity<String> export(
-      int year, Map<String, AnnualBankCashFlows.Totals> totals, String filename) {
+      int year,
+      Map<String, AnnualBankCashFlows.Totals> totals,
+      String filename,
+      String cashColumn) {
     var csv =
         new StringBuilder(
-            "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n");
+            "year,currency,"
+                + cashColumn
+                + ",classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n");
     new TreeMap<>(totals)
         .forEach(
             (currency, total) ->
@@ -384,7 +444,8 @@ public class AnnualBankReviewController {
     return normalized.totals() == null ? null : normalized.totals().spending();
   }
 
-  private NormalizedReview normalize(CurrencyType currency, AnnualBankCashFlows.Report report) {
+  private NormalizedReview normalize(
+      CurrencyType currency, AnnualBankCashFlows.Report report, Set<EntryId> excluded) {
     if (report.bookings().isEmpty())
       return new NormalizedReview(currency, null, "No booked transactions");
     try {
@@ -401,11 +462,55 @@ public class AnnualBankReviewController {
                 }
                 return fx.convertToBaseCurrency(
                     entry.amount(), currency, source, entry.bookingDate());
-              }),
+              },
+              excluded),
           null);
     } catch (CurrencyConversionUnavailableException e) {
       return new NormalizedReview(currency, null, e.getMessage());
     }
+  }
+
+  private Map<EntryId, Integer> ownedBookingYears(long profileId) {
+    return rows(profileId).stream()
+        .collect(
+            Collectors.toMap(
+                row -> new EntryId(row.statementId(), row.sourceOrdinal()),
+                row -> row.transaction().bookingDate().getYear()));
+  }
+
+  private static List<EntryId> selectedInYear(
+      List<String> selected, Map<EntryId, Integer> owned, int year) {
+    var ids = selected.stream().map(AnnualBankReviewController::parseId).distinct().toList();
+    if (ids.isEmpty()
+        || ids.stream().anyMatch(id -> !Integer.valueOf(year).equals(owned.get(id)))) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Select rows from this review year");
+    }
+    return ids;
+  }
+
+  private Map<EntryId, NormalizationExclusion> normalizationExclusions(long profileId, Year year) {
+    return jdbc.query(
+        """
+        SELECT e.statement_id, e.source_ordinal, e.reason
+        FROM investory.bank_review_normalization_exclusion e
+        JOIN investory.bank_ledger_transaction t USING (statement_id, source_ordinal)
+        JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
+        JOIN investory.bank_ledger_account a ON a.id = s.account_id
+        WHERE a.profile_id = ? AND t.booking_date BETWEEN ? AND ?
+        ORDER BY t.booking_date, e.statement_id, e.source_ordinal
+        """,
+        rs -> {
+          var exclusions = new LinkedHashMap<EntryId, NormalizationExclusion>();
+          while (rs.next()) {
+            var id = new EntryId(rs.getLong("statement_id"), rs.getInt("source_ordinal"));
+            exclusions.put(id, new NormalizationExclusion(id, rs.getString("reason")));
+          }
+          return exclusions;
+        },
+        profileId,
+        year.atDay(1),
+        year.atDay(year.length()));
   }
 
   private List<BankStatementLedger.LedgerTransaction> rows(long profileId) {
@@ -516,13 +621,80 @@ public class AnnualBankReviewController {
     return "redirect:/portfolios/" + profileId + "/annual-bank-review/" + year;
   }
 
+  private static List<FlowRow> flowRows(AnnualBankCashFlows.Report report) {
+    var rows = new ArrayList<FlowRow>();
+    report
+        .annualBreakdowns()
+        .forEach((currency, totals) -> rows.add(new FlowRow("Annual", currency, totals)));
+    report
+        .averageMonthlyBreakdowns()
+        .forEach((currency, totals) -> rows.add(new FlowRow("Annual / 12", currency, totals)));
+    report
+        .monthlyBreakdowns()
+        .forEach(
+            month ->
+                rows.add(new FlowRow(month.month().toString(), month.currency(), month.flows())));
+    return List.copyOf(rows);
+  }
+
+  public record FlowRow(String period, String currency, Breakdown flows) {}
+
   public record ReviewRow(
       String key,
+      long accountId,
       LocalDate bookingDate,
       String description,
+      String title,
+      String counterpartyName,
+      String counterpartyAccount,
+      String rawCounterpartyAccount,
       String amount,
       String currency,
-      String classification) {}
+      Kind kind,
+      NormalizationExclusion exclusion) {
+    public String classification() {
+      return switch (kind) {
+        case REVIEW -> "Needs review";
+        case OWNED_TRANSFER -> "Owned transfer";
+        case ESTIMATED_ALLOCATION -> "Estimated allocation";
+        default -> kind.name();
+      };
+    }
+  }
+
+  public record ReviewFilter(
+      @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+      @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate through,
+      Long accountId,
+      Kind kind,
+      String counterparty,
+      String description,
+      Boolean unresolved) {
+    void validate() {
+      if (from != null && through != null && from.isAfter(through)) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid booking date range");
+      }
+    }
+
+    boolean includes(ReviewRow row) {
+      return (from == null || !row.bookingDate().isBefore(from))
+          && (through == null || !row.bookingDate().isAfter(through))
+          && (accountId == null || row.accountId() == accountId)
+          && (kind == null || row.kind() == kind)
+          && (!Boolean.TRUE.equals(unresolved) || row.kind() == Kind.REVIEW)
+          && (contains(row.description(), description) || contains(row.title(), description))
+          && (contains(row.counterpartyName(), counterparty)
+              || contains(row.counterpartyAccount(), counterparty)
+              || contains(row.rawCounterpartyAccount(), counterparty));
+    }
+
+    private static boolean contains(String value, String filter) {
+      return filter == null
+          || filter.isBlank()
+          || value != null
+              && value.toLowerCase(Locale.ROOT).contains(filter.strip().toLowerCase(Locale.ROOT));
+    }
+  }
 
   public record NormalizedReview(
       CurrencyType currency, AnnualBankCashFlows.Totals totals, String unavailable) {}

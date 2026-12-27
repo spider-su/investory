@@ -28,29 +28,36 @@ Broker file adapters (`importing.ibkr` and `importing.xtb`) are registered here 
 import audit, and canonical ledger writes; the adapter boundary keeps those responsibilities out
 of the integrations module.
 
-The mBank parser accepts CP1250 semicolon CSV with booking and operation dates, signed amounts,
-per-row balances, and statement totals. It rejects unreconciled statements and returns rows in file
-order (including identical rows), along with a SHA-256 of the original bytes. The bank ledger
-stores reconciled statements against a profile-owned account and explicitly supplied inclusive
-booking period. Importing the same file for the same account and period is a no-op. Different
+The mBank parser accepts CP1250 semicolon CSV with quoted fields, booking and operation dates,
+signed amounts, per-row balances, and flat or structured counts and totals. It rejects
+unreconciled statements and returns rows in file order (including identical rows), along with a
+SHA-256 of the original bytes. Importing the same file for the same account is a no-op. Different
 files with overlapping periods are refused rather than guessing which rows duplicate, and
 adjacent statements must reconcile at their shared boundary. The ledger never rewrites source
 statement or transaction evidence.
 
 Profile links to the Annual Bank Review. Profile owners can register an account, import a
-statement, and classify or reset selected rows without changing the ledger. For each registered
-account, coverage counts the days inside imported statement periods within the selected calendar
-year; it cannot establish whether every owned account was registered. The review shows booked cash
-separately from classified income and spending and exports provisional totals per currency.
-Normalized totals use the portfolio base currency and the canonical neutral FX rate for each
-booking date. If any booking cannot be converted, only the original-currency totals are available.
-Unmatched or ambiguous transactions stay in review. Adjustments link to a spending
-row and affect spending in their own booking year, not in the original booking year.
+statement, and classify or reset selected rows without changing the ledger. New mBank uploads
+must declare the selected account, its currency, and an inclusive period in the CSV. The ledger
+stores the description, title, counterparty name and account separately. Coverage counts only
+file-verified days inside the selected calendar year. Older, manually dated bookings remain
+visible but do not establish coverage or bypass overlap checks. Coverage cannot establish whether
+every owned account was registered. The review shows signed factual annual and monthly cash flows
+in their original currencies, plus annual totals divided by twelve. This average does not forecast missing
+months. Exceptional cash is separate from ordinary income and spending; all rows still affect
+net booked cash. Booking filters affect the displayed selection, not the annual totals or matching.
+
+Normalized review totals use the portfolio base currency and canonical neutral FX at each
+included booking date. An owner can exclude or restore selected rows with an optional reason.
+This changes only normalized review totals, never the ledger, classification, factual export,
+or the booked-spending basis for Planning. If any included booking cannot be converted, the
+normalized totals are unavailable. Unmatched or ambiguous transactions stay in review.
+Adjustments link to spending and affect their own booking year, not the original booking year.
 An owner can mark an outgoing allocation to a registered account with no statement coverage
 as estimated spending. A uniquely matched reciprocal booking replaces the estimate with an
 owned transfer. If statement coverage arrives without a unique match, the allocation goes back
-to review. Estimates never enter classified or Planning spending; tax payments and refunds are
-reported separately as signed net tax paid.
+to review. Estimates never enter classified or Planning spending. The annual summary CSV and
+normalized view report net tax paid (payments positive, net refunds negative).
 
 Management contracts must not depend on persistence or provider implementations. Notification
 application code must not depend directly on Telegram.

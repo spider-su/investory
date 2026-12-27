@@ -29,7 +29,7 @@ class AnnualBankReviewControllerTest {
             ledger, jdbc, mock(AuthorizationService.class), portfolios, fx, planning, approvals);
     var file = new MockMultipartFile("file", new byte[0]);
 
-    assertThatThrownBy(() -> controller.review(71, 2025, null, new ConcurrentModel()))
+    assertThatThrownBy(() -> controller.review(71, 2025, null, null, new ConcurrentModel()))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.upload(71, 2025, 33, file, null))
@@ -39,6 +39,9 @@ class AnnualBankReviewControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.stagePlanningDraft(71, 2025, null, null, true, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(() -> controller.decideNormalization(71, 2025, null, true, null, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     verifyNoInteractions(ledger, jdbc, portfolios, fx, planning, approvals);

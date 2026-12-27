@@ -2,6 +2,7 @@ package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.CoverageWindow;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Totals;
 import com.smartbox.investory.ui.retirement.simulation.IncompleteBankReviewReader;
@@ -138,6 +139,8 @@ public class IncompleteBankReviewApprovals implements IncompleteBankReviewReader
   public record Approval(
       long revision, Instant approvedAt, String approvedBy, String reason, Evidence evidence) {}
 
+  public record NormalizationExclusion(EntryId id, String reason) {}
+
   public record Evidence(
       Map<Long, Integer> coverage,
       int unresolvedBookings,
@@ -147,13 +150,16 @@ public class IncompleteBankReviewApprovals implements IncompleteBankReviewReader
       String normalizationUnavailable,
       Map<Kind, Long> classifications,
       List<Long> bookingStatementIds,
-      List<CoverageWindow> coverageWindows) {
+      List<CoverageWindow> coverageWindows,
+      List<NormalizationExclusion> normalizationExclusions) {
     public Evidence {
       coverage = Map.copyOf(coverage);
       bookedTotals = Map.copyOf(bookedTotals);
       classifications = Map.copyOf(classifications);
       bookingStatementIds = List.copyOf(bookingStatementIds);
       coverageWindows = List.copyOf(coverageWindows);
+      normalizationExclusions =
+          normalizationExclusions == null ? List.of() : List.copyOf(normalizationExclusions);
     }
   }
 }

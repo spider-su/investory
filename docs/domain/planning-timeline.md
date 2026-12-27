@@ -127,15 +127,18 @@ one-off expenses affect that year's funding gap, not the reserve floor.
 
 The Annual Bank Review can stage core and discretionary spending in a historical draft after the
 owner confirms account scope and supplies a split that sums to booked spending in Planning's
-canonical local currency, converted at each booking date. This
-requires full statement coverage for registered accounts, no unresolved bookings and usable FX.
+canonical local currency, converted at each booking date. Normalized review exclusions do not
+remove spending from that staging basis. Staging requires verified full statement coverage for
+registered accounts, no unresolved bookings and usable FX.
 Staging does not close the year or rebaseline a retirement plan; review and closure still use the
-normal Planning Timeline completeness rules.
+normal Planning Timeline completeness rules. The staged spending notes identify the verified
+statement windows so the closed revision retains the spending source.
 
 When historical statement coverage is incomplete and at least one statement is present, the
 owner can approve a provisional bank revision with a reason. The revision freezes
 registered-account coverage and the contributing statement date ranges, booked and normalized totals
-(or why normalization was unavailable), and the classification evidence. It is linked to an
+(or why normalization was unavailable), classification evidence, and the normalized exclusions in
+effect at approval. It is linked to an
 existing open historical Planning year and visible there, but does not create a year, stage spending, close Planning,
 or feed historical actuals or Retirement. Later imports and approvals do not rewrite it.
 

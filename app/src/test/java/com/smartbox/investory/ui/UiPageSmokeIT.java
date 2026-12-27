@@ -11,6 +11,7 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Tracing;
 import com.microsoft.playwright.assertions.PlaywrightAssertions;
+import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.FilePayload;
 import com.microsoft.playwright.options.SelectOption;
 import com.smartbox.investory.testsupport.FastDatabaseTest;
@@ -87,11 +88,11 @@ class UiPageSmokeIT extends FastDatabaseTest {
                   "synthetic.csv",
                   "text/csv",
                   """
-              #Waluta;PLN
               #Za okres:
               2025-01-01;2025-01-31
               #Na rachunku:
               00000000000000000000000000
+              #Waluta;PLN
               #Saldo pocz\u0105tkowe;50,00
               #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta
               2025-01-02;2025-01-03;Synthetic purchase;-5,00;45,00;MT00 AAAA 0000 0000 0000 0000 0000 000
@@ -116,7 +117,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .isVisible();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("form[action$='/decisions'] tbody");
-      assertThat(booked.textContent()).contains("Synthetic purchase", "Needs review");
+      assertThat(booked.textContent())
+          .contains("Synthetic purchase", "Needs review", "MT00 AAAA 0000 0000 0000 0000 0000 000");
       page.locator("input[name='selected']").check();
       page.locator("select[name='classification']").selectOption("SPENDING");
       page.getByText("Apply to selected rows", new Page.GetByTextOptions().setExact(true)).click();
@@ -127,6 +129,32 @@ class UiPageSmokeIT extends FastDatabaseTest {
       var normalized = page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
       assertThat(Files.readString(normalized.path()))
           .contains("2025,PLN,-5.00000000,0,5.00000000,0,0,true");
+
+      page.locator("input[name='description']").fill("not a match");
+      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
+          .click();
+      PlaywrightAssertions.assertThat(booked.locator("tr")).hasCount(0);
+      page.locator("input[name='description']").fill("synthetic");
+      page.locator("select[name='kind']").selectOption("SPENDING");
+      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
+          .click();
+      PlaywrightAssertions.assertThat(booked.locator("tr")).hasCount(1);
+      page.locator("input[name='selected']").check();
+      page.locator("input[name='normalizationReason']").fill("One-off synthetic purchase");
+      page.getByRole(
+              AriaRole.BUTTON,
+              new Page.GetByRoleOptions().setName("Exclude from normalized totals"))
+          .click();
+      PlaywrightAssertions.assertThat(booked).containsText("One-off synthetic purchase");
+      PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+      var factualAfterExclusion =
+          page.waitForDownload(() -> page.getByText("Export totals CSV").click());
+      assertThat(Files.readString(factualAfterExclusion.path()))
+          .contains("2025,PLN,-5.00,0,5.00,0,0,true");
+      var normalizedAfterExclusion =
+          page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
+      assertThat(Files.readString(normalizedAfterExclusion.path()))
+          .contains("2025,PLN,0,0,0,0,0,true");
 
       page.locator("#bank-incomplete-reason").fill("Only January is covered");
       var approved =
@@ -141,6 +169,13 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(approved.status()).isEqualTo(302);
       PlaywrightAssertions.assertThat(page.locator("#incomplete-approvals details").first())
           .containsText("Only January is covered");
+      page.locator("input[name='selected']").check();
+      page.getByRole(
+              AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Restore to normalized totals"))
+          .click();
+      PlaywrightAssertions.assertThat(booked).not().containsText("One-off synthetic purchase");
+      PlaywrightAssertions.assertThat(page.locator("#incomplete-approvals details").first())
+          .containsText("One-off synthetic purchase");
       page.getByText("Open the linked Planning year").click();
       PlaywrightAssertions.assertThat(page.getByText("Only January is covered")).isVisible();
       PlaywrightAssertions.assertThat(

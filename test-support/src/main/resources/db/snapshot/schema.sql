@@ -4358,7 +4358,7 @@ CREATE TABLE investory.bank_review_decision (
     related_statement_id bigint,
     related_source_ordinal integer,
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY ((ARRAY['REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying])::text[])) = (related_statement_id IS NOT NULL))),
-    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying])::text[])))
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying])::text[])))
 );
 
 --
@@ -4388,6 +4388,18 @@ ALTER TABLE investory.bank_review_incomplete_approval ALTER COLUMN revision ADD 
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
+);
+
+
+--
+-- Name: bank_review_normalization_exclusion; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_normalization_exclusion (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    reason text,
+    CONSTRAINT bank_review_normalization_exclusion_reason_check CHECK (((reason IS NULL) OR ((length(reason) >= 1) AND (length(reason) <= 500))))
 );
 
 
@@ -10028,6 +10040,14 @@ COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning
 
 
 --
+-- Data for Name: bank_review_normalization_exclusion; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_normalization_exclusion (statement_id, source_ordinal, reason) FROM stdin;
+\.
+
+
+--
 -- Data for Name: benchmark_monthly_closes; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
@@ -11112,6 +11132,14 @@ ALTER TABLE ONLY investory.bank_review_decision
 
 ALTER TABLE ONLY investory.bank_review_incomplete_approval
     ADD CONSTRAINT bank_review_incomplete_approval_pkey PRIMARY KEY (revision);
+
+
+--
+-- Name: bank_review_normalization_exclusion bank_review_normalization_exclusion_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_normalization_exclusion
+    ADD CONSTRAINT bank_review_normalization_exclusion_pkey PRIMARY KEY (statement_id, source_ordinal);
 
 
 --
@@ -12803,6 +12831,14 @@ ALTER TABLE ONLY investory.bank_review_decision
 
 ALTER TABLE ONLY investory.bank_review_incomplete_approval
     ADD CONSTRAINT bank_review_incomplete_approval_portfolio_id_planning_year_fkey FOREIGN KEY (portfolio_id, planning_year) REFERENCES investory.retirement_planning_years(portfolio_id, planning_year) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_review_normalization_exclusion bank_review_normalization_excl_statement_id_source_ordinal_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_normalization_exclusion
+    ADD CONSTRAINT bank_review_normalization_excl_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
 
 
 --

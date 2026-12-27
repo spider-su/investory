@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
+import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
 import com.smartbox.investory.config.AuthorizationService;
@@ -171,13 +172,13 @@ class FlywayMigrationChainIT {
         assertEquals("Receipt", firstBooking.title());
         assertEquals("Synthetic Store", firstBooking.transaction().counterpartyName());
         assertEquals(new BigDecimal("45.00"), firstBooking.balanceAfter());
-        jdbc.update(
         assertEquals(
             "MT00AAAA" + "0".repeat(23),
             ledger.transactions(1, start, end).get(1).transaction().counterpartyAccount());
         assertEquals(
             "MT00 AAAA 0000 0000 0000 0000 0000 000",
             ledger.transactions(1, start, end).get(1).rawCounterpartyAccount());
+        jdbc.update(
             """
             INSERT INTO investory.bank_ledger_statement
                 (account_id, source_sha256, period_start, period_end, opening_balance,
@@ -210,11 +211,12 @@ class FlywayMigrationChainIT {
                 planning,
                 unusedApprovals);
         var reviewModel = new ExtendedModelMap();
-        review.review(1, 2026, null, reviewModel);
+        var unfiltered = new ReviewFilter(null, null, null, null, null, null, null);
+        review.review(1, 2026, unfiltered, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
         assertEquals(365, reviewModel.getAttribute("daysInReviewYear"));
         var priorYear = new ExtendedModelMap();
-        review.review(1, 2024, null, priorYear);
+        review.review(1, 2024, unfiltered, null, priorYear);
         assertEquals(Map.of(account, 0), priorYear.getAttribute("coveredDaysByAccount"));
         assertEquals(366, priorYear.getAttribute("daysInReviewYear"));
         var purchases = List.of(statement + ":1", statement + ":3");
@@ -224,7 +226,18 @@ class FlywayMigrationChainIT {
             "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n"
                 + "2026,PLN,-5.00,0,5.00,0,0,true\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
-        assertEquals(totals, review.exportNormalized(1, 2026, null).getBody());
+        String normalizedTotals = totals.replace("net_booked_cash", "net_reviewed_cash");
+        assertEquals(normalizedTotals, review.exportNormalized(1, 2026, null).getBody());
+        assertThrows(
+            ResponseStatusException.class,
+            () -> review.decideNormalization(1, 2025, purchases, true, null, null));
+        review.decideNormalization(1, 2026, purchases, true, null, null);
+        assertEquals(totals, review.export(1, 2026, null).getBody());
+        assertTrue(
+            review
+                .exportNormalized(1, 2026, null)
+                .getBody()
+                .contains("2026,PLN,5.00,0,-5.00,0,0,true"));
         var localCurrencyReview =
             new AnnualBankReviewController(
                 ledger,
@@ -237,10 +250,20 @@ class FlywayMigrationChainIT {
                 unusedApprovals);
         var core = new BigDecimal("1.00");
         var discretionary = new BigDecimal("0.25");
-        assertEquals(totals, localCurrencyReview.exportNormalized(1, 2026, null).getBody());
         localCurrencyReview.stagePlanningDraft(1, 2026, core, discretionary, true, null);
         verify(planning)
-            .stage(1L, 2026, Map.of(account, 31), 0, new BigDecimal("1.2500"), core, discretionary);
+            .stage(
+                1L,
+                2026,
+                Map.of(account, 31),
+                0,
+                new BigDecimal("1.2500"),
+                core,
+                discretionary,
+                List.of(new BankStatementLedger.CoverageWindow(account, statement, start, end)));
+        review.decideNormalization(1, 2026, purchases, false, null, null);
+        assertEquals(
+            normalizedTotals, localCurrencyReview.exportNormalized(1, 2026, null).getBody());
         var missingFx =
             new AnnualBankReviewController(
                 ledger,
