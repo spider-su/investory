@@ -4350,11 +4350,11 @@ CREATE TABLE investory.bank_ledger_transaction (
 CREATE TABLE investory.bank_review_decision (
     statement_id bigint NOT NULL,
     source_ordinal integer NOT NULL,
-    kind character varying(16) NOT NULL,
+    kind character varying(20) NOT NULL,
     related_statement_id bigint,
     related_source_ordinal integer,
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY ((ARRAY['REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying])::text[])) = (related_statement_id IS NOT NULL))),
-    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying])::text[])))
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying])::text[])))
 );
 
 

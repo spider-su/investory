@@ -121,10 +121,10 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
 
       var export = page.waitForDownload(() -> page.getByText("Export totals CSV").click());
-      assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,true");
+      assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,0,0,true");
       var normalized = page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
       assertThat(Files.readString(normalized.path()))
-          .contains("2025,PLN,-5.00000000,0,5.00000000,true");
+          .contains("2025,PLN,-5.00000000,0,5.00000000,0,0,true");
     }
   }
 

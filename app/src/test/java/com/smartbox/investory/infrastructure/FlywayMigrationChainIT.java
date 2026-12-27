@@ -122,10 +122,10 @@ class FlywayMigrationChainIT {
             """
             #Waluta;PLN
             #Saldo pocz\u0105tkowe;50,00
-            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
-            2026-01-02;2026-01-03;Purchase;-5,00;45,00
-            2026-01-02;2026-01-03;Cancellation;5,00;50,00
-            2026-01-02;2026-01-03;Purchase;-5,00;45,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001
+            2026-01-02;2026-01-03;Cancellation;5,00;50,00;
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001
             #Liczba operacji;3
             #Suma uzna\u0144;5,00
             #Suma obci\u0105\u017ce\u0144;-10,00
@@ -173,8 +173,8 @@ class FlywayMigrationChainIT {
         review.classify(1, 2026, purchases, "SPENDING", null, null);
         review.classify(1, 2026, List.of(statement + ":2"), "REVERSAL", statement + ":1", null);
         String totals =
-            "year,currency,net_booked_cash,classified_income,net_classified_spending,provisional\r\n"
-                + "2026,PLN,-5.00,0,5.00,true\r\n";
+            "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n"
+                + "2026,PLN,-5.00,0,5.00,0,0,true\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
         assertEquals(totals, review.exportNormalized(1, 2026, null).getBody());
         var localCurrencyReview =
@@ -208,7 +208,15 @@ class FlywayMigrationChainIT {
         assertEquals(422, unavailable.getStatusCode().value());
         assertEquals(totals, missingFx.export(1, 2026, null).getBody());
         review.classify(1, 2026, purchases, "RESET", null, null);
-        assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,true"));
+        assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,0,0,true"));
+        ledger.registerAccount(1, "00000000000000000000000001", "PLN");
+        review.classify(1, 2026, List.of(statement + ":3"), "ESTIMATED_ALLOCATION", null, null);
+        review.classify(1, 2026, List.of(statement + ":2"), "TAX", null, null);
+        assertTrue(
+            review
+                .exportNormalized(1, 2026, null)
+                .getBody()
+                .contains("2026,PLN,-5.00,0,0,5.00,-5.00,true"));
         try (Statement sql = connection.createStatement()) {
           assertThrows(
               SQLException.class,

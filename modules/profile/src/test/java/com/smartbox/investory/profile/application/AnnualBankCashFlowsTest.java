@@ -1,7 +1,9 @@
 package com.smartbox.investory.profile.application;
 
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.ESTIMATED_ALLOCATION;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REFUND;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.SPENDING;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.TAX;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -12,9 +14,52 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
+  @Test
+  void keepsEstimatedAllocationsSeparateAndSuppressesThemWhenTheOwnedAccountHasEvidence() {
+    var allocation = entry(1, "main", "secondary", "2026-01-02", "-100");
+    var incoming = entry(2, "secondary", "main", "2026-01-02", "100");
+    var purchase = entry(3, "secondary", null, "2026-01-04", "-70");
+    var decisions =
+        Map.of(
+            allocation.id(), new Decision(ESTIMATED_ALLOCATION, null),
+            purchase.id(), new Decision(SPENDING, null));
+
+    var estimate =
+        AnnualBankCashFlows.review(2026, List.of(allocation), decisions, Set.of("secondary"));
+    var observed =
+        AnnualBankCashFlows.review(
+            2026, List.of(purchase, incoming, allocation), decisions, Set.of());
+    var ambiguous =
+        AnnualBankCashFlows.review(2026, List.of(allocation, purchase), decisions, Set.of());
+
+    assertThat(estimate.totals().get("PLN").estimatedSpending()).isEqualByComparingTo("100");
+    assertThat(estimate.totals().get("PLN").spending()).isZero();
+    assertThat(observed.totals().get("PLN").estimatedSpending()).isZero();
+    assertThat(observed.totals().get("PLN").spending()).isEqualByComparingTo("70");
+    assertThat(observed.needsReview()).isEmpty();
+    assertThat(ambiguous.needsReview()).containsExactly(allocation.id());
+  }
+
+  @Test
+  void keepsSignedTaxPaymentsAndRefundsOutOfSpendingAndIncome() {
+    var payment = entry(1, "main", null, "2026-01-02", "-120");
+    var refund = entry(2, "main", null, "2026-02-02", "45");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(payment, refund),
+            Map.of(payment.id(), new Decision(TAX, null), refund.id(), new Decision(TAX, null)));
+
+    var totals = report.totals().get("PLN");
+    assertThat(totals.cashChange()).isEqualByComparingTo("-75");
+    assertThat(totals.tax()).isEqualByComparingTo("75");
+    assertThat(totals.spending()).isZero();
+    assertThat(totals.income()).isZero();
+  }
 
   @Test
   void excludesUniquelyMatchedOwnedTransfersInBothBookingYears() {

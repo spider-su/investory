@@ -28,13 +28,15 @@
   <p th:text="${unresolvedCount + ' rows need review'}">0 rows need review</p>
   <div class="table-responsive">
     <table class="table">
-      <thead><tr><th>Currency</th><th>Net booked cash</th><th>Classified income</th><th>Net classified spending</th></tr></thead>
+      <thead><tr><th>Currency</th><th>Net booked cash</th><th>Classified income</th><th>Net classified spending</th><th>Estimated spending</th><th>Net tax paid</th></tr></thead>
       <tbody>
       <tr th:each="total : ${totals}">
         <td th:text="${total.key}">PLN</td>
         <td th:text="${total.value.cashChange.toPlainString()}">0.00</td>
         <td th:text="${total.value.income.toPlainString()}">0.00</td>
         <td th:text="${total.value.spending.toPlainString()}">0.00</td>
+        <td th:text="${total.value.estimatedSpending.toPlainString()}">0.00</td>
+        <td th:text="${total.value.tax.toPlainString()}">0.00</td>
       </tr>
       </tbody>
     </table>
@@ -48,6 +50,10 @@
     <dd th:text="${normalized.totals.income.toPlainString() + ' ' + normalized.currency}"></dd>
     <dt>Net classified spending</dt>
     <dd th:text="${normalized.totals.spending.toPlainString() + ' ' + normalized.currency}"></dd>
+    <dt>Estimated spending (not included in classified spending)</dt>
+    <dd th:text="${normalized.totals.estimatedSpending.toPlainString() + ' ' + normalized.currency}"></dd>
+    <dt>Net tax paid</dt>
+    <dd th:text="${normalized.totals.tax.toPlainString() + ' ' + normalized.currency}"></dd>
   </dl>
   <section th:if="${bankCanWrite}" class="mb-4">
     <h2>Planning Timeline</h2>
@@ -120,6 +126,8 @@
         <select class="form-select" name="classification">
           <option value="INCOME">Income</option>
           <option value="SPENDING">Spending</option>
+          <option value="ESTIMATED_ALLOCATION">Estimate: allocation to an uncovered owned account</option>
+          <option value="TAX">Tax payment or refund</option>
           <option value="REFUND">Refund</option>
           <option value="REIMBURSEMENT">Reimbursement</option>
           <option value="REVERSAL">Reversal</option>

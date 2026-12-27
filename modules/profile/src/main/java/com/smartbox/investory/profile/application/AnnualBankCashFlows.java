@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -24,6 +25,14 @@ public final class AnnualBankCashFlows {
 
   public static Report review(
       int year, Collection<Entry> source, Map<EntryId, Decision> decisions) {
+    return review(year, source, decisions, Set.of());
+  }
+
+  public static Report review(
+      int year,
+      Collection<Entry> source,
+      Map<EntryId, Decision> decisions,
+      Set<String> ownedAccountsWithoutCoverage) {
     var rows = source.stream().sorted(BOOKING_ORDER).toList();
     Map<EntryId, Entry> byId =
         rows.stream().collect(Collectors.toUnmodifiableMap(Entry::id, Function.identity()));
@@ -32,11 +41,24 @@ public final class AnnualBankCashFlows {
             .filter(entry -> eligibleTransfer(entry, decisions))
             .collect(Collectors.groupingBy(entry -> TransferKey.of(entry, false)));
     var alreadyRefunded = new HashMap<EntryId, BigDecimal>();
+    var accountsWithBookings =
+        rows.stream()
+            .filter(entry -> entry.bookingDate().getYear() == year)
+            .map(Entry::account)
+            .collect(Collectors.toSet());
     var totals = new TreeMap<String, Totals>();
     var needsReview = new ArrayList<EntryId>();
     var bookings = new ArrayList<ClassifiedBooking>();
     for (Entry entry : rows) {
-      Kind kind = kind(entry, decisions, byId, transferCandidates, alreadyRefunded);
+      Kind kind =
+          kind(
+              entry,
+              decisions,
+              byId,
+              transferCandidates,
+              alreadyRefunded,
+              ownedAccountsWithoutCoverage,
+              accountsWithBookings);
       if (entry.bookingDate().getYear() == year) {
         bookings.add(new ClassifiedBooking(entry, kind));
         totals.compute(
@@ -56,28 +78,39 @@ public final class AnnualBankCashFlows {
       Map<EntryId, Decision> decisions,
       Map<EntryId, Entry> byId,
       Map<TransferKey, List<Entry>> candidates,
-      Map<EntryId, BigDecimal> alreadyRefunded) {
+      Map<EntryId, BigDecimal> alreadyRefunded,
+      Set<String> ownedAccountsWithoutCoverage,
+      Set<String> accountsWithBookings) {
     Decision decision = decisions.get(current.id());
-    if (decision == null) {
-      if (eligibleTransfer(current, decisions)) {
-        var matches = matches(current, candidates);
-        if (matches.size() == 1 && matches(matches.getFirst(), candidates).size() == 1) {
-          return Kind.OWNED_TRANSFER;
-        }
+    if (eligibleTransfer(current, decisions)) {
+      var matches = matches(current, candidates);
+      if (matches.size() == 1 && matches(matches.getFirst(), candidates).size() == 1) {
+        return Kind.OWNED_TRANSFER;
       }
+      if (decision != null
+          && matches.isEmpty()
+          && ownedAccountsWithoutCoverage.contains(current.counterpartyAccount())
+          && !accountsWithBookings.contains(current.counterpartyAccount())) {
+        return Kind.ESTIMATED_ALLOCATION;
+      }
+    }
+    if (decision == null) {
       return Kind.REVIEW;
     }
     return switch (decision.kind()) {
       case INCOME -> current.amount().signum() > 0 ? Kind.INCOME : Kind.REVIEW;
       case SPENDING -> current.amount().signum() < 0 ? Kind.SPENDING : Kind.REVIEW;
+      case TAX -> current.amount().signum() != 0 ? Kind.TAX : Kind.REVIEW;
       case REFUND, REIMBURSEMENT, REVERSAL ->
           adjustment(current, decision, decisions, byId, alreadyRefunded);
-      case OWNED_TRANSFER, REVIEW -> Kind.REVIEW;
+      case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
     };
   }
 
   private static boolean eligibleTransfer(Entry entry, Map<EntryId, Decision> decisions) {
-    return !decisions.containsKey(entry.id())
+    Decision decision = decisions.get(entry.id());
+    return (decision == null
+            || (decision.kind() == Kind.ESTIMATED_ALLOCATION && entry.amount().signum() < 0))
         && entry.counterpartyAccount() != null
         && !entry.account().equals(entry.counterpartyAccount())
         && entry.amount().signum() != 0;
@@ -124,6 +157,8 @@ public final class AnnualBankCashFlows {
   public enum Kind {
     INCOME,
     SPENDING,
+    TAX,
+    ESTIMATED_ALLOCATION,
     REFUND,
     REIMBURSEMENT,
     REVERSAL,
@@ -143,16 +178,32 @@ public final class AnnualBankCashFlows {
 
   public record Decision(Kind kind, EntryId related) {}
 
-  public record Totals(BigDecimal cashChange, BigDecimal income, BigDecimal spending) {
+  public record Totals(
+      BigDecimal cashChange,
+      BigDecimal income,
+      BigDecimal spending,
+      BigDecimal estimatedSpending,
+      BigDecimal tax) {
     private static final Totals ZERO =
-        new Totals(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        new Totals(
+            BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
 
     private Totals record(BigDecimal amount, Kind kind) {
       return switch (kind) {
-        case INCOME -> new Totals(cashChange.add(amount), income.add(amount), spending);
+        case INCOME ->
+            new Totals(
+                cashChange.add(amount), income.add(amount), spending, estimatedSpending, tax);
         case SPENDING, REFUND, REIMBURSEMENT, REVERSAL ->
-            new Totals(cashChange.add(amount), income, spending.subtract(amount));
-        case OWNED_TRANSFER, REVIEW -> new Totals(cashChange.add(amount), income, spending);
+            new Totals(
+                cashChange.add(amount), income, spending.subtract(amount), estimatedSpending, tax);
+        case ESTIMATED_ALLOCATION ->
+            new Totals(
+                cashChange.add(amount), income, spending, estimatedSpending.subtract(amount), tax);
+        case TAX ->
+            new Totals(
+                cashChange.add(amount), income, spending, estimatedSpending, tax.subtract(amount));
+        case OWNED_TRANSFER, REVIEW ->
+            new Totals(cashChange.add(amount), income, spending, estimatedSpending, tax);
       };
     }
   }

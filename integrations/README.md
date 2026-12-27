@@ -46,6 +46,11 @@ Normalized totals use the portfolio base currency and the canonical neutral FX r
 booking date. If any booking cannot be converted, only the original-currency totals are available.
 Unmatched or ambiguous transactions stay in review. Adjustments link to a spending
 row and affect spending in their own booking year, not in the original booking year.
+An owner can mark an outgoing allocation to a registered account with no statement coverage
+as estimated spending. A uniquely matched reciprocal booking replaces the estimate with an
+owned transfer. If statement coverage arrives without a unique match, the allocation goes back
+to review. Estimates never enter classified or Planning spending; tax payments and refunds are
+reported separately as signed net tax paid.
 
 Management contracts must not depend on persistence or provider implementations. Notification
 application code must not depend directly on Telegram.

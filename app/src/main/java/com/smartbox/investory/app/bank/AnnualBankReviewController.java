@@ -75,16 +75,16 @@ public class AnnualBankReviewController {
     checkRead(profileId, authentication);
     var period = reviewYear(year);
     var rows = rows(profileId);
-    var decisions = decisions(profileId);
-    var report = report(year, rows, decisions);
-    var unresolved = Set.copyOf(report.needsReview());
+    var accounts = ledger.accounts(profileId);
     var coverage = coverage(profileId, period);
+    var report = report(year, rows, decisions(profileId), uncoveredAccounts(accounts, coverage));
+    var unresolved = report.needsReview().size();
     var portfolio = portfolio(profileId);
     var normalized = normalize(portfolio.baseCurrency(), report);
     boolean canWrite = authorization.canWriteScoped(profileId, authentication);
     model.addAttribute("profileId", profileId);
     model.addAttribute("year", year);
-    model.addAttribute("accounts", ledger.accounts(profileId));
+    model.addAttribute("accounts", accounts);
     model.addAttribute("coveredDaysByAccount", coverage);
     model.addAttribute("daysInReviewYear", period.length());
     model.addAttribute("totals", new TreeMap<>(report.totals()));
@@ -95,15 +95,20 @@ public class AnnualBankReviewController {
               ? normalized
               : normalize(portfolio.localCurrency(), report);
       var spending = spending(planningTotals);
-      var planningBlocker = planning.blocker(year, coverage, unresolved.size(), spending);
+      var planningBlocker = planning.blocker(year, coverage, unresolved, spending);
       model.addAttribute("planningBlocker", planningBlocker);
       if (planningBlocker == null && spending != null) {
         model.addAttribute("planningSpending", BankReviewPlanningBridge.displayAmount(spending));
         model.addAttribute("planningCurrency", portfolio.localCurrency());
       }
     }
-    model.addAttribute("unresolvedCount", unresolved.size());
+    model.addAttribute("unresolvedCount", unresolved);
     model.addAttribute("bankCanWrite", canWrite);
+    var classifications =
+        report.bookings().stream()
+            .collect(
+                Collectors.toMap(
+                    booking -> booking.entry().id(), AnnualBankCashFlows.ClassifiedBooking::kind));
     model.addAttribute(
         "bankRows",
         rows.stream()
@@ -111,17 +116,20 @@ public class AnnualBankReviewController {
             .map(
                 row -> {
                   var id = new EntryId(row.statementId(), row.sourceOrdinal());
-                  var decision = decisions.get(id);
                   var transaction = row.transaction();
+                  var kind = classifications.get(id);
                   return new ReviewRow(
-                      row.statementId() + ":" + row.sourceOrdinal(),
+                      id.statementId() + ":" + id.sourceOrdinal(),
                       transaction.bookingDate(),
                       transaction.remittanceInformation(),
                       transaction.amount().toPlainString(),
                       transaction.currency(),
-                      unresolved.contains(id)
-                          ? "Needs review"
-                          : decision == null ? "Owned transfer" : decision.kind().name());
+                      switch (kind) {
+                        case REVIEW -> "Needs review";
+                        case OWNED_TRANSFER -> "Owned transfer";
+                        case ESTIMATED_ALLOCATION -> "Estimated allocation";
+                        default -> kind.name();
+                      });
                 })
             .toList());
     return "annual-bank-review";
@@ -142,7 +150,7 @@ public class AnnualBankReviewController {
           HttpStatus.BAD_REQUEST, "Confirm the review coverage first");
     }
     var coverage = coverage(profileId, reviewYear(year));
-    var report = report(year, rows(profileId), decisions(profileId));
+    var report = report(profileId, year, coverage);
     var normalized = normalize(portfolio(profileId).localCurrency(), report);
     planning.stage(
         profileId,
@@ -264,7 +272,7 @@ public class AnnualBankReviewController {
   public ResponseEntity<String> export(
       @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
     checkRead(profileId, authentication);
-    var report = report(year, rows(profileId), decisions(profileId));
+    var report = report(profileId, year, coverage(profileId, reviewYear(year)));
     return export(year, report.totals(), "annual-bank-review-" + year);
   }
 
@@ -276,7 +284,7 @@ public class AnnualBankReviewController {
     var normalized =
         normalize(
             portfolio(profileId).baseCurrency(),
-            report(year, rows(profileId), decisions(profileId)));
+            report(profileId, year, coverage(profileId, reviewYear(year))));
     if (normalized.totals() == null) {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, normalized.unavailable());
     }
@@ -290,7 +298,7 @@ public class AnnualBankReviewController {
       int year, Map<String, AnnualBankCashFlows.Totals> totals, String filename) {
     var csv =
         new StringBuilder(
-            "year,currency,net_booked_cash,classified_income,net_classified_spending,provisional\r\n");
+            "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n");
     new TreeMap<>(totals)
         .forEach(
             (currency, total) ->
@@ -303,6 +311,10 @@ public class AnnualBankReviewController {
                     .append(total.income().toPlainString())
                     .append(',')
                     .append(total.spending().toPlainString())
+                    .append(',')
+                    .append(total.estimatedSpending().toPlainString())
+                    .append(',')
+                    .append(total.tax().toPlainString())
                     .append(",true\r\n"));
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
@@ -384,10 +396,27 @@ public class AnnualBankReviewController {
         profileId);
   }
 
+  private AnnualBankCashFlows.Report report(long profileId, int year, Map<Long, Integer> coverage) {
+    return report(
+        year,
+        rows(profileId),
+        decisions(profileId),
+        uncoveredAccounts(ledger.accounts(profileId), coverage));
+  }
+
+  private static Set<String> uncoveredAccounts(
+      List<BankStatementLedger.Account> accounts, Map<Long, Integer> coverage) {
+    return accounts.stream()
+        .filter(account -> Integer.valueOf(0).equals(coverage.get(account.id())))
+        .map(BankStatementLedger.Account::externalAccountId)
+        .collect(Collectors.toUnmodifiableSet());
+  }
+
   private static AnnualBankCashFlows.Report report(
       int year,
       List<BankStatementLedger.LedgerTransaction> rows,
-      Map<EntryId, Decision> decisions) {
+      Map<EntryId, Decision> decisions,
+      Set<String> uncoveredAccounts) {
     return AnnualBankCashFlows.review(
         year,
         rows.stream()
@@ -403,7 +432,8 @@ public class AnnualBankReviewController {
                       transaction.amount());
                 })
             .toList(),
-        decisions);
+        decisions,
+        uncoveredAccounts);
   }
 
   private static EntryId parseId(String value) {
