@@ -37,6 +37,7 @@ class InvestmentProfileTemplateContractTest {
         .contains("Long-term assets")
         .contains("Income sources")
         .contains("Income YTD")
+        .contains("profile.incomeSummary.brokerageCashYtdDisplay", "Investment result YTD")
         .contains("Annual income:")
         .contains("Annualized return (net)")
         .contains("profile.longTermPlannedIncomeYtdDisplay");

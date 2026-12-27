@@ -31,6 +31,7 @@ public final class ProfileIncomeSummaryFixtures {
         false,
         marketIncome.multiply(new BigDecimal("0.81")),
         marketIncome.multiply(new BigDecimal("0.81")),
-        marketIncome.multiply(new BigDecimal("0.81")).add(longTermIncome));
+        marketIncome.multiply(new BigDecimal("0.81")).add(longTermIncome),
+        null);
   }
 }

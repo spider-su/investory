@@ -44,7 +44,7 @@ class ProfileIncomeCalculatorTest {
 
     var result =
         new ProfileIncomeCalculator(new ProfileCurrencyNormalizer(mock()))
-            .calculate(market, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("143900"));
+            .calculate(market, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("143900"), null);
 
     assertThat(result.investmentIncomeBase()).isEqualByComparingTo("143900");
     assertThat(result.expectedAnnualInvestmentResult()).isEqualByComparingTo("10073");
@@ -70,7 +70,8 @@ class ProfileIncomeCalculatorTest {
 
     var result =
         new ProfileIncomeCalculator(new ProfileCurrencyNormalizer(mock()))
-            .calculate(market, new BigDecimal("200"), BigDecimal.ONE, new BigDecimal("10000"));
+            .calculate(
+                market, new BigDecimal("200"), BigDecimal.ONE, new BigDecimal("10000"), null);
 
     assertThat(result.marketNetIncomeYtd()).isEqualByComparingTo("-250");
     assertThat(result.marketNetAnnualIncome()).isEqualByComparingTo("-500");
@@ -96,7 +97,8 @@ class ProfileIncomeCalculatorTest {
                 market,
                 new BigDecimal("190000"),
                 new BigDecimal("4360000"),
-                new BigDecimal("5000000"));
+                new BigDecimal("5000000"),
+                null);
 
     assertThat(result.marketNetAnnualIncome()).isEqualByComparingTo("62208");
     assertThat(result.combinedNetAnnualIncome()).isEqualByComparingTo("252208");

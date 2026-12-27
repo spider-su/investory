@@ -3,6 +3,7 @@ package com.smartbox.investory.profile.application;
 import com.smartbox.investory.investment.api.portfolio.BrokerageIncomeSnapshot;
 import com.smartbox.investory.investment.api.reporting.InvestmentIncomeSummaryReader.InvestmentIncomeSummary;
 import com.smartbox.investory.profile.api.model.ProfileIncomeSummary;
+import com.smartbox.investory.profile.api.model.ProfileIncomeSummary.BrokerageCashIncome;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.policy.FinancialPolicyDefaults;
 import java.math.BigDecimal;
@@ -50,14 +51,16 @@ final class ProfileIncomeCalculator {
         false,
         marketNetIncomeYtd,
         marketNetAnnualIncome,
-        marketNetAnnualIncome.add(longTermIncome));
+        marketNetAnnualIncome.add(longTermIncome),
+        new BrokerageCashIncome(marketIncome, projectedMarketIncome));
   }
 
   ProfileIncomeSummary calculate(
       InvestmentIncomeSummary market,
       BigDecimal longTermIncome,
       BigDecimal longTermInvestmentValue,
-      BigDecimal totalInvestmentValue) {
+      BigDecimal totalInvestmentValue,
+      BrokerageCashIncome brokerageCashIncome) {
     BigDecimal combined = market.expectedAnnualInvestmentResult().add(longTermIncome);
     BigDecimal marketNetIncomeYtd = netOfProfitTax(market.investmentResultYtd());
     BigDecimal marketNetAnnualIncome = netOfProfitTax(market.expectedAnnualInvestmentResult());
@@ -78,7 +81,8 @@ final class ProfileIncomeCalculator {
         market.available(),
         marketNetIncomeYtd,
         marketNetAnnualIncome,
-        marketNetAnnualIncome.add(longTermIncome));
+        marketNetAnnualIncome.add(longTermIncome),
+        brokerageCashIncome);
   }
 
   private BigDecimal netOfProfitTax(BigDecimal result) {

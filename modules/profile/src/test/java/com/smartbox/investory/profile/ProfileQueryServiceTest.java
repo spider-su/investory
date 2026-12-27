@@ -617,6 +617,12 @@ class ProfileQueryServiceTest {
     assertEquals(
         0,
         new BigDecimal("180").compareTo(profile.incomeSummary().expectedAnnualInvestmentResult()));
+    assertEquals(
+        0, new BigDecimal("110").compareTo(profile.incomeSummary().brokerageCashIncome().ytd()));
+    assertEquals(
+        0,
+        new BigDecimal("264.14473684")
+            .compareTo(profile.incomeSummary().brokerageCashIncome().annualized()));
   }
 
   @Test
