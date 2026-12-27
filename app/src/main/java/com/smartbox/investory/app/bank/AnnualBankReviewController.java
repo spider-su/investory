@@ -128,14 +128,15 @@ public class AnnualBankReviewController {
       }
     }
     model.addAttribute("unresolvedCount", unresolved);
+    model.addAttribute("bookedCount", report.bookings().size());
+    model.addAttribute("unclassifiedOnly", Boolean.TRUE.equals(filter.unresolved()));
     model.addAttribute("bankCanWrite", canWrite);
     var classifications =
         report.bookings().stream()
             .collect(
                 Collectors.toMap(
                     booking -> booking.entry().id(), AnnualBankCashFlows.ClassifiedBooking::kind));
-    model.addAttribute(
-        "bankRows",
+    var matchingRows =
         rows.stream()
             .filter(row -> row.transaction().bookingDate().getYear() == year)
             .map(
@@ -157,8 +158,14 @@ public class AnnualBankReviewController {
                       kind,
                       exclusions.get(id));
                 })
-            .filter(filter::includes)
-            .toList());
+            .filter(filter::matchesDetails)
+            .toList();
+    model.addAttribute("matchingBookingCount", matchingRows.size());
+    model.addAttribute(
+        "matchingUnclassifiedCount",
+        matchingRows.stream().filter(row -> row.kind() == Kind.REVIEW).count());
+    model.addAttribute(
+        "bankRows", matchingRows.stream().filter(filter::matchesClassification).toList());
     return "annual-bank-review";
   }
 
@@ -676,12 +683,15 @@ public class AnnualBankReviewController {
       }
     }
 
-    boolean includes(ReviewRow row) {
+    boolean matchesClassification(ReviewRow row) {
+      Kind effectiveKind = Boolean.TRUE.equals(unresolved) ? Kind.REVIEW : kind;
+      return effectiveKind == null || row.kind() == effectiveKind;
+    }
+
+    boolean matchesDetails(ReviewRow row) {
       return (from == null || !row.bookingDate().isBefore(from))
           && (through == null || !row.bookingDate().isAfter(through))
           && (accountId == null || row.accountId() == accountId)
-          && (kind == null || row.kind() == kind)
-          && (!Boolean.TRUE.equals(unresolved) || row.kind() == Kind.REVIEW)
           && (contains(row.description(), description) || contains(row.title(), description))
           && (contains(row.counterpartyName(), counterparty)
               || contains(row.counterpartyAccount(), counterparty)

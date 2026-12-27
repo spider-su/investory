@@ -1,13 +1,20 @@
 package com.smartbox.investory.app.bank;
 
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REVIEW;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.SPENDING;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
+import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewRow;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
+import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -15,6 +22,26 @@ import org.springframework.ui.ConcurrentModel;
 import org.springframework.web.server.ResponseStatusException;
 
 class AnnualBankReviewControllerTest {
+
+  @Test
+  void unresolvedScopeOverridesConflictingClassificationButKeepsOtherFilters() {
+    var date = LocalDate.of(2025, 1, 3);
+    var unresolved = new ReviewFilter(date, date, 33L, SPENDING, "shop", "purchase", true);
+    var matching =
+        new ReviewRow(
+            "1:1", 33, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null);
+    var differentAccount =
+        new ReviewRow(
+            "1:2", 34, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null);
+    var classified =
+        new ReviewRow(
+            "1:3", 33, date, "Purchase", null, "Shop", null, null, "-5", "PLN", SPENDING, null);
+
+    assertThat(List.of(matching, differentAccount, classified))
+        .filteredOn(unresolved::matchesDetails)
+        .filteredOn(unresolved::matchesClassification)
+        .containsExactly(matching);
+  }
 
   @Test
   void deniesUnownedReadAndImportBeforeTouchingBankData() {
