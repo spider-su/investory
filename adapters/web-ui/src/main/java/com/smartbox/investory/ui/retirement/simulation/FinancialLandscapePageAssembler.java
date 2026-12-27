@@ -2,7 +2,9 @@ package com.smartbox.investory.ui.retirement.simulation;
 
 import com.smartbox.investory.profile.api.model.InvestmentProfile;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
+import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.retirement.api.model.AnnualCostView;
+import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.ui.profile.ProfileClient;
 import com.smartbox.investory.ui.profile.RetirementProfileClient;
 import java.math.BigDecimal;
@@ -17,14 +19,17 @@ public final class FinancialLandscapePageAssembler {
   private final ProfileClient profiles;
   private final RetirementProfileClient retirementProfile;
   private final AnnualCostsClient annualCosts;
+  private final RetirementPresentationApi presentation;
 
   FinancialLandscapePageAssembler(
       ProfileClient profiles,
       RetirementProfileClient retirementProfile,
-      AnnualCostsClient annualCosts) {
+      AnnualCostsClient annualCosts,
+      RetirementPresentationApi presentation) {
     this.profiles = profiles;
     this.retirementProfile = retirementProfile;
     this.annualCosts = annualCosts;
+    this.presentation = presentation;
   }
 
   FinancialLandscapePageView assemble(Long portfolioId) {
@@ -46,21 +51,20 @@ public final class FinancialLandscapePageAssembler {
           annualCosts.load(portfolioId, cost.planId(), cost.year());
       for (var group : costs.groups()) {
         if (group.monthlyAmount() != null && group.monthlyAmount().signum() > 0) {
-          expenseGroups.add(
-              new FinancialLandscapePageView.ExpenseGroupView(group.name(), group.monthlyAmount()));
+          expenseGroups.add(expenseGroup(group.name(), group.monthlyAmount(), currency));
         }
       }
       if (costs.otherMonthlyCosts() != null && costs.otherMonthlyCosts().signum() > 0) {
-        expenseGroups.add(
-            new FinancialLandscapePageView.ExpenseGroupView("Other", costs.otherMonthlyCosts()));
+        expenseGroups.add(expenseGroup("Other", costs.otherMonthlyCosts(), currency));
       }
       if (costs.annualExtras() != null && costs.annualExtras().signum() > 0) {
         expenseGroups.add(
-            new FinancialLandscapePageView.ExpenseGroupView(
+            expenseGroup(
                 "Annual extras",
                 costs
                     .annualExtras()
-                    .divide(BigDecimal.valueOf(12), 8, java.math.RoundingMode.HALF_UP)));
+                    .divide(BigDecimal.valueOf(12), 8, java.math.RoundingMode.HALF_UP),
+                currency));
       }
     }
     return new FinancialLandscapePageView(
@@ -79,6 +83,12 @@ public final class FinancialLandscapePageAssembler {
             ? income.investmentIncomeBase()
             : profile.marketPortfolioValue(),
         expenseGroups);
+  }
+
+  private FinancialLandscapePageView.ExpenseGroupView expenseGroup(
+      String name, BigDecimal amount, CurrencyType currency) {
+    return new FinancialLandscapePageView.ExpenseGroupView(
+        name, presentation.toDisplay(amount, currency));
   }
 
   /** Reuses the Profile page's already-loaded income and annual-cost facts. */
