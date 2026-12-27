@@ -10,6 +10,71 @@ import org.junit.jupiter.api.Test;
 
 class MBankStatementParserTest {
 
+  private static final String STRUCTURED =
+      """
+      #mBank;Historia operacji
+      #Za okres:
+      2026-01-01;2026-01-31
+      #Na rachunku:
+      PL00 0000 0000 0000 0000 0000 0000
+      #Waluta:
+      PLN
+      #Saldo pocz\u0105tkowe:
+      100,00 PLN
+
+      #Data ksi\u0119gowania;#Data operacji;#Opis operacji;#Tytu\u0142;#Nadawca/Odbiorca;#Numer konta;#Kwota;#Saldo po operacji
+      2026-01-03;2026-01-02;Zakup;"Tytu\u0142; ""\u0141\u00f3d\u017a""\";"Sklep \u0141\u00f3d\u017a";PL00 0000 0000 0000 0000 0000 0001;-10,00 PLN;90,00 PLN
+      2026-01-03;2026-01-02;Anulowanie;Zwrot;Sklep;00000000000000000000000001;10,00;100,00 PLN
+      2026-01-03;2026-01-02;Zakup;"Tytu\u0142; ""\u0141\u00f3d\u017a""\";"Sklep \u0141\u00f3d\u017a";PL00 0000 0000 0000 0000 0000 0001;-10,00 PLN;90,00 PLN
+
+      ;;;;#Podsumowanie;Uznania;Obci\u0105\u017cenia;\u0141\u0105cznie
+      ;;;;#Liczba operacji;1;2;3
+      ;;;;#Suma operacji;10,00 PLN;-20,00 PLN;-10,00 PLN
+      ;;;;#Saldo ko\u0144cowe;;;90,00 PLN
+      "Dokument wygenerowany elektronicznie; nie wymaga podpisu."
+      """;
+
+  @Test
+  void parsesStructuredCp1250CrLfExportWithDeclaredCoverageAndSeparateFields() {
+    var statement = new MBankStatementParser().parse(cp1250(STRUCTURED.replace("\n", "\r\n")));
+    assertThat(statement.account()).isEqualTo("00000000000000000000000000");
+    assertThat(statement.from()).isEqualTo(LocalDate.of(2026, 1, 1));
+    assertThat(statement.through()).isEqualTo(LocalDate.of(2026, 1, 31));
+    assertThat(statement.currency()).isEqualTo("PLN");
+    assertThat(statement.closingBalance()).isEqualByComparingTo("90.00");
+    assertThat(statement.transactions()).hasSize(3);
+    assertThat(statement.transactions().getFirst()).isEqualTo(statement.transactions().getLast());
+    var transaction = statement.transactions().getFirst();
+    assertThat(transaction.description()).isEqualTo("Zakup");
+    assertThat(transaction.title()).isEqualTo("Tytu\u0142; \"\u0141\u00f3d\u017a\"");
+    assertThat(transaction.counterpartyName()).isEqualTo("Sklep \u0141\u00f3d\u017a");
+    assertThat(transaction.counterpartyAccount()).isEqualTo("00000000000000000000000001");
+    assertThat(transaction.bookingDate()).isEqualTo(LocalDate.of(2026, 1, 3));
+    assertThat(transaction.operationDate()).isEqualTo(LocalDate.of(2026, 1, 2));
+  }
+
+  @Test
+  void rejectsBookingOutsideDeclaredPeriodEvenWhenBalancesReconcile() {
+    assertThatThrownBy(
+            () ->
+                new MBankStatementParser()
+                    .parse(cp1250(STRUCTURED.replace("2026-01-01;", "2026-01-04;"))))
+        .hasMessageContaining("booking date outside the declared statement period");
+  }
+
+  @Test
+  void rejectsStructuredFooterDisagreementAndMismatchedCurrencySuffix() {
+    var parser = new MBankStatementParser();
+    assertThatThrownBy(() -> parser.parse(cp1250(STRUCTURED.replace("1;2;3", "2;1;3"))))
+        .hasMessageContaining("count");
+    assertThatThrownBy(
+            () -> parser.parse(cp1250(STRUCTURED.replace("-10,00 PLN\n", "-9,00 PLN\n"))))
+        .hasMessageContaining("totals");
+    assertThatThrownBy(
+            () -> parser.parse(cp1250(STRUCTURED.replace("-10,00 PLN;90", "-10,00 USD;90"))))
+        .hasMessageContaining("currency");
+  }
+
   private static final String STATEMENT =
       """
       #mBank;Historia operacji

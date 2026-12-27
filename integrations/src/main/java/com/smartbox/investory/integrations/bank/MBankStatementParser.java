@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -26,24 +27,33 @@ public final class MBankStatementParser {
   private static final String BOOKING = "data ksi\u0119gowania";
   private static final String OPERATION = "data operacji";
   private static final String DESCRIPTION = "opis operacji";
+  private static final String TITLE = "tytu\u0142";
+  private static final String COUNTERPARTY_NAME = "nadawca/odbiorca";
   private static final String COUNTERPARTY_ACCOUNT = "numer konta";
   private static final String AMOUNT = "kwota";
   private static final String BALANCE = "saldo po operacji";
   private static final String CURRENCY = "waluta";
+  private static final String ACCOUNT = "na rachunku";
+  private static final String PERIOD = "za okres";
   private static final String OPENING = "saldo pocz\u0105tkowe";
   private static final String CLOSING = "saldo ko\u0144cowe";
   private static final String COUNT = "liczba operacji";
   private static final String CREDITS = "suma uzna\u0144";
   private static final String DEBITS = "suma obci\u0105\u017ce\u0144";
+  private static final String SUMMARY = "podsumowanie";
+  private static final String SUM = "suma operacji";
   private static final Set<String> REQUIRED_COLUMNS =
       Set.of(BOOKING, OPERATION, DESCRIPTION, AMOUNT, BALANCE);
   private static final Set<String> TOTAL_FIELDS = Set.of(CLOSING, COUNT, CREDITS, DEBITS);
 
   public Statement parse(byte[] source) {
     var rows = new ArrayList<Transaction>();
-    var metadata = new HashMap<String, String>();
+    var metadata = new HashMap<String, List<String>>();
     Map<String, Integer> columns = null;
+    String pending = null;
+    String currency = null;
     boolean footer = false;
+    boolean structured = false;
     try (var reader =
         new CSVReaderBuilder(
                 new InputStreamReader(new ByteArrayInputStream(source), CP1250.newDecoder()))
@@ -51,26 +61,64 @@ public final class MBankStatementParser {
             .build()) {
       String[] row;
       while ((row = reader.readNext()) != null) {
-        if (blank(row)) {
+        int first = 0;
+        while (first < row.length && row[first].isBlank()) {
+          first++;
+        }
+        if (first == row.length) {
           continue;
         }
-        String label = label(row[0]);
-        if (columns == null && (label.equals(BOOKING) || label.equals(OPERATION))) {
-          columns = columns(row);
-        } else if (columns == null || row[0].stripLeading().startsWith("#")) {
-          if (columns != null) {
-            footer = true;
-          }
-          if (label.equals(CURRENCY) || label.equals(OPENING) || TOTAL_FIELDS.contains(label)) {
-            if (row.length < 2 || row[1].isBlank() || metadata.putIfAbsent(label, row[1]) != null) {
-              throw invalid("missing or duplicate statement field: " + label);
+        String label = label(row[first]);
+        if (columns == null) {
+          if (pending != null) {
+            if (row[first].stripLeading().startsWith("#")) {
+              throw invalid("missing statement field: " + pending);
+            }
+            put(metadata, pending, values(row, first));
+            pending = null;
+          } else if (first == 0 && (label.equals(BOOKING) || label.equals(OPERATION))) {
+            columns = columns(row);
+            currency = single(metadata, CURRENCY).strip();
+            if (!currency.matches("[A-Z]{3}")) {
+              throw invalid("invalid currency");
+            }
+          } else if (Set.of(CURRENCY, OPENING, ACCOUNT, PERIOD).contains(label)) {
+            var inline = values(row, first + 1);
+            if (inline.isEmpty()) {
+              pending = label;
+            } else {
+              put(metadata, label, inline);
             }
           }
+        } else if (label.equals(SUMMARY)) {
+          if (footer
+              || !Arrays.stream(row, first + 1, row.length)
+                  .map(MBankStatementParser::label)
+                  .toList()
+                  .equals(List.of("uznania", "obci\u0105\u017cenia", "\u0142\u0105cznie"))) {
+            throw invalid("invalid structured summary header");
+          }
+          structured = true;
+          footer = true;
+        } else if (TOTAL_FIELDS.contains(label) || label.equals(SUM)) {
+          footer = true;
+          var fields =
+              label.equals(CLOSING)
+                  ? values(row, first + 1)
+                  : Arrays.asList(row).subList(first + 1, row.length);
+          put(metadata, label, fields);
+        } else if (metadata.containsKey(CLOSING)
+            && (label.startsWith("dokument wygenerowany")
+                || label.startsWith("dokument sporz\u0105dzony")
+                || label.startsWith("niniejszy dokument"))) {
+          footer = true;
         } else {
-          if (footer || row.length != columns.size()) {
+          if (footer
+              || row.length
+                  <= columns.values().stream().mapToInt(Integer::intValue).max().orElseThrow()) {
             throw invalid("unexpected transaction row width or position");
           }
-          rows.add(transaction(row, columns));
+          rows.add(transaction(row, columns, currency));
         }
       }
     } catch (IOException | CsvValidationException e) {
@@ -79,30 +127,54 @@ public final class MBankStatementParser {
     if (columns == null) {
       throw invalid("missing transaction header");
     }
-    String currency = required(metadata, CURRENCY).strip();
-    if (!currency.matches("[A-Z]{3}")) {
-      throw invalid("invalid currency");
-    }
-    BigDecimal opening = money(required(metadata, OPENING));
-    BigDecimal closing = money(required(metadata, CLOSING));
-    reconcile(rows, metadata, opening, closing);
-    return new Statement(checksum(source), currency, opening, closing, rows);
-  }
-
-  private static boolean blank(String[] row) {
-    for (String cell : row) {
-      if (!cell.isBlank()) {
-        return false;
+    String account = null;
+    if (metadata.containsKey(ACCOUNT)) {
+      account = normalizePolishAccount(single(metadata, ACCOUNT));
+      if (account == null) {
+        throw invalid("invalid declared account");
       }
     }
-    return true;
+    LocalDate from = null;
+    LocalDate through = null;
+    if (metadata.containsKey(PERIOD)) {
+      var period = required(metadata, PERIOD, 2);
+      try {
+        from = LocalDate.parse(period.getFirst().strip());
+        through = LocalDate.parse(period.getLast().strip());
+      } catch (DateTimeParseException e) {
+        throw invalid("invalid declared statement period");
+      }
+      if (from.isAfter(through)) {
+        throw invalid("invalid declared statement period");
+      }
+      for (var row : rows) {
+        if (row.bookingDate().isBefore(from) || row.bookingDate().isAfter(through)) {
+          throw invalid("booking date outside the declared statement period");
+        }
+      }
+    }
+    BigDecimal opening = money(single(metadata, OPENING), currency);
+    BigDecimal closing = money(single(metadata, CLOSING), currency);
+    reconcile(rows, metadata, structured, currency, opening, closing);
+    return new Statement(
+        checksum(source), account, from, through, currency, opening, closing, rows);
+  }
+
+  private static List<String> values(String[] row, int start) {
+    return Arrays.stream(row, start, row.length).filter(cell -> !cell.isBlank()).toList();
+  }
+
+  private static void put(Map<String, List<String>> metadata, String field, List<String> cells) {
+    if (cells.isEmpty() || metadata.putIfAbsent(field, List.copyOf(cells)) != null) {
+      throw invalid("missing or duplicate statement field: " + field);
+    }
   }
 
   private static Map<String, Integer> columns(String[] row) {
     var columns = new HashMap<String, Integer>();
     for (int index = 0; index < row.length; index++) {
       String label = label(row[index]);
-      if (columns.putIfAbsent(label, index) != null) {
+      if (!label.isEmpty() && columns.putIfAbsent(label, index) != null) {
         throw invalid("duplicate transaction column");
       }
     }
@@ -114,23 +186,37 @@ public final class MBankStatementParser {
 
   private static String label(String value) {
     String label = value.strip();
-    return (label.startsWith("#") ? label.substring(1).strip() : label).toLowerCase(Locale.ROOT);
+    if (label.startsWith("#")) {
+      label = label.substring(1).strip();
+    }
+    if (label.endsWith(":")) {
+      label = label.substring(0, label.length() - 1).stripTrailing();
+    }
+    return label.toLowerCase(Locale.ROOT);
   }
 
-  private static Transaction transaction(String[] row, Map<String, Integer> columns) {
+  private static Transaction transaction(
+      String[] row, Map<String, Integer> columns, String currency) {
     try {
       return new Transaction(
           LocalDate.parse(row[columns.get(BOOKING)].strip()),
           LocalDate.parse(row[columns.get(OPERATION)].strip()),
           row[columns.get(DESCRIPTION)],
+          optional(row, columns, TITLE),
+          optional(row, columns, COUNTERPARTY_NAME),
           columns.containsKey(COUNTERPARTY_ACCOUNT)
               ? normalizePolishAccount(row[columns.get(COUNTERPARTY_ACCOUNT)])
               : null,
-          money(row[columns.get(AMOUNT)]),
-          money(row[columns.get(BALANCE)]));
+          money(row[columns.get(AMOUNT)], currency),
+          money(row[columns.get(BALANCE)], currency));
     } catch (DateTimeParseException e) {
       throw invalid("invalid transaction date");
     }
+  }
+
+  private static String optional(String[] row, Map<String, Integer> columns, String field) {
+    Integer index = columns.get(field);
+    return index == null || row[index].isBlank() ? null : row[index];
   }
 
   static String normalizePolishAccount(String value) {
@@ -141,16 +227,26 @@ public final class MBankStatementParser {
     return normalized.matches("[0-9]{26}") ? normalized : null;
   }
 
-  private static String required(Map<String, String> metadata, String field) {
-    String value = metadata.get(field);
-    if (value == null) {
-      throw invalid("missing statement field: " + field);
+  private static List<String> required(Map<String, List<String>> metadata, String field, int size) {
+    var value = metadata.get(field);
+    if (value == null || value.size() != size || value.stream().anyMatch(String::isBlank)) {
+      throw invalid("missing or malformed statement field: " + field);
     }
     return value;
   }
 
-  private static BigDecimal money(String value) {
+  private static String single(Map<String, List<String>> metadata, String field) {
+    return required(metadata, field, 1).getFirst();
+  }
+
+  private static BigDecimal money(String value, String currency) {
     String normalized = value.strip().replace('\u00a0', ' ').replace('\u202f', ' ');
+    if (normalized.matches(".* [A-Z]{3}")) {
+      if (!normalized.endsWith(" " + currency)) {
+        throw invalid("statement amount currency differs from declared currency");
+      }
+      normalized = normalized.substring(0, normalized.length() - 4).stripTrailing();
+    }
     if (!normalized.matches("[+-]?(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+),[0-9]{2}")) {
       throw invalid("invalid statement amount");
     }
@@ -159,36 +255,59 @@ public final class MBankStatementParser {
 
   private static void reconcile(
       List<Transaction> rows,
-      Map<String, String> metadata,
+      Map<String, List<String>> metadata,
+      boolean structured,
+      String currency,
       BigDecimal opening,
       BigDecimal closing) {
-    int declaredCount;
-    try {
-      declaredCount = Integer.parseInt(required(metadata, COUNT).strip());
-    } catch (NumberFormatException e) {
-      throw invalid("invalid transaction count");
-    }
-    if (declaredCount != rows.size()) {
-      throw invalid("transaction count does not match footer");
-    }
+    int creditCount = 0;
     BigDecimal credits = BigDecimal.ZERO;
     BigDecimal debits = BigDecimal.ZERO;
     for (Transaction row : rows) {
       if (row.amount().signum() > 0) {
+        creditCount++;
         credits = credits.add(row.amount());
       } else {
         debits = debits.add(row.amount());
       }
     }
-    if (credits.compareTo(money(required(metadata, CREDITS))) != 0
-        || debits.compareTo(money(required(metadata, DEBITS))) != 0) {
-      throw invalid("transaction totals do not match footer");
+    if (structured) {
+      var counts = required(metadata, COUNT, 3);
+      checkCount(counts.get(0), creditCount);
+      checkCount(counts.get(1), rows.size() - creditCount);
+      checkCount(counts.get(2), rows.size());
+      var amounts = required(metadata, SUM, 3);
+      checkTotal(amounts.get(0), credits, currency);
+      checkTotal(amounts.get(1), debits, currency);
+      checkTotal(amounts.get(2), credits.add(debits), currency);
+    } else {
+      checkCount(single(metadata, COUNT), rows.size());
+      checkTotal(single(metadata, CREDITS), credits, currency);
+      checkTotal(single(metadata, DEBITS), debits, currency);
     }
+
     if (opening.add(credits).add(debits).compareTo(closing) != 0) {
       throw invalid("closing balance does not reconcile");
     }
     if (!balancesMatch(rows, opening) && !balancesMatch(rows.reversed(), opening)) {
       throw invalid("running balance does not reconcile");
+    }
+  }
+
+  private static void checkCount(String value, int expected) {
+    try {
+      if (Integer.parseInt(value.strip()) == expected) {
+        return;
+      }
+    } catch (NumberFormatException e) {
+      throw invalid("invalid transaction count");
+    }
+    throw invalid("transaction count does not match footer");
+  }
+
+  private static void checkTotal(String value, BigDecimal expected, String currency) {
+    if (money(value, currency).compareTo(expected) != 0) {
+      throw invalid("transaction totals do not match footer");
     }
   }
 
@@ -216,6 +335,9 @@ public final class MBankStatementParser {
 
   public record Statement(
       String checksum,
+      String account,
+      LocalDate from,
+      LocalDate through,
       String currency,
       BigDecimal openingBalance,
       BigDecimal closingBalance,
@@ -229,6 +351,8 @@ public final class MBankStatementParser {
       LocalDate bookingDate,
       LocalDate operationDate,
       String description,
+      String title,
+      String counterpartyName,
       String counterpartyAccount,
       BigDecimal amount,
       BigDecimal balanceAfter) {}
