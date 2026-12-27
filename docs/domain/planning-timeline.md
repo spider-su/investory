@@ -132,6 +132,12 @@ requires full statement coverage for registered accounts, no unresolved bookings
 Staging does not close the year or rebaseline a retirement plan; review and closure still use the
 normal Planning Timeline completeness rules.
 
+When statement scope is incomplete, the owner can instead approve a provisional bank revision
+with a reason. The revision freezes registered-account coverage, booked and normalized totals
+(or why normalization was unavailable), and the classification evidence. It is linked to an
+open historical Planning year and visible there, but does not stage spending, close Planning,
+or feed historical actuals or Retirement. Later imports and approvals do not rewrite it.
+
 From a finalized year, the user can explicitly rebaseline a selected retirement plan with the
 year's approved core and discretionary amounts. The command captures the current financial
 baseline and applies those two amounts as-is, without an inflation adjustment. Reopened years

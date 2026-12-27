@@ -125,6 +125,29 @@ class UiPageSmokeIT extends FastDatabaseTest {
       var normalized = page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
       assertThat(Files.readString(normalized.path()))
           .contains("2025,PLN,-5.00000000,0,5.00000000,0,0,true");
+
+      page.locator("#bank-incomplete-reason").fill("Only January is covered");
+      var approved =
+          page.waitForResponse(
+              response ->
+                  response.url().equals(reviewUrl + "/approve-incomplete")
+                      && response.request().method().equals("POST"),
+              () ->
+                  page.getByText(
+                          "Approve as incomplete", new Page.GetByTextOptions().setExact(true))
+                      .click());
+      assertThat(approved.status()).isEqualTo(302);
+      PlaywrightAssertions.assertThat(page.locator("#incomplete-approvals details").first())
+          .containsText("Only January is covered");
+      page.getByText("Open the linked Planning year").click();
+      PlaywrightAssertions.assertThat(page.getByText("Only January is covered")).isVisible();
+      PlaywrightAssertions.assertThat(
+              page.getByText(
+                  "Provisional booked bank evidence", new Page.GetByTextOptions().setExact(false)))
+          .isVisible();
+      PlaywrightAssertions.assertThat(
+              page.getByText("Rebaseline selected plan with approved spending"))
+          .hasCount(0);
     }
   }
 

@@ -104,6 +104,37 @@
       </form>
     </section>
   </div>
+  <section class="my-3" id="incomplete-approvals" th:if="${canApproveIncomplete or !incompleteApprovals.isEmpty()}">
+    <h2>Incomplete approvals</h2>
+    <p>These revisions preserve provisional bank evidence. They do not finalize Planning, change actuals, or update a Retirement plan.</p>
+    <form method="post" th:if="${canApproveIncomplete}"
+        th:action="@{/portfolios/{profileId}/annual-bank-review/{year}/approve-incomplete(profileId=${profileId},year=${year})}">
+      <label class="form-label" for="bank-incomplete-reason">What coverage is missing?</label>
+      <input class="form-control mb-2" id="bank-incomplete-reason" name="reason" maxlength="500" required>
+      <button type="submit" class="btn btn-outline-primary">Approve as incomplete</button>
+    </form>
+    <details class="my-2" th:each="approval : ${incompleteApprovals}" th:attr="open=${approvalStat.first ? 'open' : null}">
+      <summary th:text="${'Approved incomplete - revision ' + approval.revision}"></summary>
+      <p th:text="${approval.reason}"></p>
+      <p th:text="${'Approved by ' + approval.approvedBy + ' at ' + approval.approvedAt}"></p>
+      <ul>
+        <li th:each="coverageEntry : ${approval.evidence.coverage}" th:text="${'Account ' + coverageEntry.key + ': ' + coverageEntry.value + ' of ' + daysInReviewYear + ' days covered'}"></li>
+      </ul>
+      <p th:text="${approval.evidence.unresolvedBookings + ' bookings needed review'}"></p>
+      <p>Source: mBank booked transactions, owner classifications and reciprocal transfer matching. Estimates are not actual spending.</p>
+      <p th:text="${'Booking statement IDs: ' + approval.evidence.bookingStatementIds}"></p>
+      <ul><li th:each="classification : ${approval.evidence.classifications}" th:text="${classification.key + ': ' + classification.value}"></li></ul>
+      <ul>
+        <li th:each="total : ${approval.evidence.bookedTotals}"
+            th:text="|${total.key}: booked cash ${total.value.cashChange}, income ${total.value.income}, spending ${total.value.spending}, estimated spending ${total.value.estimatedSpending}, net tax ${total.value.tax}|"></li>
+      </ul>
+      <p th:if="${approval.evidence.normalizedTotals != null}" th:with="total=${approval.evidence.normalizedTotals}"
+          th:text="|Booking-date FX to ${approval.evidence.normalizedCurrency}: booked cash ${total.cashChange}, income ${total.income}, spending ${total.spending}, estimated spending ${total.estimatedSpending}, net tax ${total.tax}|"></p>
+      <p th:if="${approval.evidence.normalizedTotals == null}" th:text="${'Normalized totals unavailable: ' + approval.evidence.normalizationUnavailable}"></p>
+      <a th:href="@{/portfolios/{profileId}/simulation/timeline/{year}(profileId=${profileId},year=${year})}">Open the linked Planning year</a>
+    </details>
+  </section>
+
   <h2>Booked transactions</h2>
   <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/decisions(id=${profileId},y=${year})}">
     <div class="table-responsive">

@@ -1,5 +1,6 @@
 package com.smartbox.investory.app.bank;
 
+import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.Evidence;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows;
@@ -49,6 +50,7 @@ public class AnnualBankReviewController {
   private final PortfolioContextReader portfolios;
   private final CurrencyConversion fx;
   private final BankReviewPlanningBridge planning;
+  private final IncompleteBankReviewApprovals approvals;
 
   public AnnualBankReviewController(
       BankStatementLedger ledger,
@@ -56,13 +58,15 @@ public class AnnualBankReviewController {
       AuthorizationService authorization,
       PortfolioContextReader portfolios,
       CurrencyConversion fx,
-      BankReviewPlanningBridge planning) {
+      BankReviewPlanningBridge planning,
+      IncompleteBankReviewApprovals approvals) {
     this.ledger = ledger;
     this.jdbc = jdbc;
     this.authorization = authorization;
     this.portfolios = portfolios;
     this.fx = fx;
     this.planning = planning;
+    this.approvals = approvals;
   }
 
   @GetMapping
@@ -89,6 +93,8 @@ public class AnnualBankReviewController {
     model.addAttribute("daysInReviewYear", period.length());
     model.addAttribute("totals", new TreeMap<>(report.totals()));
     model.addAttribute("normalized", normalized);
+    model.addAttribute("incompleteApprovals", approvals.history(profileId, year, authentication));
+    model.addAttribute("canApproveIncomplete", canWrite && approvals.canApprove(year, coverage));
     if (canWrite) {
       var planningTotals =
           portfolio.localCurrency() == portfolio.baseCurrency()
@@ -133,6 +139,48 @@ public class AnnualBankReviewController {
                 })
             .toList());
     return "annual-bank-review";
+  }
+
+  @PostMapping("/approve-incomplete")
+  @Transactional(isolation = Isolation.REPEATABLE_READ)
+  public String approveIncomplete(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam String reason,
+      Authentication authentication) {
+    if (authentication == null) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+    checkWrite(profileId, authentication);
+    var coverage = coverage(profileId, reviewYear(year));
+    var report = report(profileId, year, coverage);
+    var normalized = normalize(portfolio(profileId).baseCurrency(), report);
+    var classifications =
+        report.bookings().stream()
+            .collect(
+                Collectors.groupingBy(
+                    AnnualBankCashFlows.ClassifiedBooking::kind, Collectors.counting()));
+    var statementIds =
+        report.bookings().stream()
+            .map(booking -> booking.entry().id().statementId())
+            .distinct()
+            .sorted()
+            .toList();
+    approvals.approve(
+        profileId,
+        year,
+        reason.strip(),
+        authentication,
+        new Evidence(
+            coverage,
+            report.needsReview().size(),
+            report.totals(),
+            normalized.currency().name(),
+            normalized.totals(),
+            normalized.unavailable(),
+            classifications,
+            statementIds));
+    return redirect(profileId, year);
   }
 
   @PostMapping("/planning-draft")

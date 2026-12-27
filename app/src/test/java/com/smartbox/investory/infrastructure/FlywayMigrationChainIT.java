@@ -5,13 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
+import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.retirement.api.RetirementTimelineApi;
+import com.smartbox.investory.retirement.api.model.PastPlanningYear;
+import com.smartbox.investory.retirement.api.model.PlanningYearStatus;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.portfolio.PortfolioContext;
@@ -23,7 +28,10 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,8 +40,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.ui.ExtendedModelMap;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
 
 /** Proves that an empty PostgreSQL database starts from the final Flyway baseline. */
 class FlywayMigrationChainIT {
@@ -153,6 +163,7 @@ class FlywayMigrationChainIT {
         PortfolioContextReader portfolios =
             id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.PLN));
         var planning = mock(BankReviewPlanningBridge.class);
+        var unusedApprovals = mock(IncompleteBankReviewApprovals.class);
         var review =
             new AnnualBankReviewController(
                 ledger,
@@ -160,7 +171,8 @@ class FlywayMigrationChainIT {
                 authorization,
                 portfolios,
                 (amount, target, source, date) -> amount,
-                planning);
+                planning,
+                unusedApprovals);
         var reviewModel = new ExtendedModelMap();
         review.review(1, 2026, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
@@ -185,7 +197,8 @@ class FlywayMigrationChainIT {
                 id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.USD)),
                 (amount, target, source, date) ->
                     target == CurrencyType.USD ? amount.multiply(new BigDecimal("0.25")) : amount,
-                planning);
+                planning,
+                unusedApprovals);
         var core = new BigDecimal("1.00");
         var discretionary = new BigDecimal("0.25");
         assertEquals(totals, localCurrencyReview.exportNormalized(1, 2026, null).getBody());
@@ -201,7 +214,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> {
                   throw new CurrencyConversionUnavailableException("Missing booking rate");
                 },
-                planning);
+                planning,
+                unusedApprovals);
         var unavailable =
             assertThrows(
                 ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));
@@ -217,7 +231,72 @@ class FlywayMigrationChainIT {
                 .exportNormalized(1, 2026, null)
                 .getBody()
                 .contains("2026,PLN,-5.00,0,0,5.00,-5.00,true"));
+        var timeline = mock(RetirementTimelineApi.class);
+        var draft = mock(PastPlanningYear.class);
+        when(draft.status()).thenReturn(PlanningYearStatus.DRAFT);
+        when(timeline.createHistoricalDraft(1L, 2025))
+            .thenAnswer(
+                call -> {
+                  jdbc.update(
+                      """
+              INSERT INTO investory.retirement_planning_years (portfolio_id, planning_year, status)
+              VALUES (1, 2025, 'DRAFT') ON CONFLICT DO NOTHING
+              """);
+                  return draft;
+                });
+        var owner = new TestingAuthenticationToken("synthetic-reviewer", "unused");
+        when(authorization.canReadScoped(1L, owner)).thenReturn(true);
+        when(authorization.canWriteScoped(1L, owner)).thenReturn(true);
+        var approvals =
+            new IncompleteBankReviewApprovals(
+                jdbc,
+                new ObjectMapper(),
+                authorization,
+                timeline,
+                Clock.fixed(Instant.parse("2026-07-01T00:00:00Z"), ZoneOffset.UTC));
+        var approvingReview =
+            new AnnualBankReviewController(
+                ledger,
+                jdbc,
+                authorization,
+                portfolios,
+                (amount, target, source, date) -> amount,
+                planning,
+                approvals);
+        ledger.importStatement(
+            1,
+            account,
+            start.minusYears(1),
+            end.minusYears(1),
+            csv.replace("2026-", "2025-").getBytes(cp1250));
+        assertThrows(
+            ResponseStatusException.class,
+            () -> approvingReview.approveIncomplete(1, 2025, "Missing statements", null));
+        approvingReview.approveIncomplete(1, 2025, "Missing statements", owner);
+        var first = approvals.history(1, 2025, owner).getFirst();
+        assertEquals("Missing statements", first.reason());
+        assertEquals("synthetic-reviewer", first.approvedBy());
+        assertEquals(31, first.evidence().coverage().get(account));
+        assertEquals(3, first.evidence().unresolvedBookings());
+        assertEquals(
+            new BigDecimal("-5.00"), first.evidence().bookedTotals().get("PLN").cashChange());
+        assertTrue(approvals.history(2, 2025, owner).isEmpty());
+        assertEquals(
+            "DRAFT",
+            jdbc.queryForObject(
+                "SELECT status FROM investory.retirement_planning_years WHERE portfolio_id=1 AND planning_year=2025",
+                String.class));
+        approvingReview.approveIncomplete(1, 2025, "Still missing statements", owner);
+        assertEquals(first, approvals.history(1, 2025, owner).getLast());
+        verify(timeline, never()).closeHistoricalDraft(1L, 2025);
         try (Statement sql = connection.createStatement()) {
+          var savepoint = connection.setSavepoint();
+          assertThrows(
+              SQLException.class,
+              () ->
+                  sql.executeUpdate(
+                      "UPDATE investory.bank_review_incomplete_approval SET reason = 'changed'"));
+          connection.rollback(savepoint);
           assertThrows(
               SQLException.class,
               () ->
