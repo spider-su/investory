@@ -112,6 +112,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(
               page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
+      PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("form[action$='/decisions'] tbody");
       assertThat(booked.textContent()).contains("Synthetic purchase", "Needs review");
       page.locator("input[name='selected']").check();

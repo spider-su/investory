@@ -125,6 +125,13 @@ planning boundary, compared with the latest reliable completed-year actual. A pa
 alone is insufficient history. The safe-reserve floor uses recurring spending need only; current-year
 one-off expenses affect that year's funding gap, not the reserve floor.
 
+The Annual Bank Review can stage core and discretionary spending in a historical draft after the
+owner confirms account scope and supplies a split that sums to booked spending in Planning's
+canonical local currency, converted at each booking date. This
+requires full statement coverage for registered accounts, no unresolved bookings and usable FX.
+Staging does not close the year or rebaseline a retirement plan; review and closure still use the
+normal Planning Timeline completeness rules.
+
 ## Forward simulation boundary
 
 The saved plan retains its original `startYear`, `ageAtPlanStart`, retirement assumptions, and event

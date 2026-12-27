@@ -49,6 +49,26 @@
     <dt>Net classified spending</dt>
     <dd th:text="${normalized.totals.spending.toPlainString() + ' ' + normalized.currency}"></dd>
   </dl>
+  <section th:if="${bankCanWrite}" class="mb-4">
+    <h2>Planning Timeline</h2>
+    <p th:if="${planningBlocker != null}" th:text="${planningBlocker}"></p>
+    <form th:if="${planningSpending != null}" method="post"
+          th:action="@{/portfolios/{id}/annual-bank-review/{y}/planning-draft(id=${profileId},y=${year})}">
+      <p th:text="${'Total to split: ' + planningSpending.toPlainString() + ' ' + planningCurrency}"></p>
+      <p>This replaces spending in the historical draft. It does not close the year or change a retirement plan.</p>
+      <label class="form-label">Core spending
+        <input class="form-control" name="core" type="number" min="0" step="0.01" required>
+      </label>
+      <label class="form-label">Discretionary spending
+        <input class="form-control" name="discretionary" type="number" min="0" step="0.01" required>
+      </label>
+      <label class="form-check">
+        <input class="form-check-input" name="allAccountsConfirmed" type="checkbox" value="true" required>
+        I confirm the review covers all relevant accounts and the split reflects household spending.
+      </label>
+      <button class="btn btn-primary">Stage spending in Planning draft</button>
+    </form>
+  </section>
   <div th:if="${bankCanWrite}" class="row g-3 mb-4">
     <section class="col-lg-6">
       <h2>Register an owned account</h2>

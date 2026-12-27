@@ -10,8 +10,10 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import com.smartbox.investory.shared.currency.CurrencyType;
+import com.smartbox.investory.shared.portfolio.PortfolioContext;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.HashMap;
@@ -27,6 +29,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -45,18 +48,21 @@ public class AnnualBankReviewController {
   private final AuthorizationService authorization;
   private final PortfolioContextReader portfolios;
   private final CurrencyConversion fx;
+  private final BankReviewPlanningBridge planning;
 
   public AnnualBankReviewController(
       BankStatementLedger ledger,
       JdbcTemplate jdbc,
       AuthorizationService authorization,
       PortfolioContextReader portfolios,
-      CurrencyConversion fx) {
+      CurrencyConversion fx,
+      BankReviewPlanningBridge planning) {
     this.ledger = ledger;
     this.jdbc = jdbc;
     this.authorization = authorization;
     this.portfolios = portfolios;
     this.fx = fx;
+    this.planning = planning;
   }
 
   @GetMapping
@@ -67,25 +73,37 @@ public class AnnualBankReviewController {
       Authentication authentication,
       Model model) {
     checkRead(profileId, authentication);
-    if (year < 1 || year > 9999) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid review year");
-    }
-    var period = Year.of(year);
+    var period = reviewYear(year);
     var rows = rows(profileId);
     var decisions = decisions(profileId);
     var report = report(year, rows, decisions);
     var unresolved = Set.copyOf(report.needsReview());
+    var coverage = coverage(profileId, period);
+    var portfolio = portfolio(profileId);
+    var normalized = normalize(portfolio.baseCurrency(), report);
+    boolean canWrite = authorization.canWriteScoped(profileId, authentication);
     model.addAttribute("profileId", profileId);
     model.addAttribute("year", year);
     model.addAttribute("accounts", ledger.accounts(profileId));
-    model.addAttribute(
-        "coveredDaysByAccount",
-        ledger.statementCoverage(profileId, period.atDay(1), period.atDay(period.length())));
+    model.addAttribute("coveredDaysByAccount", coverage);
     model.addAttribute("daysInReviewYear", period.length());
     model.addAttribute("totals", new TreeMap<>(report.totals()));
-    model.addAttribute("normalized", normalize(profileId, report));
+    model.addAttribute("normalized", normalized);
+    if (canWrite) {
+      var planningTotals =
+          portfolio.localCurrency() == portfolio.baseCurrency()
+              ? normalized
+              : normalize(portfolio.localCurrency(), report);
+      var spending = spending(planningTotals);
+      var planningBlocker = planning.blocker(year, coverage, unresolved.size(), spending);
+      model.addAttribute("planningBlocker", planningBlocker);
+      if (planningBlocker == null && spending != null) {
+        model.addAttribute("planningSpending", BankReviewPlanningBridge.displayAmount(spending));
+        model.addAttribute("planningCurrency", portfolio.localCurrency());
+      }
+    }
     model.addAttribute("unresolvedCount", unresolved.size());
-    model.addAttribute("bankCanWrite", authorization.canWriteScoped(profileId, authentication));
+    model.addAttribute("bankCanWrite", canWrite);
     model.addAttribute(
         "bankRows",
         rows.stream()
@@ -107,6 +125,34 @@ public class AnnualBankReviewController {
                 })
             .toList());
     return "annual-bank-review";
+  }
+
+  @PostMapping("/planning-draft")
+  @Transactional(isolation = Isolation.REPEATABLE_READ)
+  public String stagePlanningDraft(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam BigDecimal core,
+      @RequestParam BigDecimal discretionary,
+      @RequestParam(defaultValue = "false") boolean allAccountsConfirmed,
+      Authentication authentication) {
+    checkWrite(profileId, authentication);
+    if (!allAccountsConfirmed) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Confirm the review coverage first");
+    }
+    var coverage = coverage(profileId, reviewYear(year));
+    var report = report(year, rows(profileId), decisions(profileId));
+    var normalized = normalize(portfolio(profileId).localCurrency(), report);
+    planning.stage(
+        profileId,
+        year,
+        coverage,
+        report.needsReview().size(),
+        spending(normalized),
+        core,
+        discretionary);
+    return "redirect:/portfolios/" + profileId + "/simulation/timeline/" + year;
   }
 
   @PostMapping("/accounts")
@@ -227,7 +273,10 @@ public class AnnualBankReviewController {
   public ResponseEntity<String> exportNormalized(
       @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
     checkRead(profileId, authentication);
-    var normalized = normalize(profileId, report(year, rows(profileId), decisions(profileId)));
+    var normalized =
+        normalize(
+            portfolio(profileId).baseCurrency(),
+            report(year, rows(profileId), decisions(profileId)));
     if (normalized.totals() == null) {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, normalized.unavailable());
     }
@@ -261,14 +310,19 @@ public class AnnualBankReviewController {
         .body(csv.toString());
   }
 
-  private NormalizedReview normalize(long profileId, AnnualBankCashFlows.Report report) {
+  private PortfolioContext portfolio(long profileId) {
+    return portfolios
+        .findById(profileId)
+        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+  }
+
+  private static BigDecimal spending(NormalizedReview normalized) {
+    return normalized.totals() == null ? null : normalized.totals().spending();
+  }
+
+  private NormalizedReview normalize(CurrencyType currency, AnnualBankCashFlows.Report report) {
     if (report.bookings().isEmpty())
-      return new NormalizedReview(null, null, "No booked transactions");
-    var currency =
-        portfolios
-            .findById(profileId)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND))
-            .baseCurrency();
+      return new NormalizedReview(currency, null, "No booked transactions");
     try {
       return new NormalizedReview(
           currency,
@@ -292,6 +346,17 @@ public class AnnualBankReviewController {
 
   private List<BankStatementLedger.LedgerTransaction> rows(long profileId) {
     return ledger.transactions(profileId, LocalDate.of(1, 1, 1), LocalDate.of(9999, 12, 31));
+  }
+
+  private Map<Long, Integer> coverage(long profileId, Year year) {
+    return ledger.statementCoverage(profileId, year.atDay(1), year.atDay(year.length()));
+  }
+
+  private static Year reviewYear(int year) {
+    if (year < 1 || year > 9999) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid review year");
+    }
+    return Year.of(year);
   }
 
   private Map<EntryId, Decision> decisions(long profileId) {

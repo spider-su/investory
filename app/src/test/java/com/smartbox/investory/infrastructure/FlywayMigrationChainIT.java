@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
+import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
@@ -15,6 +17,7 @@ import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.portfolio.PortfolioContext;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import com.smartbox.investory.testsupport.WorkerDatabase;
+import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -149,9 +152,15 @@ class FlywayMigrationChainIT {
         when(authorization.canWriteScoped(1L, null)).thenReturn(true);
         PortfolioContextReader portfolios =
             id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.PLN));
+        var planning = mock(BankReviewPlanningBridge.class);
         var review =
             new AnnualBankReviewController(
-                ledger, jdbc, authorization, portfolios, (amount, target, source, date) -> amount);
+                ledger,
+                jdbc,
+                authorization,
+                portfolios,
+                (amount, target, source, date) -> amount,
+                planning);
         var reviewModel = new ExtendedModelMap();
         review.review(1, 2026, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
@@ -168,6 +177,21 @@ class FlywayMigrationChainIT {
                 + "2026,PLN,-5.00,0,5.00,true\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
         assertEquals(totals, review.exportNormalized(1, 2026, null).getBody());
+        var localCurrencyReview =
+            new AnnualBankReviewController(
+                ledger,
+                jdbc,
+                authorization,
+                id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.USD)),
+                (amount, target, source, date) ->
+                    target == CurrencyType.USD ? amount.multiply(new BigDecimal("0.25")) : amount,
+                planning);
+        var core = new BigDecimal("1.00");
+        var discretionary = new BigDecimal("0.25");
+        assertEquals(totals, localCurrencyReview.exportNormalized(1, 2026, null).getBody());
+        localCurrencyReview.stagePlanningDraft(1, 2026, core, discretionary, true, null);
+        verify(planning)
+            .stage(1L, 2026, Map.of(account, 31), 0, new BigDecimal("1.2500"), core, discretionary);
         var missingFx =
             new AnnualBankReviewController(
                 ledger,
@@ -176,7 +200,8 @@ class FlywayMigrationChainIT {
                 portfolios,
                 (amount, target, source, date) -> {
                   throw new CurrencyConversionUnavailableException("Missing booking rate");
-                });
+                },
+                planning);
         var unavailable =
             assertThrows(
                 ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));

@@ -22,9 +22,10 @@ class AnnualBankReviewControllerTest {
     var jdbc = mock(JdbcTemplate.class);
     var portfolios = mock(PortfolioContextReader.class);
     var fx = mock(CurrencyConversion.class);
+    var planning = mock(BankReviewPlanningBridge.class);
     var controller =
         new AnnualBankReviewController(
-            ledger, jdbc, mock(AuthorizationService.class), portfolios, fx);
+            ledger, jdbc, mock(AuthorizationService.class), portfolios, fx, planning);
     var file = new MockMultipartFile("file", new byte[0]);
 
     assertThatThrownBy(() -> controller.review(71, 2025, null, new ConcurrentModel()))
@@ -36,6 +37,9 @@ class AnnualBankReviewControllerTest {
     assertThatThrownBy(() -> controller.exportNormalized(71, 2025, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
-    verifyNoInteractions(ledger, jdbc, portfolios, fx);
+    assertThatThrownBy(() -> controller.stagePlanningDraft(71, 2025, null, null, true, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    verifyNoInteractions(ledger, jdbc, portfolios, fx, planning);
   }
 }
