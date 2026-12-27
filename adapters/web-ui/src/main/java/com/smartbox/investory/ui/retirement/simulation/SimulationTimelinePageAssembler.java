@@ -17,16 +17,19 @@ final class SimulationTimelinePageAssembler {
   private final RetirementPlanClient plans;
   private final RetirementTimelineClient timeline;
   private final RetirementProjectionClient projections;
+  private final IncompleteBankReviewReader bankReviews;
 
   SimulationTimelinePageAssembler(
       ProfileClient profiles,
       RetirementPlanClient plans,
       RetirementTimelineClient timeline,
-      RetirementProjectionClient projections) {
+      RetirementProjectionClient projections,
+      IncompleteBankReviewReader bankReviews) {
     this.profiles = profiles;
     this.plans = plans;
     this.timeline = timeline;
     this.projections = projections;
+    this.bankReviews = bankReviews;
   }
 
   String assemble(
@@ -63,6 +66,9 @@ final class SimulationTimelinePageAssembler {
     var stored = timeline.pastYear(portfolioId, year);
     var displayReview = timeline.displayYearReview(portfolioId, stored, currency);
     model.addAttribute("planningYear", displayReview.planningYear());
+    bankReviews
+        .latest(portfolioId, year)
+        .ifPresent(approval -> model.addAttribute("incompleteBankApproval", approval));
     model.addAttribute("planningReconciliation", displayReview.reconciliation());
     model.addAttribute("yearReview", displayReview.yearReview());
     model.addAttribute("displayYearReview", displayReview.displayYearReview());

@@ -192,6 +192,11 @@ public class RetirementTimelineRestController {
 
   @PostMapping("/rebaseline")
   public void rebaseline(@PathVariable Long portfolioId, @RequestBody RebaselineRequest request) {
-    timeline.rebaseline(portfolioId, request.planId(), request.baseline());
+    if (request.approvedSpendingYear() == null) {
+      timeline.rebaseline(portfolioId, request.planId(), request.baseline());
+    } else {
+      timeline.rebaselineFromApprovedYear(
+          portfolioId, request.planId(), request.baseline(), request.approvedSpendingYear());
+    }
   }
 }

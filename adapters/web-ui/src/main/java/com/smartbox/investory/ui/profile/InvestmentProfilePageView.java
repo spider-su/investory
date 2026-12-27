@@ -137,9 +137,13 @@ record InvestmentProfilePageView(
       String longTermAnnualIncomeCompactDisplay,
       String longTermNetYieldDisplay,
       String combinedAnnualIncomeCompactDisplay,
-      String combinedNetYieldDisplay) {
+      String combinedNetYieldDisplay,
+      String brokerageCashYtdDisplay,
+      String brokerageCashAnnualizedDisplay,
+      boolean investmentResultAvailable) {
 
     static IncomeView from(ProfileIncomeSummary income, BigDecimal investmentBase) {
+      var cash = income.brokerageCashIncome();
       return new IncomeView(
           money(investmentBase),
           UiPresentation.compactMoney(income.marketNetIncomeYtd()),
@@ -148,7 +152,10 @@ record InvestmentProfilePageView(
           UiPresentation.compactMoney(income.longTermAnnualIncome()),
           UiPresentation.percentage(income.longTermNetYield()),
           UiPresentation.compactMoney(income.combinedNetAnnualIncome()),
-          UiPresentation.percentage(income.combinedNetYield()));
+          UiPresentation.percentage(income.combinedNetYield()),
+          money(cash == null ? null : cash.ytd()),
+          money(cash == null ? null : cash.annualized()),
+          income.investmentIncomeAvailable());
     }
   }
 

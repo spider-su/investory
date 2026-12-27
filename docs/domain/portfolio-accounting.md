@@ -144,8 +144,9 @@ headline earnings or ROI.
 
 The Profile API preserves Investment-owned return values. Its expected annual investment result is
 the investment income base multiplied by expected annual total return, including market appreciation;
-it is not distributable income. Dividend, interest, and other distribution forecasts remain income
-measures and are not implemented by this total-return projection.
+it is not distributable income. Profile exposes observed brokerage cash income and its annualized
+value separately from the investment result. The annualization is based on the observed period;
+it is not a forecast of future distributions.
 
 Reporting names these concepts separately: historical TWR is realized cash-flow-neutral
 performance; historical annualized TWR annualizes that observed TWR; expected annual return is the
@@ -168,7 +169,8 @@ fields.
 
 Profile and Financial Landscape planned income and expense coverage use the expected annual
 investment result, including market price growth, after the global profit-tax estimate, plus
-Long-Term annual net income. Monthly values divide those annual projections by twelve. The
+Long-Term annual net income. The profit-tax estimate applies only to positive results; losses
+remain unchanged, with no estimated tax credit. Monthly values divide those annual projections by twelve. The
 projected market result is not limited to dividends and interest and does not imply distributable
 cash. YTD market progress compares the net investment result with the same net annual projection.
 When the canonical Investment summary is unavailable, the fallback annualizes current-year

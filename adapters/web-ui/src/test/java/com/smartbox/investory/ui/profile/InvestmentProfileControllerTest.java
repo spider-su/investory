@@ -184,7 +184,8 @@ class InvestmentProfileControllerTest {
             true,
             new BigDecimal("810"),
             new BigDecimal("972"),
-            new BigDecimal("12972"));
+            new BigDecimal("12972"),
+            null);
     return new InvestmentProfile(
         base.portfolioId(),
         base.currency(),

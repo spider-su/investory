@@ -117,12 +117,17 @@ public class SimulationTimelineController {
   public String rebaselinePlan(
       @org.springframework.web.bind.annotation.PathVariable Long portfolioId,
       @PathVariable Long planId,
+      @RequestParam(required = false) Integer approvedSpendingYear,
       @RequestParam(required = false) CurrencyType planningDisplayCurrency,
       @RequestParam(defaultValue = "BASE") SimulationScenario selectedScenario) {
     planningDisplayCurrency = resolveCurrency(portfolioId, planningDisplayCurrency);
     PlanningBaseline baseline =
         PlanningBaseline.fromProfile(profiles.loadProfile(portfolioId), Year.now(clock).getValue());
-    timeline.rebaseline(portfolioId, planId, baseline);
+    if (approvedSpendingYear == null) {
+      timeline.rebaseline(portfolioId, planId, baseline);
+    } else {
+      timeline.rebaselineFromApprovedYear(portfolioId, planId, baseline, approvedSpendingYear);
+    }
     return SimulationRedirects.simulation(
         portfolioId, planId, planningDisplayCurrency, selectedScenario);
   }

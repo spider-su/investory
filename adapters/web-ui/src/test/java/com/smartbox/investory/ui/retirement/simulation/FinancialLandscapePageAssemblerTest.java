@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.smartbox.investory.profile.api.model.InvestmentProfile;
 import com.smartbox.investory.profile.api.model.ProfileIncomeSummary;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
+import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.retirement.api.model.AnnualCostView;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.ui.profile.ProfileClient;
@@ -20,11 +21,14 @@ class FinancialLandscapePageAssemblerTest {
   private final ProfileClient profiles = mock(ProfileClient.class);
   private final RetirementProfileClient retirementProfile = mock(RetirementProfileClient.class);
   private final AnnualCostsClient annualCosts = mock(AnnualCostsClient.class);
+  private final RetirementPresentationApi presentation = mock(RetirementPresentationApi.class);
   private final FinancialLandscapePageAssembler assembler =
-      new FinancialLandscapePageAssembler(profiles, retirementProfile, annualCosts);
+      new FinancialLandscapePageAssembler(profiles, retirementProfile, annualCosts, presentation);
 
   @BeforeEach
   void setup() {
+    when(presentation.toDisplay(any(BigDecimal.class), eq(CurrencyType.PLN)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
     InvestmentProfile profile = mock(InvestmentProfile.class);
     when(profile.portfolioId()).thenReturn(7L);
     when(profile.currency()).thenReturn(CurrencyType.PLN);
@@ -42,6 +46,40 @@ class FinancialLandscapePageAssemblerTest {
     when(retirementProfile.currentYearAnnualCost(7L, CurrencyType.PLN))
         .thenReturn(
             new AnnualCostView(true, new BigDecimal("255800"), CurrencyType.PLN, 2026, 11L));
+  }
+
+  @Test
+  void displaysAllExpenseGroupsInTheSameCurrencyAsTheAnnualCost() {
+    var profile = profiles.loadProfile(7L);
+    when(profile.currency()).thenReturn(CurrencyType.USD);
+    when(retirementProfile.currentYearAnnualCost(7L, CurrencyType.USD))
+        .thenReturn(new AnnualCostView(true, new BigDecimal("1500"), CurrencyType.USD, 2026, 11L));
+    when(annualCosts.load(7L, 11L, 2026))
+        .thenReturn(
+            new RetirementAnnualCostsApi.AnnualCosts(
+                11L,
+                2026,
+                "Plan",
+                List.of(
+                    new RetirementAnnualCostsApi.Group(1L, "Housing", new BigDecimal("300"), 0)),
+                new BigDecimal("400"),
+                new BigDecimal("4800"),
+                new BigDecimal("1200"),
+                null,
+                null,
+                new BigDecimal("100")));
+    when(presentation.toDisplay(any(BigDecimal.class), eq(CurrencyType.USD)))
+        .thenAnswer(
+            invocation -> invocation.<BigDecimal>getArgument(0).divide(BigDecimal.valueOf(4)));
+
+    var page = assembler.assemble(7L);
+    assertThat(page.annualExpenses()).isEqualByComparingTo("1500");
+    assertThat(page.expenseGroups())
+        .extracting(FinancialLandscapePageView.ExpenseGroupView::monthlyAmount)
+        .satisfiesExactly(
+            value -> assertThat(value).isEqualByComparingTo("75"),
+            value -> assertThat(value).isEqualByComparingTo("25"),
+            value -> assertThat(value).isEqualByComparingTo("25"));
   }
 
   @Test

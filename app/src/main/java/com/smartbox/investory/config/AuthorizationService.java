@@ -38,6 +38,10 @@ public class AuthorizationService {
         || hasMembership(profileId, authentication, ProfileRole.OWNER);
   }
 
+  public boolean canWriteScoped(Long profileId, Authentication authentication) {
+    return isAdmin(authentication) || hasMembership(profileId, authentication, ProfileRole.OWNER);
+  }
+
   public boolean canManageIntegrations(Authentication authentication) {
     return isAdmin(authentication);
   }
