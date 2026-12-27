@@ -4247,6 +4247,83 @@ CREATE TABLE investory.asset_types (
 
 
 --
+-- Name: bank_ledger_account; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_account (
+    id bigint NOT NULL,
+    profile_id bigint NOT NULL,
+    external_account_id text NOT NULL,
+    currency character varying(3) NOT NULL,
+    CONSTRAINT bank_ledger_account_external_account_id_check CHECK ((btrim(external_account_id) <> ''::text))
+);
+
+
+--
+-- Name: bank_ledger_account_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_ledger_account ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_ledger_account_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_ledger_statement; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_statement (
+    id bigint NOT NULL,
+    account_id bigint NOT NULL,
+    source_sha256 character varying(64) NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    opening_balance numeric NOT NULL,
+    closing_balance numeric NOT NULL,
+    transaction_count integer NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT bank_ledger_statement_check CHECK ((period_end >= period_start)),
+    CONSTRAINT bank_ledger_statement_source_sha256_check CHECK (((source_sha256)::text ~ '^[a-f0-9]{64}$'::text)),
+    CONSTRAINT bank_ledger_statement_transaction_count_check CHECK ((transaction_count >= 0))
+);
+
+
+--
+-- Name: bank_ledger_statement_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_ledger_statement ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_ledger_statement_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_ledger_transaction; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_transaction (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    booking_date date NOT NULL,
+    operation_date date NOT NULL,
+    description text NOT NULL,
+    signed_amount numeric NOT NULL,
+    balance_after numeric NOT NULL,
+    CONSTRAINT bank_ledger_transaction_source_ordinal_check CHECK ((source_ordinal >= 1))
+);
+
+
+--
 -- Name: benchmark_monthly_closes_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
 --
 
@@ -9830,6 +9907,30 @@ COPY investory.assets (id, name, symbol, ticker, ibkr, yahoo, country, currency,
 
 
 --
+-- Data for Name: bank_ledger_account; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_account (id, profile_id, external_account_id, currency) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_ledger_statement; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count, imported_at) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_ledger_transaction; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after) FROM stdin;
+\.
+
+
+--
 -- Data for Name: benchmark_monthly_closes; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
@@ -10534,6 +10635,20 @@ SELECT pg_catalog.setval('investory.assets_id_seq', 1252, false);
 
 
 --
+-- Name: bank_ledger_account_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_ledger_account_id_seq', 1, false);
+
+
+--
+-- Name: bank_ledger_statement_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_ledger_statement_id_seq', 1, false);
+
+
+--
 -- Name: benchmark_monthly_closes_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
 --
 
@@ -10821,6 +10936,54 @@ ALTER TABLE ONLY investory.asset_types
 
 ALTER TABLE ONLY investory.assets
     ADD CONSTRAINT assets_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_profile_id_external_account_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_profile_id_external_account_id_key UNIQUE (profile_id, external_account_id);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_daterange_excl; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_daterange_excl EXCLUDE USING gist (account_id WITH =, daterange(period_start, period_end, '[]'::text) WITH &&);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_source_sha256_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_source_sha256_key UNIQUE (account_id, source_sha256);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_transaction
+    ADD CONSTRAINT bank_ledger_transaction_pkey PRIMARY KEY (statement_id, source_ordinal);
 
 
 --
@@ -12253,6 +12416,27 @@ CREATE UNIQUE INDEX ux_recon_v_reconstructed_position_daily_mv_key ON investory.
 
 
 --
+-- Name: bank_ledger_account bank_ledger_account_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_account_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_account FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_statement_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_statement FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_transaction_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_transaction FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
 -- Name: asset_price_history investment_trg_asset_price_history_bind_source_mapping; Type: TRIGGER; Schema: investory; Owner: -
 --
 
@@ -12399,6 +12583,38 @@ ALTER TABLE ONLY investory.assets
 
 ALTER TABLE ONLY investory.assets
     ADD CONSTRAINT assets_currency_fkey FOREIGN KEY (currency) REFERENCES investory.currencies(id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_currency_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_currency_fkey FOREIGN KEY (currency) REFERENCES investory.currencies(id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_profile_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES investory.portfolios(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_fkey FOREIGN KEY (account_id) REFERENCES investory.bank_ledger_account(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_statement_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_transaction
+    ADD CONSTRAINT bank_ledger_transaction_statement_id_fkey FOREIGN KEY (statement_id) REFERENCES investory.bank_ledger_statement(id) ON DELETE RESTRICT;
 
 
 --

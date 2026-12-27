@@ -30,8 +30,12 @@ of the integrations module.
 
 The mBank parser accepts CP1250 semicolon CSV with booking and operation dates, signed amounts,
 per-row balances, and statement totals. It rejects unreconciled statements and returns rows in file
-order (including identical rows), along with a SHA-256 of the original bytes. This is a parser,
-not an account assignment or import persistence API.
+order (including identical rows), along with a SHA-256 of the original bytes. The bank ledger
+stores reconciled statements against a profile-owned account and explicitly supplied inclusive
+booking period. Importing the same file for the same account and period is a no-op. Different
+files with overlapping periods are refused rather than guessing which rows duplicate, and
+adjacent statements must reconcile at their shared boundary. The ledger never rewrites source
+statement or transaction evidence.
 
 Management contracts must not depend on persistence or provider implementations. Notification
 application code must not depend directly on Telegram.

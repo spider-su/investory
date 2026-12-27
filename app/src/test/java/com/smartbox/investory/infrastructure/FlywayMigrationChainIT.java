@@ -5,14 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.testsupport.WorkerDatabase;
+import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDate;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /** Proves that an empty PostgreSQL database starts from the final Flyway baseline. */
 class FlywayMigrationChainIT {
@@ -28,6 +33,69 @@ class FlywayMigrationChainIT {
   @AfterAll
   static void closeDatabase() {
     DATABASE.close();
+  }
+
+  @Test
+  void bankLedgerPreservesOccurrencesAndRefusesOverlappingFiles() throws Exception {
+    try (Connection connection = MigrationTestDatabase.connection(DATABASE)) {
+      connection.setAutoCommit(false);
+      try {
+        var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+        long account =
+            jdbc.queryForObject(
+                """
+                INSERT INTO investory.bank_ledger_account(profile_id, external_account_id, currency)
+                VALUES (1, 'synthetic-ledger-account', 'PLN')
+                RETURNING id
+                """,
+                Long.class);
+        var ledger = new BankStatementLedger(jdbc);
+        var start = LocalDate.of(2026, 1, 1);
+        var end = LocalDate.of(2026, 1, 31);
+        String csv =
+            """
+            #Waluta;PLN
+            #Saldo pocz\u0105tkowe;50,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00
+            2026-01-02;2026-01-03;Cancellation;5,00;50,00
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00
+            #Liczba operacji;3
+            #Suma uzna\u0144;5,00
+            #Suma obci\u0105\u017ce\u0144;-10,00
+            #Saldo ko\u0144cowe;45,00
+            """;
+        var cp1250 = Charset.forName("windows-1250");
+        var bytes = csv.getBytes(cp1250);
+        long statement = ledger.importStatement(1, account, start, end, bytes);
+        assertEquals(statement, ledger.importStatement(1, account, start, end, bytes));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ledger.importStatement(0, account, start, end, bytes));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ledger.importStatement(1, account, start, end, ("\n" + csv).getBytes(cp1250)));
+        assertEquals(
+            java.util.List.of("Purchase", "Cancellation", "Purchase"),
+            jdbc.queryForList(
+                """
+                SELECT description FROM investory.bank_ledger_transaction
+                WHERE statement_id = ? ORDER BY source_ordinal
+                """,
+                String.class,
+                statement));
+        try (Statement sql = connection.createStatement()) {
+          assertThrows(
+              SQLException.class,
+              () ->
+                  sql.executeUpdate(
+                      "DELETE FROM investory.bank_ledger_transaction WHERE statement_id = "
+                          + statement));
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
   }
 
   @Test
