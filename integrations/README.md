@@ -7,6 +7,7 @@ belong in the relevant integration documentation under [`docs/`](../docs/).
 
 - `management`: integration metadata, base plugin SPI, configuration, persistence, and scheduling;
 - `market`, `fx`, `export`, and `importing`: external provider/file adapters grouped by provider;
+- `bank`: external bank data contracts and the mBank statement parser;
 - `telegram`: Telegram bot, commands, and notification delivery;
 - `notifications`: provider-neutral notification application and persistence;
 - `ai.openai`: OpenAI client and portfolio-analysis orchestration;
@@ -26,6 +27,11 @@ Broker file adapters (`importing.ibkr` and `importing.xtb`) are registered here 
 `investment.port.importing.BrokerImportParser` port. Investment retains import orchestration,
 import audit, and canonical ledger writes; the adapter boundary keeps those responsibilities out
 of the integrations module.
+
+The mBank parser accepts CP1250 semicolon CSV with booking and operation dates, signed amounts,
+per-row balances, and statement totals. It rejects unreconciled statements and returns rows in file
+order (including identical rows), along with a SHA-256 of the original bytes. This is a parser,
+not an account assignment or import persistence API.
 
 Management contracts must not depend on persistence or provider implementations. Notification
 application code must not depend directly on Telegram.
