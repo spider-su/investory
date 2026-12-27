@@ -34,9 +34,11 @@ public final class AnnualBankCashFlows {
     var alreadyRefunded = new HashMap<EntryId, BigDecimal>();
     var totals = new TreeMap<String, Totals>();
     var needsReview = new ArrayList<EntryId>();
+    var bookings = new ArrayList<ClassifiedBooking>();
     for (Entry entry : rows) {
       Kind kind = kind(entry, decisions, byId, transferCandidates, alreadyRefunded);
       if (entry.bookingDate().getYear() == year) {
+        bookings.add(new ClassifiedBooking(entry, kind));
         totals.compute(
             entry.currency(),
             (currency, current) ->
@@ -46,7 +48,7 @@ public final class AnnualBankCashFlows {
         }
       }
     }
-    return new Report(totals, needsReview);
+    return new Report(totals, needsReview, bookings);
   }
 
   private static Kind kind(
@@ -155,10 +157,22 @@ public final class AnnualBankCashFlows {
     }
   }
 
-  public record Report(Map<String, Totals> totals, List<EntryId> needsReview) {
+  public record ClassifiedBooking(Entry entry, Kind kind) {}
+
+  public record Report(
+      Map<String, Totals> totals, List<EntryId> needsReview, List<ClassifiedBooking> bookings) {
     public Report {
       totals = Map.copyOf(totals);
       needsReview = List.copyOf(needsReview);
+      bookings = List.copyOf(bookings);
+    }
+
+    public Totals normalizedTotals(Function<Entry, BigDecimal> convertBooking) {
+      var result = Totals.ZERO;
+      for (var booking : bookings) {
+        result = result.record(convertBooking.apply(booking.entry()), booking.kind());
+      }
+      return result;
     }
   }
 

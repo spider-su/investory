@@ -10,6 +10,10 @@ import static org.mockito.Mockito.when;
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
+import com.smartbox.investory.shared.currency.CurrencyType;
+import com.smartbox.investory.shared.portfolio.PortfolioContext;
+import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import com.smartbox.investory.testsupport.WorkerDatabase;
 import java.nio.charset.Charset;
 import java.sql.Connection;
@@ -18,11 +22,15 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.ui.ExtendedModelMap;
+import org.springframework.web.server.ResponseStatusException;
 
 /** Proves that an empty PostgreSQL database starts from the final Flyway baseline. */
 class FlywayMigrationChainIT {
@@ -139,14 +147,41 @@ class FlywayMigrationChainIT {
         var authorization = mock(AuthorizationService.class);
         when(authorization.canReadScoped(1L, null)).thenReturn(true);
         when(authorization.canWriteScoped(1L, null)).thenReturn(true);
-        var review = new AnnualBankReviewController(ledger, jdbc, authorization);
+        PortfolioContextReader portfolios =
+            id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.PLN));
+        var review =
+            new AnnualBankReviewController(
+                ledger, jdbc, authorization, portfolios, (amount, target, source, date) -> amount);
+        var reviewModel = new ExtendedModelMap();
+        review.review(1, 2026, null, reviewModel);
+        assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
+        assertEquals(365, reviewModel.getAttribute("daysInReviewYear"));
+        var priorYear = new ExtendedModelMap();
+        review.review(1, 2024, null, priorYear);
+        assertEquals(Map.of(account, 0), priorYear.getAttribute("coveredDaysByAccount"));
+        assertEquals(366, priorYear.getAttribute("daysInReviewYear"));
         var purchases = List.of(statement + ":1", statement + ":3");
         review.classify(1, 2026, purchases, "SPENDING", null, null);
         review.classify(1, 2026, List.of(statement + ":2"), "REVERSAL", statement + ":1", null);
-        assertEquals(
+        String totals =
             "year,currency,net_booked_cash,classified_income,net_classified_spending,provisional\r\n"
-                + "2026,PLN,-5.00,0,5.00,true\r\n",
-            review.export(1, 2026, null).getBody());
+                + "2026,PLN,-5.00,0,5.00,true\r\n";
+        assertEquals(totals, review.export(1, 2026, null).getBody());
+        assertEquals(totals, review.exportNormalized(1, 2026, null).getBody());
+        var missingFx =
+            new AnnualBankReviewController(
+                ledger,
+                jdbc,
+                authorization,
+                portfolios,
+                (amount, target, source, date) -> {
+                  throw new CurrencyConversionUnavailableException("Missing booking rate");
+                });
+        var unavailable =
+            assertThrows(
+                ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));
+        assertEquals(422, unavailable.getStatusCode().value());
+        assertEquals(totals, missingFx.export(1, 2026, null).getBody());
         review.classify(1, 2026, purchases, "RESET", null, null);
         assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,true"));
         try (Statement sql = connection.createStatement()) {

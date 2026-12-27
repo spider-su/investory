@@ -7,8 +7,13 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
+import com.smartbox.investory.shared.currency.CurrencyConversion;
+import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
+import com.smartbox.investory.shared.currency.CurrencyType;
+import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.time.Year;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,12 +43,20 @@ public class AnnualBankReviewController {
   private final BankStatementLedger ledger;
   private final JdbcTemplate jdbc;
   private final AuthorizationService authorization;
+  private final PortfolioContextReader portfolios;
+  private final CurrencyConversion fx;
 
   public AnnualBankReviewController(
-      BankStatementLedger ledger, JdbcTemplate jdbc, AuthorizationService authorization) {
+      BankStatementLedger ledger,
+      JdbcTemplate jdbc,
+      AuthorizationService authorization,
+      PortfolioContextReader portfolios,
+      CurrencyConversion fx) {
     this.ledger = ledger;
     this.jdbc = jdbc;
     this.authorization = authorization;
+    this.portfolios = portfolios;
+    this.fx = fx;
   }
 
   @GetMapping
@@ -54,6 +67,10 @@ public class AnnualBankReviewController {
       Authentication authentication,
       Model model) {
     checkRead(profileId, authentication);
+    if (year < 1 || year > 9999) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid review year");
+    }
+    var period = Year.of(year);
     var rows = rows(profileId);
     var decisions = decisions(profileId);
     var report = report(year, rows, decisions);
@@ -61,7 +78,12 @@ public class AnnualBankReviewController {
     model.addAttribute("profileId", profileId);
     model.addAttribute("year", year);
     model.addAttribute("accounts", ledger.accounts(profileId));
+    model.addAttribute(
+        "coveredDaysByAccount",
+        ledger.statementCoverage(profileId, period.atDay(1), period.atDay(period.length())));
+    model.addAttribute("daysInReviewYear", period.length());
     model.addAttribute("totals", new TreeMap<>(report.totals()));
+    model.addAttribute("normalized", normalize(profileId, report));
     model.addAttribute("unresolvedCount", unresolved.size());
     model.addAttribute("bankCanWrite", authorization.canWriteScoped(profileId, authentication));
     model.addAttribute(
@@ -197,10 +219,30 @@ public class AnnualBankReviewController {
       @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
     checkRead(profileId, authentication);
     var report = report(year, rows(profileId), decisions(profileId));
+    return export(year, report.totals(), "annual-bank-review-" + year);
+  }
+
+  @GetMapping(value = "/normalized.csv", produces = "text/csv")
+  @Transactional(readOnly = true)
+  public ResponseEntity<String> exportNormalized(
+      @PathVariable long profileId, @PathVariable int year, Authentication authentication) {
+    checkRead(profileId, authentication);
+    var normalized = normalize(profileId, report(year, rows(profileId), decisions(profileId)));
+    if (normalized.totals() == null) {
+      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, normalized.unavailable());
+    }
+    return export(
+        year,
+        Map.of(normalized.currency().name(), normalized.totals()),
+        "annual-bank-review-" + year + "-normalized");
+  }
+
+  private static ResponseEntity<String> export(
+      int year, Map<String, AnnualBankCashFlows.Totals> totals, String filename) {
     var csv =
         new StringBuilder(
             "year,currency,net_booked_cash,classified_income,net_classified_spending,provisional\r\n");
-    new TreeMap<>(report.totals())
+    new TreeMap<>(totals)
         .forEach(
             (currency, total) ->
                 csv.append(year)
@@ -215,8 +257,37 @@ public class AnnualBankReviewController {
                     .append(",true\r\n"));
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
-        .header("Content-Disposition", "attachment; filename=annual-bank-review-" + year + ".csv")
+        .header("Content-Disposition", "attachment; filename=" + filename + ".csv")
         .body(csv.toString());
+  }
+
+  private NormalizedReview normalize(long profileId, AnnualBankCashFlows.Report report) {
+    if (report.bookings().isEmpty())
+      return new NormalizedReview(null, null, "No booked transactions");
+    var currency =
+        portfolios
+            .findById(profileId)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND))
+            .baseCurrency();
+    try {
+      return new NormalizedReview(
+          currency,
+          report.normalizedTotals(
+              entry -> {
+                CurrencyType source;
+                try {
+                  source = CurrencyType.valueOf(entry.currency());
+                } catch (IllegalArgumentException e) {
+                  throw new CurrencyConversionUnavailableException(
+                      "Unsupported bank currency: " + entry.currency());
+                }
+                return fx.convertToBaseCurrency(
+                    entry.amount(), currency, source, entry.bookingDate());
+              }),
+          null);
+    } catch (CurrencyConversionUnavailableException e) {
+      return new NormalizedReview(currency, null, e.getMessage());
+    }
   }
 
   private List<BankStatementLedger.LedgerTransaction> rows(long profileId) {
@@ -305,4 +376,7 @@ public class AnnualBankReviewController {
       String amount,
       String currency,
       String classification) {}
+
+  public record NormalizedReview(
+      CurrencyType currency, AnnualBankCashFlows.Totals totals, String unavailable) {}
 }

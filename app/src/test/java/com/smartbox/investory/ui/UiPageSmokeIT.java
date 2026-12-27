@@ -10,8 +10,13 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Tracing;
+import com.microsoft.playwright.assertions.PlaywrightAssertions;
+import com.microsoft.playwright.options.FilePayload;
+import com.microsoft.playwright.options.SelectOption;
 import com.smartbox.investory.testsupport.FastDatabaseTest;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -34,7 +39,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = "app.security.csrf-protection-required=true")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("UI Page Smoke")
 class UiPageSmokeIT extends FastDatabaseTest {
@@ -59,6 +66,65 @@ class UiPageSmokeIT extends FastDatabaseTest {
   void closeBrowser() {
     if (browser != null) browser.close();
     if (playwright != null) playwright.close();
+  }
+
+  @Test
+  void importsAndClassifiesBankStatementThroughCsrfProtectedForms() throws IOException {
+    String reviewUrl = baseUrl() + "/portfolios/2/annual-bank-review/2025";
+    try (BrowserContext context = authenticatedContext()) {
+      Page page = context.newPage();
+      assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
+      page.locator("input[name='account']").fill("synthetic-browser-account");
+      page.getByText("Register", new Page.GetByTextOptions().setExact(true)).click();
+      assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
+
+      var upload = page.locator("form[enctype='multipart/form-data']");
+      upload.locator("select[name='accountId']").selectOption(new SelectOption().setIndex(1));
+      upload.locator("input[name='from']").fill("2025-01-01");
+      upload.locator("input[name='through']").fill("2025-01-31");
+      upload
+          .locator("input[name='file']")
+          .setInputFiles(
+              new FilePayload(
+                  "synthetic.csv",
+                  "text/csv",
+                  """
+              #Waluta;PLN
+              #Saldo pocz\u0105tkowe;50,00
+              #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+              2025-01-02;2025-01-03;Synthetic purchase;-5,00;45,00
+              #Liczba operacji;1
+              #Suma uzna\u0144;0,00
+              #Suma obci\u0105\u017ce\u0144;-5,00
+              #Saldo ko\u0144cowe;45,00
+              """
+                      .getBytes(Charset.forName("windows-1250"))));
+      Response imported =
+          page.waitForResponse(
+              response ->
+                  response.url().equals(reviewUrl + "/statements")
+                      && response.request().method().equals("POST"),
+              () ->
+                  upload
+                      .getByText("Import", new Locator.GetByTextOptions().setExact(true))
+                      .click());
+      assertThat(imported.status()).isEqualTo(302);
+      PlaywrightAssertions.assertThat(
+              page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
+          .isVisible();
+      var booked = page.locator("form[action$='/decisions'] tbody");
+      assertThat(booked.textContent()).contains("Synthetic purchase", "Needs review");
+      page.locator("input[name='selected']").check();
+      page.locator("select[name='classification']").selectOption("SPENDING");
+      page.getByText("Apply to selected rows", new Page.GetByTextOptions().setExact(true)).click();
+      PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+
+      var export = page.waitForDownload(() -> page.getByText("Export totals CSV").click());
+      assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,true");
+      var normalized = page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
+      assertThat(Files.readString(normalized.path()))
+          .contains("2025,PLN,-5.00000000,0,5.00000000,true");
+    }
   }
 
   @DisplayName("page Renders Without Browser Errors")

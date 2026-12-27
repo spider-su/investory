@@ -12,11 +12,19 @@
   <a th:href="@{/portfolios/{id}/investment-profile(id=${profileId})}">Back to Profile</a>
   <h1 th:text="${'Annual Bank Review - ' + year}">Annual Bank Review</h1>
   <nav aria-label="Review year" class="d-flex gap-3 mb-3">
-    <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year - 1})}">Previous year</a>
-    <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1})}">Next year</a>
+    <a th:if="${year > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year - 1})}">Previous year</a>
+    <a th:if="${year < 9999}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1})}">Next year</a>
     <a th:href="@{/portfolios/{id}/annual-bank-review/{y}/totals.csv(id=${profileId},y=${year})}">Export totals CSV</a>
+    <a th:if="${normalized.totals != null}" th:href="@{/portfolios/{id}/annual-bank-review/{y}/normalized.csv(id=${profileId},y=${year})}">Export normalized CSV</a>
   </nav>
   <p class="alert alert-warning">Provisional bank-only totals. Unreviewed entries affect booked cash but not classified income or spending.</p>
+  <h2>Statement coverage</h2>
+  <p th:if="${accounts.isEmpty()}">No registered accounts.</p>
+  <ul th:unless="${accounts.isEmpty()}">
+    <li th:each="account : ${accounts}"
+        th:text="${'Account ' + account.id + ' (' + account.currency + '): ' + coveredDaysByAccount[account.id] + ' of ' + daysInReviewYear + ' days'}"></li>
+  </ul>
+  <p>Coverage counts imported statement periods for registered accounts only.</p>
   <p th:text="${unresolvedCount + ' rows need review'}">0 rows need review</p>
   <div class="table-responsive">
     <table class="table">
@@ -31,6 +39,16 @@
       </tbody>
     </table>
   </div>
+  <h2>Normalized totals</h2>
+  <p th:if="${normalized.unavailable != null}" th:text="${'Unavailable: ' + normalized.unavailable}"></p>
+  <dl th:if="${normalized.totals != null}">
+    <dt>Net booked cash</dt>
+    <dd th:text="${normalized.totals.cashChange.toPlainString() + ' ' + normalized.currency}"></dd>
+    <dt>Classified income</dt>
+    <dd th:text="${normalized.totals.income.toPlainString() + ' ' + normalized.currency}"></dd>
+    <dt>Net classified spending</dt>
+    <dd th:text="${normalized.totals.spending.toPlainString() + ' ' + normalized.currency}"></dd>
+  </dl>
   <div th:if="${bankCanWrite}" class="row g-3 mb-4">
     <section class="col-lg-6">
       <h2>Register an owned account</h2>

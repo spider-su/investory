@@ -3,6 +3,7 @@ package com.smartbox.investory.profile.application;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REFUND;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.SPENDING;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
@@ -74,5 +75,58 @@ class AnnualBankCashFlowsTest {
         LocalDate.parse(date),
         "PLN",
         new BigDecimal(amount));
+  }
+
+  @Test
+  void normalizesEachBookingAtItsOwnRateWithoutPublishingPartialTotals() {
+    var january =
+        new Entry(
+            new EntryId(1, 1),
+            "main",
+            null,
+            LocalDate.of(2026, 1, 2),
+            "EUR",
+            BigDecimal.TEN.negate());
+    var february =
+        new Entry(
+            new EntryId(2, 1),
+            "main",
+            null,
+            LocalDate.of(2026, 2, 2),
+            "EUR",
+            BigDecimal.TEN.negate());
+    var unresolved = entry(3, "other", null, "2026-02-03", "15");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(january, february, unresolved),
+            Map.of(
+                january.id(),
+                new Decision(SPENDING, null),
+                february.id(),
+                new Decision(SPENDING, null)));
+
+    var total =
+        report.normalizedTotals(
+            row ->
+                row.amount()
+                    .multiply(
+                        row.currency().equals("PLN")
+                            ? BigDecimal.ONE
+                            : BigDecimal.valueOf(row.bookingDate().getMonthValue() + 3)));
+
+    assertThat(total.cashChange()).isEqualByComparingTo("-75");
+    assertThat(total.spending()).isEqualByComparingTo("90");
+    assertThat(total.income()).isZero();
+    assertThatThrownBy(
+            () ->
+                report.normalizedTotals(
+                    row -> {
+                      if (row.equals(february))
+                        throw new IllegalStateException("Missing booking rate");
+                      return row.amount();
+                    }))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Missing booking rate");
   }
 }

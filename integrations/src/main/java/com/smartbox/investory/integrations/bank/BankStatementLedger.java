@@ -2,7 +2,9 @@ package com.smartbox.investory.integrations.bank;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.IntStream;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -69,6 +71,30 @@ public class BankStatementLedger {
   }
 
   @Transactional(readOnly = true)
+  public Map<Long, Integer> statementCoverage(long profileId, LocalDate from, LocalDate through) {
+    return jdbc.query(
+        """
+        SELECT a.id,
+               COALESCE(SUM(LEAST(s.period_end, ?) - GREATEST(s.period_start, ?) + 1)
+                        FILTER (WHERE s.id IS NOT NULL), 0) AS covered_days
+        FROM investory.bank_ledger_account a
+        LEFT JOIN investory.bank_ledger_statement s
+          ON s.account_id = a.id AND s.period_end >= ? AND s.period_start <= ?
+        WHERE a.profile_id = ?
+        GROUP BY a.id
+        """,
+        rs -> {
+          var coverage = new HashMap<Long, Integer>();
+          while (rs.next()) coverage.put(rs.getLong("id"), rs.getInt("covered_days"));
+          return Map.copyOf(coverage);
+        },
+        through,
+        from,
+        from,
+        through,
+        profileId);
+  }
+
   public List<LedgerTransaction> transactions(long profileId, LocalDate from, LocalDate through) {
     return jdbc.query(
         """
