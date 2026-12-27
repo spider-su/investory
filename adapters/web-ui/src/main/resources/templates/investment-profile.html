@@ -13,6 +13,7 @@
 <body>
 <main class="iv-app iv-planning-page iv-profile-page">
   <div th:replace="~{fragments/app-header :: planningHeader('profile', ${profile.portfolioId}, 'Profile summary', 'Net worth', ${profile.totalNetWorthCompactDisplay}, 'whole portfolio', ${'Annual Income / year planned · ' + profile.reportingYear}, ${profile.incomeSummary.combinedAnnualIncomeCompactDisplay}, null, 'Annual cost / year', ${profile.annualCostDisplay}, ${profile.annualCostMeta}, ${profile.currency}, 'profile', null, null, null)}"></div>
+  <p><a th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${profile.portfolioId},year=${profile.reportingYear})}">Annual Bank Review</a></p>
 
   <div class="iv-profile-landscape-layout">
     <section class="iv-profile-landscape-widget" aria-label="Financial Landscape">
@@ -26,10 +27,12 @@
         <div class="iv-profile-source-card__heading"><span>Market investments</span><small th:text="${profile.marketPortfolioMeta}">0.0% of net worth</small></div>
         <div class="iv-profile-source-card__metrics">
           <div><span>Base:</span><strong th:text="${profile.incomeSummary.incomeBaseCompactDisplay}">0</strong></div>
-          <div><span>Annual income:</span><strong th:text="${profile.expectedAnnualInvestmentResultDisplay}">0</strong><small>(projected)</small></div>
+          <div><span>Annual income:</span><strong th:text="${profile.incomeSummary.brokerageCashAnnualizedDisplay}">0</strong><small>(cash, annualized)</small></div>
           <div><span>Annualized return (net)</span><strong th:text="${profile.expectedAnnualReturnDisplay}">Unavailable</strong><small>Current YTD</small></div>
+          <div th:if="${profile.incomeSummary.investmentResultAvailable}"><span>Annual investment result:</span><strong th:text="${profile.expectedAnnualInvestmentResultDisplay}">0</strong><small>(projected)</small></div>
         </div>
-        <div class="iv-profile-source-card__footer"><span class="iv-profile-source-card__footer-label">Income YTD</span><strong class="iv-profile-source-card__footer-value"><span th:text="${profile.marketInvestmentResultYtdDisplay}">—</span> <small class="iv-ytd-return" th:if="${profile.marketYtdReturnDisplay != null and !profile.marketYtdReturnDisplay.isEmpty()}" th:text="${'(' + #strings.substringBefore(profile.marketYtdReturnDisplay, ' of ') + ')'}">(0.0%)</small></strong></div>
+        <div class="iv-profile-source-card__footer"><span class="iv-profile-source-card__footer-label">Cash Income YTD</span><strong class="iv-profile-source-card__footer-value" th:text="${profile.incomeSummary.brokerageCashYtdDisplay}">—</strong></div>
+        <div class="iv-profile-source-card__footer" th:if="${profile.incomeSummary.investmentResultAvailable}"><span class="iv-profile-source-card__footer-label">Investment result YTD</span><strong class="iv-profile-source-card__footer-value"><span th:text="${profile.marketInvestmentResultYtdDisplay}">—</span> <small class="iv-ytd-return" th:if="${profile.marketYtdReturnDisplay != null and !profile.marketYtdReturnDisplay.isEmpty()}" th:text="${'(' + #strings.substringBefore(profile.marketYtdReturnDisplay, ' of ') + ')'}">(0.0%)</small></strong></div>
       </a>
       <a class="iv-profile-source-card" th:href="@{/portfolios/{portfolioId}/long-term-assets(portfolioId=${profile.portfolioId})}">
         <div class="iv-profile-source-card__heading"><span>Long-term assets</span><small th:text="${profile.longTermAssetMeta}">0.0% of net worth</small></div>

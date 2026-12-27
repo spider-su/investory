@@ -7,6 +7,7 @@ import com.smartbox.investory.retirement.api.model.PlanSummary;
 import com.smartbox.investory.retirement.api.model.PlanningBaseline;
 import com.smartbox.investory.retirement.api.model.SavePlanEventCommand;
 import com.smartbox.investory.retirement.api.model.UpdatePlanCommand;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +30,13 @@ public interface RetirementPlanApi {
   void deletePlan(Long portfolioId, Long planId);
 
   void rebaselinePlan(Long portfolioId, Long planId, PlanningBaseline baseline);
+
+  void rebaselinePlanWithSpending(
+      Long portfolioId,
+      Long planId,
+      PlanningBaseline baseline,
+      BigDecimal core,
+      BigDecimal discretionary);
 
   final class PlanNotFoundException extends RuntimeException {
     public PlanNotFoundException() {

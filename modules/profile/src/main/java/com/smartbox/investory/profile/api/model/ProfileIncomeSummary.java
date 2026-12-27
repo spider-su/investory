@@ -26,7 +26,8 @@ public record ProfileIncomeSummary(
     boolean investmentIncomeAvailable,
     BigDecimal marketNetIncomeYtd,
     BigDecimal marketNetAnnualIncome,
-    BigDecimal combinedNetAnnualIncome) {
+    BigDecimal combinedNetAnnualIncome,
+    BrokerageCashIncome brokerageCashIncome) {
 
   public ProfileIncomeSummary(
       BigDecimal marketIncomeYtd,
@@ -51,6 +52,7 @@ public record ProfileIncomeSummary(
         null,
         null,
         false,
+        null,
         null,
         null,
         null);
@@ -82,4 +84,6 @@ public record ProfileIncomeSummary(
         .multiply(BigDecimal.valueOf(month))
         .divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
   }
+
+  public record BrokerageCashIncome(BigDecimal ytd, BigDecimal annualized) {}
 }

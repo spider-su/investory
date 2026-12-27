@@ -128,6 +128,25 @@ $$;
 
 
 --
+-- Name: archive_planning_year_approval(); Type: FUNCTION; Schema: investory; Owner: -
+--
+
+CREATE FUNCTION investory.archive_planning_year_approval() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.status = 'CLOSED' AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'CLOSED') THEN
+        INSERT INTO investory.retirement_planning_year_revision (planning_year_id, revision, state)
+        SELECT NEW.id, COALESCE(MAX(revision), 0) + 1, NEW.state
+        FROM investory.retirement_planning_year_revision
+        WHERE planning_year_id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: fx_daily_coverage_supported(date); Type: FUNCTION; Schema: investory; Owner: -
 --
 
@@ -4243,6 +4262,144 @@ CREATE TABLE investory.asset_source_symbols (
 CREATE TABLE investory.asset_types (
     id character varying(32) NOT NULL,
     CONSTRAINT chk_asset_types_id_uppercase CHECK (((id)::text ~ '^[A-Z_]+$'::text))
+);
+
+
+--
+-- Name: bank_ledger_account; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_account (
+    id bigint NOT NULL,
+    profile_id bigint NOT NULL,
+    external_account_id text NOT NULL,
+    currency character varying(3) NOT NULL,
+    CONSTRAINT bank_ledger_account_external_account_id_check CHECK ((btrim(external_account_id) <> ''::text))
+);
+
+
+--
+-- Name: bank_ledger_account_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_ledger_account ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_ledger_account_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_ledger_statement; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_statement (
+    id bigint NOT NULL,
+    account_id bigint NOT NULL,
+    source_sha256 character varying(64) NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    opening_balance numeric NOT NULL,
+    closing_balance numeric NOT NULL,
+    transaction_count integer NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    verified_coverage boolean DEFAULT false NOT NULL,
+    CONSTRAINT bank_ledger_statement_check CHECK ((period_end >= period_start)),
+    CONSTRAINT bank_ledger_statement_source_sha256_check CHECK (((source_sha256)::text ~ '^[a-f0-9]{64}$'::text)),
+    CONSTRAINT bank_ledger_statement_transaction_count_check CHECK ((transaction_count >= 0))
+);
+
+
+--
+-- Name: bank_ledger_statement_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_ledger_statement ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_ledger_statement_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_ledger_transaction; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_transaction (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    booking_date date NOT NULL,
+    operation_date date NOT NULL,
+    description text NOT NULL,
+    signed_amount numeric NOT NULL,
+    balance_after numeric NOT NULL,
+    counterparty_account text,
+    title text,
+    counterparty_name text,
+    counterparty_account_raw text,
+    CONSTRAINT bank_ledger_transaction_source_ordinal_check CHECK ((source_ordinal >= 1))
+);
+
+
+--
+-- Name: bank_review_decision; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_decision (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    kind character varying(20) NOT NULL,
+    related_statement_id bigint,
+    related_source_ordinal integer,
+    CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY ((ARRAY['REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying])::text[])) = (related_statement_id IS NOT NULL))),
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying])::text[])))
+);
+
+--
+-- Name: bank_review_incomplete_approval; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_incomplete_approval (
+    revision bigint NOT NULL,
+    portfolio_id bigint NOT NULL,
+    planning_year integer NOT NULL,
+    approved_at timestamp with time zone DEFAULT now() NOT NULL,
+    approved_by text NOT NULL,
+    reason text NOT NULL,
+    evidence jsonb NOT NULL,
+    CONSTRAINT bank_review_incomplete_approval_reason_check CHECK (((length(btrim(reason)) >= 1) AND (length(btrim(reason)) <= 500)))
+);
+
+
+--
+-- Name: bank_review_incomplete_approval_revision_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_review_incomplete_approval ALTER COLUMN revision ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_review_incomplete_approval_revision_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_review_normalization_exclusion; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_normalization_exclusion (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    reason text,
+    CONSTRAINT bank_review_normalization_exclusion_reason_check CHECK (((reason IS NULL) OR ((length(reason) >= 1) AND (length(reason) <= 500))))
 );
 
 
@@ -9460,6 +9617,19 @@ ALTER TABLE investory.retirement_plan_events ALTER COLUMN id ADD GENERATED BY DE
 
 
 --
+-- Name: retirement_planning_year_revision; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.retirement_planning_year_revision (
+    planning_year_id bigint NOT NULL,
+    revision integer NOT NULL,
+    state jsonb NOT NULL,
+    archived_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT retirement_planning_year_revision_revision_check CHECK ((revision > 0))
+);
+
+
+--
 -- Name: retirement_planning_years; Type: TABLE; Schema: investory; Owner: -
 --
 
@@ -9826,6 +9996,54 @@ COPY investory.assets (id, name, symbol, ticker, ibkr, yahoo, country, currency,
 1151	Vanguard FTSE All-World UCITS ETF (USD) Accumulating	VWRA.UK	VWRA	VWRA	VWRA.L	UK	USD	ETF	\N	\N	\N	t	f	139.34000000	139.34000000	STOOQ	2025-01-01 11:00:00+00
 1201	United States Treasury 4 5/8 02/28/26	US91282CKB62	US91282CKB62	T458022826	\N	US	USD	BOND	US91282CKB62	\N	\N	f	f	0.01000000	0.01000000	STOOQ	2025-01-01 11:00:00+00
 1251	United States Treasury 4 3/8 07/31/33	US91282CRC72	US91282CRC72	T438073133	\N	US	USD	BOND	US91282CRC72	\N	\N	t	f	0.95375000	0.95375000	FEDINVEST	2026-09-30 10:00:00+00
+\.
+
+
+--
+-- Data for Name: bank_ledger_account; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_account (id, profile_id, external_account_id, currency) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_ledger_statement; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count, imported_at, verified_coverage) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_ledger_transaction; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after, counterparty_account, title, counterparty_name, counterparty_account_raw) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_review_decision; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_review_incomplete_approval; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning_year, approved_at, approved_by, reason, evidence) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_review_normalization_exclusion; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_normalization_exclusion (statement_id, source_ordinal, reason) FROM stdin;
 \.
 
 
@@ -10450,6 +10668,14 @@ COPY investory.retirement_plan_events (id, plan_id, event_year, name, amount, ev
 
 
 --
+-- Data for Name: retirement_planning_year_revision; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.retirement_planning_year_revision (planning_year_id, revision, state, archived_at) FROM stdin;
+\.
+
+
+--
 -- Data for Name: retirement_planning_years; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
@@ -10531,6 +10757,27 @@ SELECT pg_catalog.setval('investory.asset_source_symbols_id_seq', 22, false);
 --
 
 SELECT pg_catalog.setval('investory.assets_id_seq', 1252, false);
+
+
+--
+-- Name: bank_ledger_account_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_ledger_account_id_seq', 1, false);
+
+
+--
+-- Name: bank_ledger_statement_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_ledger_statement_id_seq', 1, false);
+
+
+--
+-- Name: bank_review_incomplete_approval_revision_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_review_incomplete_approval_revision_seq', 1, false);
 
 
 --
@@ -10821,6 +11068,78 @@ ALTER TABLE ONLY investory.asset_types
 
 ALTER TABLE ONLY investory.assets
     ADD CONSTRAINT assets_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_profile_id_external_account_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_profile_id_external_account_id_key UNIQUE (profile_id, external_account_id);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_daterange_excl; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_daterange_excl EXCLUDE USING gist (account_id WITH =, daterange(period_start, period_end, '[]'::text) WITH &&);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_source_sha256_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_source_sha256_key UNIQUE (account_id, source_sha256);
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_transaction
+    ADD CONSTRAINT bank_ledger_transaction_pkey PRIMARY KEY (statement_id, source_ordinal);
+
+
+--
+-- Name: bank_review_decision bank_review_decision_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_pkey PRIMARY KEY (statement_id, source_ordinal);
+
+
+--
+-- Name: bank_review_incomplete_approval bank_review_incomplete_approval_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_incomplete_approval
+    ADD CONSTRAINT bank_review_incomplete_approval_pkey PRIMARY KEY (revision);
+
+
+--
+-- Name: bank_review_normalization_exclusion bank_review_normalization_exclusion_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_normalization_exclusion
+    ADD CONSTRAINT bank_review_normalization_exclusion_pkey PRIMARY KEY (statement_id, source_ordinal);
 
 
 --
@@ -11248,6 +11567,14 @@ ALTER TABLE ONLY investory.retirement_plan_events
 
 
 --
+-- Name: retirement_planning_year_revision retirement_planning_year_revision_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_planning_year_revision
+    ADD CONSTRAINT retirement_planning_year_revision_pkey PRIMARY KEY (planning_year_id, revision);
+
+
+--
 -- Name: retirement_planning_years retirement_planning_years_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
 --
 
@@ -11445,6 +11772,13 @@ ALTER TABLE ONLY investory.integration_secrets
 
 ALTER TABLE ONLY investory.yahoo_export_state
     ADD CONSTRAINT yahoo_export_state_pkey PRIMARY KEY (portfolio_id);
+
+
+--
+-- Name: bank_review_incomplete_approval_year_idx; Type: INDEX; Schema: investory; Owner: -
+--
+
+CREATE INDEX bank_review_incomplete_approval_year_idx ON investory.bank_review_incomplete_approval USING btree (portfolio_id, planning_year, revision DESC);
 
 
 --
@@ -12253,10 +12587,52 @@ CREATE UNIQUE INDEX ux_recon_v_reconstructed_position_daily_mv_key ON investory.
 
 
 --
+-- Name: retirement_planning_years archive_planning_year_approval; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER archive_planning_year_approval AFTER INSERT OR UPDATE OF status ON investory.retirement_planning_years FOR EACH ROW EXECUTE FUNCTION investory.archive_planning_year_approval();
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_account_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_account FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_statement_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_statement FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_ledger_transaction_immutable BEFORE DELETE OR UPDATE ON investory.bank_ledger_transaction FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
+-- Name: bank_review_incomplete_approval bank_review_incomplete_approval_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_review_incomplete_approval_immutable BEFORE DELETE OR UPDATE ON investory.bank_review_incomplete_approval FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
 -- Name: asset_price_history investment_trg_asset_price_history_bind_source_mapping; Type: TRIGGER; Schema: investory; Owner: -
 --
 
 CREATE TRIGGER investment_trg_asset_price_history_bind_source_mapping BEFORE INSERT OR UPDATE OF asset_id, source, source_symbol, source_mapping_id, price_currency ON investory.asset_price_history FOR EACH ROW EXECUTE FUNCTION investory.investment_fn_bind_asset_price_history_source_mapping();
+
+
+--
+-- Name: retirement_planning_year_revision planning_year_approval_revision_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER planning_year_approval_revision_immutable BEFORE DELETE OR UPDATE ON investory.retirement_planning_year_revision FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
 
 
 --
@@ -12399,6 +12775,70 @@ ALTER TABLE ONLY investory.assets
 
 ALTER TABLE ONLY investory.assets
     ADD CONSTRAINT assets_currency_fkey FOREIGN KEY (currency) REFERENCES investory.currencies(id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_currency_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_currency_fkey FOREIGN KEY (currency) REFERENCES investory.currencies(id);
+
+
+--
+-- Name: bank_ledger_account bank_ledger_account_profile_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account
+    ADD CONSTRAINT bank_ledger_account_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES investory.portfolios(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_ledger_statement bank_ledger_statement_account_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_statement
+    ADD CONSTRAINT bank_ledger_statement_account_id_fkey FOREIGN KEY (account_id) REFERENCES investory.bank_ledger_account(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_ledger_transaction bank_ledger_transaction_statement_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_transaction
+    ADD CONSTRAINT bank_ledger_transaction_statement_id_fkey FOREIGN KEY (statement_id) REFERENCES investory.bank_ledger_statement(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_review_decision bank_review_decision_related_statement_id_related_source_o_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_related_statement_id_related_source_o_fkey FOREIGN KEY (related_statement_id, related_source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal) MATCH FULL;
+
+
+--
+-- Name: bank_review_decision bank_review_decision_statement_id_source_ordinal_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
+
+
+--
+-- Name: bank_review_incomplete_approval bank_review_incomplete_approval_portfolio_id_planning_year_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_incomplete_approval
+    ADD CONSTRAINT bank_review_incomplete_approval_portfolio_id_planning_year_fkey FOREIGN KEY (portfolio_id, planning_year) REFERENCES investory.retirement_planning_years(portfolio_id, planning_year) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_review_normalization_exclusion bank_review_normalization_excl_statement_id_source_ordinal_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_normalization_exclusion
+    ADD CONSTRAINT bank_review_normalization_excl_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
 
 
 --
@@ -12855,6 +13295,14 @@ ALTER TABLE ONLY investory.retirement_currency_conversions
 
 ALTER TABLE ONLY investory.retirement_plan_events
     ADD CONSTRAINT retirement_plan_events_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES investory.retirement_plans(id) ON DELETE CASCADE;
+
+
+--
+-- Name: retirement_planning_year_revision retirement_planning_year_revision_planning_year_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_planning_year_revision
+    ADD CONSTRAINT retirement_planning_year_revision_planning_year_id_fkey FOREIGN KEY (planning_year_id) REFERENCES investory.retirement_planning_years(id) ON DELETE RESTRICT;
 
 
 --

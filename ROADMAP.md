@@ -194,6 +194,9 @@ write flows for that deployment.
 
 ## Explicitly deferred
 
+- Nightly Yahoo reference-portfolio comparison ([#111](https://github.com/spider-su/investory/issues/111)).
+- Automated nightly promotion and rollout ([#183](https://github.com/spider-su/investory/issues/183)).
+- Removing in-process Investment REST coupling ([#189](https://github.com/spider-su/investory/issues/189)).
 - database-schema/module isolation experiments unless concrete release evidence requires them;
 - replacing JPA with R2DBC/WebFlux;
 - real-time market-data websockets;

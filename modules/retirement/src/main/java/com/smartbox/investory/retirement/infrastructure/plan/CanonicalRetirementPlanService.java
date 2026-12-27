@@ -5,6 +5,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 import com.smartbox.investory.retirement.api.RetirementPlanApi;
 import com.smartbox.investory.retirement.api.model.*;
 import com.smartbox.investory.retirement.infrastructure.assumptions.SimulationAssumptionsPersistenceMapper;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -128,6 +129,23 @@ public class CanonicalRetirementPlanService implements RetirementPlanApi {
   @Override
   public void rebaselinePlan(Long portfolioId, Long planId, PlanningBaseline baseline) {
     RetirementPlanEntity plan = get(portfolioId, planId);
+    writeBaseline(plan, baseline);
+    touchAndSave(plan);
+  }
+
+  @Override
+  public void rebaselinePlanWithSpending(
+      Long portfolioId,
+      Long planId,
+      PlanningBaseline baseline,
+      BigDecimal core,
+      BigDecimal discretionary) {
+    if (core == null || discretionary == null || core.signum() < 0 || discretionary.signum() < 0) {
+      throw new IllegalArgumentException("Non-negative approved spending is required");
+    }
+    RetirementPlanEntity plan = get(portfolioId, planId);
+    plan.setAnnualLivingExpenses(core);
+    plan.setAnnualDiscretionaryExpenses(discretionary);
     writeBaseline(plan, baseline);
     touchAndSave(plan);
   }

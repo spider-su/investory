@@ -130,4 +130,10 @@ public class InProcessRetirementTimelineClient implements RetirementTimelineClie
   public void rebaseline(Long portfolioId, Long planId, PlanningBaseline baseline) {
     rest.rebaseline(portfolioId, new RebaselineRequest(planId, baseline));
   }
+
+  @Override
+  public void rebaselineFromApprovedYear(
+      Long portfolioId, Long planId, PlanningBaseline baseline, int approvedYear) {
+    rest.rebaseline(portfolioId, new RebaselineRequest(planId, baseline, approvedYear));
+  }
 }

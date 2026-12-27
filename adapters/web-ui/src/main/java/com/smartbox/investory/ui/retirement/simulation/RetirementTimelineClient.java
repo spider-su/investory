@@ -75,4 +75,7 @@ public interface RetirementTimelineClient {
   HistoricalReconciliation reconcile(Long portfolioId, PastPlanningYear planningYear);
 
   void rebaseline(Long portfolioId, Long planId, PlanningBaseline baseline);
+
+  void rebaselineFromApprovedYear(
+      Long portfolioId, Long planId, PlanningBaseline baseline, int approvedYear);
 }

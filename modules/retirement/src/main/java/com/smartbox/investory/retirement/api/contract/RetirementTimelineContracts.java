@@ -42,7 +42,12 @@ public final class RetirementTimelineContracts {
   public record CurrentBaselineRequest(
       Long planId, InvestmentProfile profile, SimulationAssumptions assumptions) {}
 
-  public record RebaselineRequest(Long planId, PlanningBaseline baseline) {}
+  public record RebaselineRequest(
+      Long planId, PlanningBaseline baseline, Integer approvedSpendingYear) {
+    public RebaselineRequest(Long planId, PlanningBaseline baseline) {
+      this(planId, baseline, null);
+    }
+  }
 
   public record NormalizePlanEditorInputRequest(
       PlanEditorInput input,
