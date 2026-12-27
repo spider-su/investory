@@ -36,6 +36,60 @@ class FlywayMigrationChainIT {
   }
 
   @Test
+  void closingReopenedPlanningYearAppendsSnapshotWithoutChangingFirstApproval() throws Exception {
+    try (Connection connection = MigrationTestDatabase.connection(DATABASE);
+        Statement sql = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      try {
+        long year;
+        try (var row =
+            sql.executeQuery(
+                """
+                INSERT INTO investory.retirement_planning_years
+                  (portfolio_id, planning_year, status, state)
+                VALUES (1, 2001, 'DRAFT', '{"synthetic":"draft"}')
+                RETURNING id
+                """)) {
+          assertTrue(row.next());
+          year = row.getLong(1);
+        }
+        String target = " WHERE id = " + year;
+        sql.executeUpdate(
+            "UPDATE investory.retirement_planning_years SET status = 'CLOSED',"
+                + " state = '{\"synthetic\":\"first\"}'"
+                + target);
+        sql.executeUpdate(
+            "UPDATE investory.retirement_planning_years SET status = 'DRAFT',"
+                + " state = '{\"synthetic\":\"reopened\"}'"
+                + target);
+        sql.executeUpdate(
+            "UPDATE investory.retirement_planning_years SET status = 'CLOSED',"
+                + " state = '{\"synthetic\":\"second\"}'"
+                + target);
+        try (var rows =
+            sql.executeQuery(
+                """
+                SELECT revision, state->>'synthetic'
+                FROM investory.retirement_planning_year_revision
+                WHERE planning_year_id =
+                """
+                    + year
+                    + " ORDER BY revision")) {
+          assertTrue(rows.next());
+          assertEquals(1, rows.getInt(1));
+          assertEquals("first", rows.getString(2));
+          assertTrue(rows.next());
+          assertEquals(2, rows.getInt(1));
+          assertEquals("second", rows.getString(2));
+          assertFalse(rows.next());
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  @Test
   void bankLedgerPreservesOccurrencesAndRefusesOverlappingFiles() throws Exception {
     try (Connection connection = MigrationTestDatabase.connection(DATABASE)) {
       connection.setAutoCommit(false);

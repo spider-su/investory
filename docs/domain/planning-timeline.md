@@ -47,7 +47,8 @@ FX may be missing. A closed snapshot may therefore remain partial by design.
 
 A closed snapshot is stable: later accounting imports, market valuation changes, simulation changes, and
 baseline changes do not rewrite it. Reopen is explicit; it returns the planning record to **DRAFT** and
-does not recompute or mutate accounting facts automatically.
+does not recompute or mutate accounting facts automatically. Closing a reopened year appends the
+next immutable approval revision. Reopening does not change previously approved revisions.
 
 ## Planned, actual, and unavailable values
 
