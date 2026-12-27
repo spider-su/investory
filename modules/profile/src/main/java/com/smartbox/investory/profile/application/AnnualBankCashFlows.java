@@ -1,11 +1,14 @@
 package com.smartbox.investory.profile.application;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +104,7 @@ public final class AnnualBankCashFlows {
       case INCOME -> current.amount().signum() > 0 ? Kind.INCOME : Kind.REVIEW;
       case SPENDING -> current.amount().signum() < 0 ? Kind.SPENDING : Kind.REVIEW;
       case TAX -> current.amount().signum() != 0 ? Kind.TAX : Kind.REVIEW;
+      case EXCEPTIONAL -> current.amount().signum() != 0 ? Kind.EXCEPTIONAL : Kind.REVIEW;
       case REFUND, REIMBURSEMENT, REVERSAL ->
           adjustment(current, decision, decisions, byId, alreadyRefunded);
       case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
@@ -158,6 +162,7 @@ public final class AnnualBankCashFlows {
     INCOME,
     SPENDING,
     TAX,
+    EXCEPTIONAL,
     ESTIMATED_ALLOCATION,
     REFUND,
     REIMBURSEMENT,
@@ -202,7 +207,7 @@ public final class AnnualBankCashFlows {
         case TAX ->
             new Totals(
                 cashChange.add(amount), income, spending, estimatedSpending, tax.subtract(amount));
-        case OWNED_TRANSFER, REVIEW ->
+        case OWNED_TRANSFER, EXCEPTIONAL, REVIEW ->
             new Totals(cashChange.add(amount), income, spending, estimatedSpending, tax);
       };
     }
@@ -219,11 +224,120 @@ public final class AnnualBankCashFlows {
     }
 
     public Totals normalizedTotals(Function<Entry, BigDecimal> convertBooking) {
+      return normalizedTotals(convertBooking, Set.of());
+    }
+
+    public Totals normalizedTotals(
+        Function<Entry, BigDecimal> convertBooking, Set<EntryId> excluded) {
       var result = Totals.ZERO;
       for (var booking : bookings) {
-        result = result.record(convertBooking.apply(booking.entry()), booking.kind());
+        if (!excluded.contains(booking.entry().id())) {
+          result = result.record(convertBooking.apply(booking.entry()), booking.kind());
+        }
       }
       return result;
+    }
+
+    public Map<String, Breakdown> annualBreakdowns() {
+      return bookings.stream()
+          .collect(
+              Collectors.groupingBy(
+                  booking -> booking.entry().currency(),
+                  TreeMap::new,
+                  Collectors.collectingAndThen(Collectors.toList(), Breakdown::of)));
+    }
+
+    public Map<String, Breakdown> averageMonthlyBreakdowns() {
+      var result = new TreeMap<String, Breakdown>();
+      annualBreakdowns().forEach((currency, total) -> result.put(currency, total.monthlyAverage()));
+      return result;
+    }
+
+    public List<MonthlyBreakdown> monthlyBreakdowns() {
+      var byMonth =
+          bookings.stream()
+              .collect(
+                  Collectors.groupingBy(
+                      booking -> YearMonth.from(booking.entry().bookingDate()),
+                      TreeMap::new,
+                      Collectors.groupingBy(
+                          booking -> booking.entry().currency(),
+                          TreeMap::new,
+                          Collectors.collectingAndThen(Collectors.toList(), Breakdown::of))));
+      return byMonth.entrySet().stream()
+          .flatMap(
+              month ->
+                  month.getValue().entrySet().stream()
+                      .map(
+                          flow ->
+                              new MonthlyBreakdown(month.getKey(), flow.getKey(), flow.getValue())))
+          .toList();
+    }
+  }
+
+  public record MonthlyBreakdown(YearMonth month, String currency, Breakdown flows) {}
+
+  public record Breakdown(BigDecimal cashChange, Map<Kind, BigDecimal> byKind) {
+    public Breakdown {
+      byKind = Map.copyOf(byKind);
+    }
+
+    private static Breakdown of(List<ClassifiedBooking> bookings) {
+      var amounts = new EnumMap<Kind, BigDecimal>(Kind.class);
+      BigDecimal cash = BigDecimal.ZERO;
+      for (var booking : bookings) {
+        var amount = booking.entry().amount();
+        cash = cash.add(amount);
+        Kind category =
+            switch (booking.kind()) {
+              case REIMBURSEMENT, REVERSAL -> Kind.REFUND;
+              default -> booking.kind();
+            };
+        amounts.merge(category, amount, BigDecimal::add);
+      }
+      return new Breakdown(cash, amounts);
+    }
+
+    private Breakdown monthlyAverage() {
+      var amounts = new EnumMap<Kind, BigDecimal>(Kind.class);
+      byKind.forEach((kind, amount) -> amounts.put(kind, perMonth(amount)));
+      return new Breakdown(perMonth(cashChange), amounts);
+    }
+
+    public BigDecimal income() {
+      return amount(Kind.INCOME);
+    }
+
+    public BigDecimal spendingCash() {
+      return amount(Kind.SPENDING);
+    }
+
+    public BigDecimal estimatedAllocationCash() {
+      return amount(Kind.ESTIMATED_ALLOCATION);
+    }
+
+    public BigDecimal refunds() {
+      return amount(Kind.REFUND);
+    }
+
+    public BigDecimal taxCash() {
+      return amount(Kind.TAX);
+    }
+
+    public BigDecimal transfers() {
+      return amount(Kind.OWNED_TRANSFER);
+    }
+
+    public BigDecimal exceptional() {
+      return amount(Kind.EXCEPTIONAL);
+    }
+
+    private BigDecimal amount(Kind kind) {
+      return byKind.getOrDefault(kind, BigDecimal.ZERO);
+    }
+
+    private static BigDecimal perMonth(BigDecimal amount) {
+      return amount.divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
     }
   }
 

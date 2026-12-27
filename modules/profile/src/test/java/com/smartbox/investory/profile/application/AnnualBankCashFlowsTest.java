@@ -1,6 +1,8 @@
 package com.smartbox.investory.profile.application;
 
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.ESTIMATED_ALLOCATION;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.EXCEPTIONAL;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.INCOME;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REFUND;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.SPENDING;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.TAX;
@@ -12,12 +14,73 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
+  @Test
+  void separatesMonthlyFlowsWithoutReassigningCrossYearBookings() {
+    var purchase = entry(1, "main", null, "2026-12-31", "-50");
+    var refund = entry(2, "main", null, "2027-01-02", "20");
+    var outgoing = entry(3, "main", "secondary", "2026-12-31", "-30");
+    var incoming = entry(4, "secondary", "main", "2027-01-02", "30");
+    var income = entry(5, "main", null, "2027-01-03", "120");
+    var allocation = entry(6, "main", "uncovered", "2027-01-03", "-10");
+    var tax = entry(7, "main", null, "2027-01-03", "-15");
+    var exceptional = entry(8, "main", null, "2027-01-03", "-40");
+    var decisions =
+        Map.of(
+            purchase.id(), new Decision(SPENDING, null),
+            refund.id(), new Decision(REFUND, purchase.id()),
+            income.id(), new Decision(INCOME, null),
+            allocation.id(), new Decision(ESTIMATED_ALLOCATION, null),
+            tax.id(), new Decision(TAX, null),
+            exceptional.id(), new Decision(EXCEPTIONAL, null));
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(exceptional, tax, allocation, income, incoming, outgoing, refund, purchase),
+            decisions,
+            Set.of("uncovered"));
+
+    assertThat(report.monthlyBreakdowns()).hasSize(1);
+    var january = report.monthlyBreakdowns().getFirst();
+    assertThat(january.month()).isEqualTo(YearMonth.of(2027, 1));
+    assertThat(january.currency()).isEqualTo("PLN");
+    assertThat(january.flows().cashChange()).isEqualByComparingTo("105");
+    assertThat(january.flows().income()).isEqualByComparingTo("120");
+    assertThat(january.flows().spendingCash()).isZero();
+    assertThat(january.flows().refunds()).isEqualByComparingTo("20");
+    assertThat(january.flows().estimatedAllocationCash()).isEqualByComparingTo("-10");
+    assertThat(january.flows().taxCash()).isEqualByComparingTo("-15");
+    assertThat(january.flows().transfers()).isEqualByComparingTo("30");
+    assertThat(january.flows().exceptional()).isEqualByComparingTo("-40");
+    assertThat(report.needsReview()).isEmpty();
+    assertThat(report.averageMonthlyBreakdowns().get("PLN").income()).isEqualByComparingTo("10");
+  }
+
+  @Test
+  void normalizedExclusionKeepsFactualCashAndCrossYearClassification() {
+    var purchase = entry(1, "main", null, "2026-12-31", "-50");
+    var refund = entry(2, "main", null, "2027-01-02", "20");
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(purchase, refund),
+            Map.of(
+                purchase.id(), new Decision(SPENDING, null),
+                refund.id(), new Decision(REFUND, purchase.id())));
+
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("20");
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("-20");
+    assertThat(report.needsReview()).isEmpty();
+    assertThat(report.normalizedTotals(Entry::amount, Set.of(refund.id())).cashChange()).isZero();
+    assertThat(report.normalizedTotals(Entry::amount).cashChange()).isEqualByComparingTo("20");
+  }
+
   @Test
   void keepsEstimatedAllocationsSeparateAndSuppressesThemWhenTheOwnedAccountHasEvidence() {
     var allocation = entry(1, "main", "secondary", "2026-01-02", "-100");
