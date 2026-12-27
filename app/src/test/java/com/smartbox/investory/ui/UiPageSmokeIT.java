@@ -74,14 +74,12 @@ class UiPageSmokeIT extends FastDatabaseTest {
     try (BrowserContext context = authenticatedContext()) {
       Page page = context.newPage();
       assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
-      page.locator("input[name='account']").fill("synthetic-browser-account");
+      page.locator("input[name='account']").fill("00000000000000000000000000");
       page.getByText("Register", new Page.GetByTextOptions().setExact(true)).click();
       assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
 
       var upload = page.locator("form[enctype='multipart/form-data']");
       upload.locator("select[name='accountId']").selectOption(new SelectOption().setIndex(1));
-      upload.locator("input[name='from']").fill("2025-01-01");
-      upload.locator("input[name='through']").fill("2025-01-31");
       upload
           .locator("input[name='file']")
           .setInputFiles(
@@ -90,9 +88,13 @@ class UiPageSmokeIT extends FastDatabaseTest {
                   "text/csv",
                   """
               #Waluta;PLN
+              #Za okres:
+              2025-01-01;2025-01-31
+              #Na rachunku:
+              00000000000000000000000000
               #Saldo pocz\u0105tkowe;50,00
-              #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
-              2025-01-02;2025-01-03;Synthetic purchase;-5,00;45,00
+              #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta
+              2025-01-02;2025-01-03;Synthetic purchase;-5,00;45,00;MT00 AAAA 0000 0000 0000 0000 0000 000
               #Liczba operacji;1
               #Suma uzna\u0144;0,00
               #Suma obci\u0105\u017ce\u0144;-5,00

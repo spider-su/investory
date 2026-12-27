@@ -79,7 +79,7 @@ public class BankStatementLedger {
                         FILTER (WHERE s.id IS NOT NULL), 0) AS covered_days
         FROM investory.bank_ledger_account a
         LEFT JOIN investory.bank_ledger_statement s
-          ON s.account_id = a.id AND s.period_end >= ? AND s.period_start <= ?
+          ON s.account_id = a.id AND s.verified_coverage AND s.period_end >= ? AND s.period_start <= ?
         WHERE a.profile_id = ?
         GROUP BY a.id
         """,
@@ -104,7 +104,7 @@ public class BankStatementLedger {
                GREATEST(s.period_start, ?) AS covered_from, LEAST(s.period_end, ?) AS covered_through
         FROM investory.bank_ledger_account a
         JOIN investory.bank_ledger_statement s ON s.account_id = a.id
-        WHERE a.profile_id = ? AND s.period_end >= ? AND s.period_start <= ?
+        WHERE a.profile_id = ? AND s.verified_coverage AND s.period_end >= ? AND s.period_start <= ?
         ORDER BY a.id, s.period_start, s.id
         """,
         (rs, index) ->
@@ -122,9 +122,10 @@ public class BankStatementLedger {
   public List<LedgerTransaction> transactions(long profileId, LocalDate from, LocalDate through) {
     return jdbc.query(
         """
-        SELECT a.external_account_id, a.currency, s.id, s.source_sha256,
-               t.source_ordinal, t.booking_date, t.operation_date, t.description,
-               t.signed_amount, t.counterparty_account
+        SELECT a.id AS account_id, a.external_account_id, a.currency, s.id, s.source_sha256,
+               t.source_ordinal, t.booking_date, t.operation_date, t.description, t.title,
+               t.signed_amount, t.balance_after, t.counterparty_name, t.counterparty_account,
+               t.counterparty_account_raw
         FROM investory.bank_ledger_account a
         JOIN investory.bank_ledger_statement s ON s.account_id = a.id
         JOIN investory.bank_ledger_transaction t ON t.statement_id = s.id
@@ -144,12 +145,19 @@ public class BankStatementLedger {
                   null,
                   rs.getBigDecimal("signed_amount"),
                   rs.getString("currency"),
-                  null,
+                  rs.getString("counterparty_name"),
                   rs.getString("counterparty_account"),
                   rs.getString("description"),
                   null,
                   rs.getString("source_sha256"));
-          return new LedgerTransaction(statementId, ordinal, transaction);
+          return new LedgerTransaction(
+              statementId,
+              ordinal,
+              rs.getLong("account_id"),
+              transaction,
+              rs.getString("title"),
+              rs.getString("counterparty_account_raw"),
+              rs.getBigDecimal("balance_after"));
         },
         profileId,
         from,
@@ -157,32 +165,32 @@ public class BankStatementLedger {
   }
 
   @Transactional
-  public long importStatement(
-      long profileId, long accountId, LocalDate from, LocalDate through, byte[] source) {
-    if (from == null || through == null || from.isAfter(through)) {
-      throw new IllegalArgumentException("An inclusive statement period is required");
-    }
+  public long importStatement(long profileId, long accountId, byte[] source) {
     // Serialize imports for this account, including overlap and adjacent balance checks.
-    String currency =
+    Account account =
         jdbc
             .query(
                 """
-                SELECT currency FROM investory.bank_ledger_account
+                SELECT external_account_id, currency FROM investory.bank_ledger_account
                 WHERE profile_id = ? AND id = ? FOR UPDATE
                 """,
-                (rs, index) -> rs.getString(1),
+                (rs, index) -> new Account(accountId, rs.getString(1), rs.getString(2)),
                 profileId,
                 accountId)
             .stream()
             .findFirst()
             .orElseThrow(() -> new IllegalArgumentException("Unknown bank account for profile"));
     var statement = parser.parse(source);
-    if (!currency.equals(statement.currency())) {
+    if (!account.currency().equals(statement.currency())) {
       throw new IllegalArgumentException("Statement currency differs from the bank account");
     }
-    if (statement.transactions().stream()
-        .anyMatch(t -> t.bookingDate().isBefore(from) || t.bookingDate().isAfter(through))) {
-      throw new IllegalArgumentException("Booking date outside the statement period");
+    if (!account.externalAccountId().equals(statement.account())) {
+      throw new IllegalArgumentException("Statement must declare the selected bank account");
+    }
+    LocalDate from = statement.from();
+    LocalDate through = statement.through();
+    if (from == null || through == null || from.getYear() < 1 || through.getYear() > 9999) {
+      throw new IllegalArgumentException("Statement must declare a valid inclusive period");
     }
 
     var nearby =
@@ -229,8 +237,8 @@ public class BankStatementLedger {
                 """
                 INSERT INTO investory.bank_ledger_statement
                     (account_id, source_sha256, period_start, period_end, opening_balance,
-                     closing_balance, transaction_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+                     closing_balance, transaction_count, verified_coverage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, true) RETURNING id
                 """,
                 Long.class,
                 accountId,
@@ -246,8 +254,9 @@ public class BankStatementLedger {
           """
           INSERT INTO investory.bank_ledger_transaction
               (statement_id, source_ordinal, booking_date, operation_date, description,
-               signed_amount, balance_after, counterparty_account)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               signed_amount, balance_after, counterparty_account, title, counterparty_name,
+               counterparty_account_raw)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           """,
           IntStream.range(0, transactions.size()).boxed().toList(),
           500,
@@ -261,6 +270,9 @@ public class BankStatementLedger {
             ps.setBigDecimal(6, transaction.amount());
             ps.setBigDecimal(7, transaction.balanceAfter());
             ps.setString(8, transaction.counterpartyAccount());
+            ps.setString(9, transaction.title());
+            ps.setString(10, transaction.counterpartyName());
+            ps.setString(11, transaction.rawCounterpartyAccount());
           });
     }
     return id;
@@ -272,7 +284,13 @@ public class BankStatementLedger {
       long accountId, long statementId, LocalDate from, LocalDate through) {}
 
   public record LedgerTransaction(
-      long statementId, int sourceOrdinal, ExternalBankTransaction transaction) {}
+      long statementId,
+      int sourceOrdinal,
+      long accountId,
+      ExternalBankTransaction transaction,
+      String title,
+      String rawCounterpartyAccount,
+      BigDecimal balanceAfter) {}
 
   private record StoredStatement(
       long id,

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class MBankStatementParser {
 
@@ -42,6 +43,14 @@ public final class MBankStatementParser {
   private static final String DEBITS = "suma obci\u0105\u017ce\u0144";
   private static final String SUMMARY = "podsumowanie";
   private static final String SUM = "suma operacji";
+  private static final String SUMMARY_CREDITS = "uznania";
+  private static final List<String> SUMMARY_LABELS =
+      List.of(SUMMARY_CREDITS, "obci\u0105\u017cenia", "\u0142\u0105cznie");
+  private static final Pattern DATE_RANGE =
+      Pattern.compile(
+          "(?:od\\s+)?([0-9]{4}-[0-9]{2}-[0-9]{2})\\s*(?:-|\\u2013|do)\\s*"
+              + "([0-9]{4}-[0-9]{2}-[0-9]{2})",
+          Pattern.CASE_INSENSITIVE);
   private static final Set<String> REQUIRED_COLUMNS =
       Set.of(BOOKING, OPERATION, DESCRIPTION, AMOUNT, BALANCE);
   private static final Set<String> TOTAL_FIELDS = Set.of(CLOSING, COUNT, CREDITS, DEBITS);
@@ -50,10 +59,12 @@ public final class MBankStatementParser {
     var rows = new ArrayList<Transaction>();
     var metadata = new HashMap<String, List<String>>();
     Map<String, Integer> columns = null;
+    int requiredWidth = 0;
+    int headerWidth = 0;
     String pending = null;
     String currency = null;
     boolean footer = false;
-    boolean structured = false;
+    List<Integer> summaryColumns = null;
     try (var reader =
         new CSVReaderBuilder(
                 new InputStreamReader(new ByteArrayInputStream(source), CP1250.newDecoder()))
@@ -78,6 +89,9 @@ public final class MBankStatementParser {
             pending = null;
           } else if (first == 0 && (label.equals(BOOKING) || label.equals(OPERATION))) {
             columns = columns(row);
+            requiredWidth =
+                columns.values().stream().mapToInt(Integer::intValue).max().orElseThrow() + 1;
+            headerWidth = row.length;
             currency = single(metadata, CURRENCY).strip();
             if (!currency.matches("[A-Z]{3}")) {
               throw invalid("invalid currency");
@@ -90,32 +104,31 @@ public final class MBankStatementParser {
               put(metadata, label, inline);
             }
           }
-        } else if (label.equals(SUMMARY)) {
-          if (footer
-              || !Arrays.stream(row, first + 1, row.length)
-                  .map(MBankStatementParser::label)
-                  .toList()
-                  .equals(List.of("uznania", "obci\u0105\u017cenia", "\u0142\u0105cznie"))) {
+        } else if (label.equals(SUMMARY) || label.equals(SUMMARY_CREDITS)) {
+          if (footer) {
             throw invalid("invalid structured summary header");
           }
-          structured = true;
+          summaryColumns = summaryColumns(row, label.equals(SUMMARY) ? first + 1 : first);
           footer = true;
         } else if (TOTAL_FIELDS.contains(label) || label.equals(SUM)) {
           footer = true;
-          var fields =
-              label.equals(CLOSING)
-                  ? values(row, first + 1)
-                  : Arrays.asList(row).subList(first + 1, row.length);
-          put(metadata, label, fields);
+          if (summaryColumns != null && (label.equals(COUNT) || label.equals(SUM))) {
+            put(metadata, label, summaryValues(row, first, summaryColumns));
+          } else if (summaryColumns != null && label.equals(CLOSING)) {
+            put(metadata, label, summaryValues(row, first, List.of(summaryColumns.getLast())));
+          } else {
+            put(metadata, label, values(row, first + 1));
+          }
         } else if (metadata.containsKey(CLOSING)
             && (label.startsWith("dokument wygenerowany")
                 || label.startsWith("dokument sporz\u0105dzony")
-                || label.startsWith("niniejszy dokument"))) {
+                || label.startsWith("niniejszy dokument")
+                || label.startsWith("mbank s.a."))) {
           footer = true;
         } else {
           if (footer
-              || row.length
-                  <= columns.values().stream().mapToInt(Integer::intValue).max().orElseThrow()) {
+              || row.length < requiredWidth
+              || row.length > headerWidth && !values(row, headerWidth).isEmpty()) {
             throw invalid("unexpected transaction row width or position");
           }
           rows.add(transaction(row, columns, currency));
@@ -137,7 +150,7 @@ public final class MBankStatementParser {
     LocalDate from = null;
     LocalDate through = null;
     if (metadata.containsKey(PERIOD)) {
-      var period = required(metadata, PERIOD, 2);
+      var period = periodValues(metadata.get(PERIOD));
       try {
         from = LocalDate.parse(period.getFirst().strip());
         through = LocalDate.parse(period.getLast().strip());
@@ -155,13 +168,51 @@ public final class MBankStatementParser {
     }
     BigDecimal opening = money(single(metadata, OPENING), currency);
     BigDecimal closing = money(single(metadata, CLOSING), currency);
-    reconcile(rows, metadata, structured, currency, opening, closing);
+    reconcile(rows, metadata, summaryColumns != null, currency, opening, closing);
     return new Statement(
         checksum(source), account, from, through, currency, opening, closing, rows);
   }
 
   private static List<String> values(String[] row, int start) {
     return Arrays.stream(row, start, row.length).filter(cell -> !cell.isBlank()).toList();
+  }
+
+  private static List<String> periodValues(List<String> fields) {
+    if (fields.size() == 2) {
+      return fields;
+    }
+    if (fields.size() == 1) {
+      var match = DATE_RANGE.matcher(fields.getFirst().strip());
+      if (match.matches()) {
+        return List.of(match.group(1), match.group(2));
+      }
+    }
+    throw invalid("invalid declared statement period");
+  }
+
+  private static List<Integer> summaryColumns(String[] row, int start) {
+    var indices = new ArrayList<Integer>();
+    for (int index = start; index < row.length; index++) {
+      if (!row[index].isBlank()) {
+        indices.add(index);
+      }
+    }
+    if (!indices.stream().map(index -> label(row[index])).toList().equals(SUMMARY_LABELS)) {
+      throw invalid("invalid structured summary header");
+    }
+    return indices;
+  }
+
+  private static List<String> summaryValues(String[] row, int labelIndex, List<Integer> indices) {
+    if (indices.getFirst() <= labelIndex || indices.getLast() >= row.length) {
+      throw invalid("missing positioned summary values");
+    }
+    for (int index = labelIndex + 1; index < row.length; index++) {
+      if (!indices.contains(index) && !row[index].isBlank()) {
+        throw invalid("unexpected positioned summary value");
+      }
+    }
+    return indices.stream().map(index -> row[index]).toList();
   }
 
   private static void put(Map<String, List<String>> metadata, String field, List<String> cells) {
@@ -197,6 +248,11 @@ public final class MBankStatementParser {
 
   private static Transaction transaction(
       String[] row, Map<String, Integer> columns, String currency) {
+    String bookingCurrency = optional(row, columns, CURRENCY);
+    if (bookingCurrency != null && !currency.equals(bookingCurrency.strip())) {
+      throw invalid("booking currency differs from declared currency");
+    }
+    String rawCounterpartyAccount = optional(row, columns, COUNTERPARTY_ACCOUNT);
     try {
       return new Transaction(
           LocalDate.parse(row[columns.get(BOOKING)].strip()),
@@ -204,9 +260,8 @@ public final class MBankStatementParser {
           row[columns.get(DESCRIPTION)],
           optional(row, columns, TITLE),
           optional(row, columns, COUNTERPARTY_NAME),
-          columns.containsKey(COUNTERPARTY_ACCOUNT)
-              ? normalizePolishAccount(row[columns.get(COUNTERPARTY_ACCOUNT)])
-              : null,
+          counterpartyAccount(rawCounterpartyAccount),
+          rawCounterpartyAccount,
           money(row[columns.get(AMOUNT)], currency),
           money(row[columns.get(BALANCE)], currency));
     } catch (DateTimeParseException e) {
@@ -220,11 +275,27 @@ public final class MBankStatementParser {
   }
 
   static String normalizePolishAccount(String value) {
-    String normalized = value.replaceAll("[\\s\\u00a0\\u202f]+", "").toUpperCase(Locale.ROOT);
+    String normalized = compactAccount(value);
     if (normalized.startsWith("PL")) {
       normalized = normalized.substring(2);
     }
     return normalized.matches("[0-9]{26}") ? normalized : null;
+  }
+
+  private static String counterpartyAccount(String value) {
+    if (value == null) {
+      return null;
+    }
+    String polish = normalizePolishAccount(value);
+    if (polish != null) {
+      return polish;
+    }
+    String compact = compactAccount(value);
+    return compact.matches("[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}") ? compact : value.strip();
+  }
+
+  private static String compactAccount(String value) {
+    return value.replaceAll("[\\s\\u00a0\\u202f]+", "").toUpperCase(Locale.ROOT);
   }
 
   private static List<String> required(Map<String, List<String>> metadata, String field, int size) {
@@ -354,6 +425,7 @@ public final class MBankStatementParser {
       String title,
       String counterpartyName,
       String counterpartyAccount,
+      String rawCounterpartyAccount,
       BigDecimal amount,
       BigDecimal balanceAfter) {}
 }

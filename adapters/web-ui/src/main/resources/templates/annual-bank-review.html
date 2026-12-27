@@ -24,7 +24,7 @@
     <li th:each="account : ${accounts}"
         th:text="${'Account ' + account.id + ' (' + account.currency + '): ' + coveredDaysByAccount[account.id] + ' of ' + daysInReviewYear + ' days'}"></li>
   </ul>
-  <p>Coverage counts imported statement periods for registered accounts only.</p>
+  <p>Coverage counts file-declared statement periods for registered accounts only. Older uploads with manually entered dates do not count as verified coverage.</p>
   <p th:text="${unresolvedCount + ' rows need review'}">0 rows need review</p>
   <div class="table-responsive">
     <table class="table">
@@ -97,8 +97,7 @@
             <option th:each="account : ${accounts}" th:value="${account.id}" th:text="${'Account ' + account.id + ' (' + account.currency + ')'}"></option>
           </select>
         </label>
-        <label class="form-label">From <input class="form-control" name="from" type="date" required></label>
-        <label class="form-label">Through <input class="form-control" name="through" type="date" required></label>
+        <p>The file must declare the selected account, its currency, and the inclusive statement dates.</p>
         <label class="form-label">CP1250 CSV <input class="form-control" name="file" type="file" accept=".csv" required></label>
         <button class="btn btn-primary">Import</button>
       </form>

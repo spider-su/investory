@@ -118,20 +118,24 @@ class FlywayMigrationChainIT {
       try {
         var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
         var ledger = new BankStatementLedger(jdbc);
-        long account = ledger.registerAccount(1, "synthetic-ledger-account", "PLN");
-        assertEquals(account, ledger.registerAccount(1, "synthetic-ledger-account", "PLN"));
+        long account = ledger.registerAccount(1, "00000000000000000000000000", "PLN");
+        assertEquals(account, ledger.registerAccount(1, "00000000000000000000000000", "PLN"));
         assertEquals(account, ledger.accounts(1).getFirst().id());
         assertTrue(ledger.accounts(0).isEmpty());
         var start = LocalDate.of(2026, 1, 1);
         var end = LocalDate.of(2026, 1, 31);
         String csv =
             """
+            #Za okres:
+            2026-01-01;2026-01-31
+            #Na rachunku:
+            PL00 0000 0000 0000 0000 0000 0000
             #Waluta;PLN
             #Saldo pocz\u0105tkowe;50,00
-            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta
-            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001
-            2026-01-02;2026-01-03;Cancellation;5,00;50,00;
-            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta;#Tytu\u0142;#Nadawca/Odbiorca
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001;Receipt;Synthetic Store
+            2026-01-02;2026-01-03;Cancellation;5,00;50,00;MT00 AAAA 0000 0000 0000 0000 0000 000;;
+            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001;Receipt;Synthetic Store
             #Liczba operacji;3
             #Suma uzna\u0144;5,00
             #Suma obci\u0105\u017ce\u0144;-10,00
@@ -139,14 +143,50 @@ class FlywayMigrationChainIT {
             """;
         var cp1250 = Charset.forName("windows-1250");
         var bytes = csv.getBytes(cp1250);
-        long statement = ledger.importStatement(1, account, start, end, bytes);
-        assertEquals(statement, ledger.importStatement(1, account, start, end, bytes));
         assertThrows(
             IllegalArgumentException.class,
-            () -> ledger.importStatement(0, account, start, end, bytes));
+            () ->
+                ledger.importStatement(
+                    1, account, csv.replace("0000 0000\n", "0000 0002\n").getBytes(cp1250)));
         assertThrows(
             IllegalArgumentException.class,
-            () -> ledger.importStatement(1, account, start, end, ("\n" + csv).getBytes(cp1250)));
+            () ->
+                ledger.importStatement(
+                    1, account, csv.replace("Waluta;PLN", "Waluta;USD").getBytes(cp1250)));
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ledger.importStatement(
+                    1,
+                    account,
+                    csv.replace("#Za okres:\n2026-01-01;2026-01-31\n", "").getBytes(cp1250)));
+        long statement = ledger.importStatement(1, account, bytes);
+        assertEquals(statement, ledger.importStatement(1, account, bytes));
+        assertThrows(
+            IllegalArgumentException.class, () -> ledger.importStatement(0, account, bytes));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ledger.importStatement(1, account, ("\n" + csv).getBytes(cp1250)));
+        var firstBooking = ledger.transactions(1, start, end).getFirst();
+        assertEquals("Receipt", firstBooking.title());
+        assertEquals("Synthetic Store", firstBooking.transaction().counterpartyName());
+        assertEquals(new BigDecimal("45.00"), firstBooking.balanceAfter());
+        jdbc.update(
+        assertEquals(
+            "MT00AAAA" + "0".repeat(23),
+            ledger.transactions(1, start, end).get(1).transaction().counterpartyAccount());
+        assertEquals(
+            "MT00 AAAA 0000 0000 0000 0000 0000 000",
+            ledger.transactions(1, start, end).get(1).rawCounterpartyAccount());
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count)
+            VALUES (?, repeat('0', 64), DATE '2026-02-01', DATE '2026-02-28', 45, 45, 0)
+            """,
+            account);
+        assertEquals(Map.of(account, 31), ledger.statementCoverage(1, start, end.plusMonths(1)));
+        assertEquals(1, ledger.statementCoverageWindows(1, start, end.plusMonths(1)).size());
         assertEquals(
             List.of("Purchase", "Cancellation", "Purchase"),
             ledger.transactions(1, start, end).stream()
@@ -246,19 +286,14 @@ class FlywayMigrationChainIT {
                 planning,
                 approvals);
         long bookedStatement =
-            ledger.importStatement(
-                1,
-                account,
-                start.minusYears(1),
-                end.minusYears(1),
-                csv.replace("2026-", "2025-").getBytes(cp1250));
+            ledger.importStatement(1, account, csv.replace("2026-", "2025-").getBytes(cp1250));
         long emptyStatement =
             ledger.importStatement(
                 1,
                 secondary,
-                start.minusYears(1),
-                end.minusYears(1),
                 """
+            #Za okres;2025-01-01;2025-01-31
+            #Na rachunku;00000000000000000000000001
             #Waluta;PLN
             #Saldo pocz\u0105tkowe;50,00
             #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji

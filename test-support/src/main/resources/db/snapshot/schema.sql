@@ -4306,6 +4306,7 @@ CREATE TABLE investory.bank_ledger_statement (
     closing_balance numeric NOT NULL,
     transaction_count integer NOT NULL,
     imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    verified_coverage boolean DEFAULT false NOT NULL,
     CONSTRAINT bank_ledger_statement_check CHECK ((period_end >= period_start)),
     CONSTRAINT bank_ledger_statement_source_sha256_check CHECK (((source_sha256)::text ~ '^[a-f0-9]{64}$'::text)),
     CONSTRAINT bank_ledger_statement_transaction_count_check CHECK ((transaction_count >= 0))
@@ -4338,7 +4339,10 @@ CREATE TABLE investory.bank_ledger_transaction (
     description text NOT NULL,
     signed_amount numeric NOT NULL,
     balance_after numeric NOT NULL,
-    counterparty_account character varying(26),
+    counterparty_account text,
+    title text,
+    counterparty_name text,
+    counterparty_account_raw text,
     CONSTRAINT bank_ledger_transaction_source_ordinal_check CHECK ((source_ordinal >= 1))
 );
 
@@ -9995,7 +9999,7 @@ COPY investory.bank_ledger_account (id, profile_id, external_account_id, currenc
 -- Data for Name: bank_ledger_statement; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count, imported_at) FROM stdin;
+COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count, imported_at, verified_coverage) FROM stdin;
 \.
 
 
@@ -10003,7 +10007,7 @@ COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_star
 -- Data for Name: bank_ledger_transaction; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after, counterparty_account) FROM stdin;
+COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after, counterparty_account, title, counterparty_name, counterparty_account_raw) FROM stdin;
 \.
 
 

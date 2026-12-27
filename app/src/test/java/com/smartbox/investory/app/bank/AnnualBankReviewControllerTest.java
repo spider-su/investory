@@ -32,7 +32,7 @@ class AnnualBankReviewControllerTest {
     assertThatThrownBy(() -> controller.review(71, 2025, null, new ConcurrentModel()))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
-    assertThatThrownBy(() -> controller.upload(71, 2025, 33, null, null, file, null))
+    assertThatThrownBy(() -> controller.upload(71, 2025, 33, file, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.exportNormalized(71, 2025, null))

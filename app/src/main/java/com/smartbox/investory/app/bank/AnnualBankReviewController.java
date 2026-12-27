@@ -239,14 +239,12 @@ public class AnnualBankReviewController {
       @PathVariable long profileId,
       @PathVariable int year,
       @RequestParam long accountId,
-      @RequestParam LocalDate from,
-      @RequestParam LocalDate through,
       @RequestParam MultipartFile file,
       Authentication authentication)
       throws IOException {
     checkWrite(profileId, authentication);
     try {
-      ledger.importStatement(profileId, accountId, from, through, file.getBytes());
+      ledger.importStatement(profileId, accountId, file.getBytes());
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }

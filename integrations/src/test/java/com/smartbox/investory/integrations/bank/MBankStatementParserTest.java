@@ -63,6 +63,40 @@ class MBankStatementParserTest {
   }
 
   @Test
+  void readsACompactDateRangeAndAnUncaptionedPositionedSummary() {
+    var source =
+        STRUCTURED
+            .replace("2026-01-01;2026-01-31", "od 2026-01-01 do 2026-01-31")
+            .replace("#Podsumowanie;", ";")
+            .replace(";1;2;3\n", ";1;2;3;\n")
+            .replace("PL00 0000 0000 0000 0000 0000 0001", "DE00 0000 0000 0000 0000 00");
+
+    var statement = new MBankStatementParser().parse(cp1250(source));
+    assertThat(statement.from()).isEqualTo(LocalDate.of(2026, 1, 1));
+    assertThat(statement.through()).isEqualTo(LocalDate.of(2026, 1, 31));
+    assertThat(statement.transactions().getFirst().counterpartyAccount())
+        .isEqualTo("DE00000000000000000000");
+  }
+
+  @Test
+  void rejectsABookingWithAConflictingCurrencyColumn() {
+    var source =
+        STATEMENT
+            .replace("#Saldo po operacji\n", "#Saldo po operacji;#Waluta\n")
+            .replace(";-10,00;90,00\n", ";-10,00;90,00;USD\n")
+            .replace(";10,00;100,00\n", ";10,00;100,00;PLN\n");
+    assertThatThrownBy(() -> new MBankStatementParser().parse(cp1250(source)))
+        .hasMessageContaining("booking currency");
+  }
+
+  @Test
+  void rejectsClosingBalanceInTheWrongStructuredColumn() {
+    var source = STRUCTURED.replace("ko\u0144cowe;;;90,00", "ko\u0144cowe;90,00;;");
+    assertThatThrownBy(() -> new MBankStatementParser().parse(cp1250(source)))
+        .hasMessageContaining("positioned summary");
+  }
+
+  @Test
   void rejectsStructuredFooterDisagreementAndMismatchedCurrencySuffix() {
     var parser = new MBankStatementParser();
     assertThatThrownBy(() -> parser.parse(cp1250(STRUCTURED.replace("1;2;3", "2;1;3"))))
