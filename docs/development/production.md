@@ -27,6 +27,13 @@ On startup Flyway applies pending migrations in order to the `investory` schema 
 
 Before a schema-changing release, take a database backup appropriate to the PostgreSQL deployment. Restore procedures belong to the database platform/operator; Investory does not implement its own backup format.
 
+Rehearse recovery on an isolated PostgreSQL instance with the production major version and
+required extensions. Restore a custom-format backup to a separate database and verify schema,
+representative canonical rows, and reconciliation before testing the candidate's Flyway upgrade.
+Check that no migrations remain pending and that pre-existing facts survive. Keep the backup and
+logs local and access-controlled. A synthetic rehearsal helps verify the procedure; it does not
+validate the retained production backup or the private portfolio.
+
 ## Scheduling and external data
 
 Scheduled work is globally controlled by `SCHEDULING_ENABLED`. Market prices, FX, notifications, Telegram, and OpenAI analysis additionally depend on their own configuration and provider availability. Provider failures must not be treated as permission to invent or silently substitute financial facts.
