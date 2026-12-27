@@ -79,6 +79,41 @@ class MBankStatementParserTest {
   }
 
   @Test
+  void reconcilesAPreBookingSummaryWithDebitMagnitudesAndDottedCoverageDates() {
+    var source =
+        """
+        #Za okres:;
+        01.02.2027;28.02.2027;
+        #Waluta:;
+        PLN;
+        #Numer rachunku:;
+        00000000000000000000000000;
+
+        #Rodzaj;Liczba operacji;Warto\u015b\u0107 operacji
+        Uznania;1;2,00 PLN;
+        Obci\u0105\u017cenia;1;5,00 PLN;
+        \u0141\u0105cznie;2;-3,00 PLN;
+
+        #Saldo pocz\u0105tkowe:;30,00 PLN;
+        #Data ksi\u0119gowania;#Data operacji;#Opis operacji;#Tytu\u0142;#Nadawca/Odbiorca;#Numer konta;#Kwota;#Saldo po operacji;
+        2027-02-03;2027-02-02;Przyklad;Tytul;Test;;-5,00 PLN;25,00 PLN;
+        2027-02-05;2027-02-04;Przyklad;Tytul;Test;;2,00 PLN;27,00 PLN;
+
+        ;;;;;;#Saldo ko\u0144cowe:;27,00 PLN;
+        Dokument sporz\u0105dzony elektronicznie.
+        """;
+    var parser = new MBankStatementParser();
+    var statement = parser.parse(cp1250(source.replace("\n", "\r\n")));
+    assertThat(statement.account()).isEqualTo("00000000000000000000000000");
+    assertThat(statement.from()).isEqualTo(LocalDate.of(2027, 2, 1));
+    assertThat(statement.through()).isEqualTo(LocalDate.of(2027, 2, 28));
+    assertThat(statement.transactions()).hasSize(2);
+    assertThat(statement.closingBalance()).isEqualByComparingTo("27.00");
+    assertThatThrownBy(() -> parser.parse(cp1250(source.replace("1;5,00", "1;4,00"))))
+        .hasMessageContaining("totals");
+  }
+
+  @Test
   void rejectsABookingWithAConflictingCurrencyColumn() {
     var source =
         STATEMENT

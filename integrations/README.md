@@ -29,7 +29,8 @@ import audit, and canonical ledger writes; the adapter boundary keeps those resp
 of the integrations module.
 
 The mBank parser accepts CP1250 semicolon CSV with quoted fields, booking and operation dates,
-signed amounts, per-row balances, and flat or structured counts and totals. It rejects
+signed amounts, per-row balances, and flat or structured counts and totals. It reconciles the
+summary before the booking table using unsigned debit magnitudes and signed net totals. It rejects
 unreconciled statements and returns rows in file order (including identical rows), along with a
 SHA-256 of the original bytes. Importing the same file for the same account is a no-op. Different
 files with overlapping periods are refused rather than guessing which rows duplicate, and

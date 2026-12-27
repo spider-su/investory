@@ -11,7 +11,9 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -46,6 +48,9 @@ public final class MBankStatementParser {
   private static final String SUMMARY_CREDITS = "uznania";
   private static final List<String> SUMMARY_LABELS =
       List.of(SUMMARY_CREDITS, "obci\u0105\u017cenia", "\u0142\u0105cznie");
+  private static final DateTimeFormatter DOTTED_DATE =
+      DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT)
+          .withResolverStyle(ResolverStyle.STRICT);
   private static final Pattern DATE_RANGE =
       Pattern.compile(
           "(?:od\\s+)?([0-9]{4}-[0-9]{2}-[0-9]{2})\\s*(?:-|\\u2013|do)\\s*"
@@ -65,6 +70,8 @@ public final class MBankStatementParser {
     String currency = null;
     boolean footer = false;
     List<Integer> summaryColumns = null;
+    boolean verticalSummaryHeader = false;
+    var verticalSummary = new HashMap<String, List<String>>();
     try (var reader =
         new CSVReaderBuilder(
                 new InputStreamReader(new ByteArrayInputStream(source), CP1250.newDecoder()))
@@ -80,6 +87,9 @@ public final class MBankStatementParser {
           continue;
         }
         String label = label(row[first]);
+        if (label.equals("numer rachunku")) {
+          label = ACCOUNT;
+        }
         if (columns == null) {
           if (pending != null) {
             if (row[first].stripLeading().startsWith("#")) {
@@ -96,6 +106,16 @@ public final class MBankStatementParser {
             if (!currency.matches("[A-Z]{3}")) {
               throw invalid("invalid currency");
             }
+          } else if (row.length >= 3
+              && label(row[1]).equals(COUNT)
+              && label(row[2]).equals("warto\u015b\u0107 operacji")
+              && values(row, 3).isEmpty()) {
+            if (verticalSummaryHeader) {
+              throw invalid("duplicate structured summary header");
+            }
+            verticalSummaryHeader = true;
+          } else if (verticalSummaryHeader && SUMMARY_LABELS.contains(label)) {
+            put(verticalSummary, label, summaryValues(row, first, List.of(1, 2)));
           } else if (Set.of(CURRENCY, OPENING, ACCOUNT, PERIOD).contains(label)) {
             var inline = values(row, first + 1);
             if (inline.isEmpty()) {
@@ -105,7 +125,7 @@ public final class MBankStatementParser {
             }
           }
         } else if (label.equals(SUMMARY) || label.equals(SUMMARY_CREDITS)) {
-          if (footer) {
+          if (footer || verticalSummaryHeader) {
             throw invalid("invalid structured summary header");
           }
           summaryColumns = summaryColumns(row, label.equals(SUMMARY) ? first + 1 : first);
@@ -152,8 +172,8 @@ public final class MBankStatementParser {
     if (metadata.containsKey(PERIOD)) {
       var period = periodValues(metadata.get(PERIOD));
       try {
-        from = LocalDate.parse(period.getFirst().strip());
-        through = LocalDate.parse(period.getLast().strip());
+        from = periodDate(period.getFirst());
+        through = periodDate(period.getLast());
       } catch (DateTimeParseException e) {
         throw invalid("invalid declared statement period");
       }
@@ -168,7 +188,19 @@ public final class MBankStatementParser {
     }
     BigDecimal opening = money(single(metadata, OPENING), currency);
     BigDecimal closing = money(single(metadata, CLOSING), currency);
-    reconcile(rows, metadata, summaryColumns != null, currency, opening, closing);
+    if (verticalSummaryHeader) {
+      var totals = SUMMARY_LABELS.stream().map(key -> required(verticalSummary, key, 2)).toList();
+      put(metadata, COUNT, totals.stream().map(List::getFirst).toList());
+      put(metadata, SUM, totals.stream().map(List::getLast).toList());
+    }
+    reconcile(
+        rows,
+        metadata,
+        summaryColumns != null || verticalSummaryHeader,
+        verticalSummaryHeader,
+        currency,
+        opening,
+        closing);
     return new Statement(
         checksum(source), account, from, through, currency, opening, closing, rows);
   }
@@ -188,6 +220,11 @@ public final class MBankStatementParser {
       }
     }
     throw invalid("invalid declared statement period");
+  }
+
+  private static LocalDate periodDate(String value) {
+    String date = value.strip();
+    return date.contains(".") ? LocalDate.parse(date, DOTTED_DATE) : LocalDate.parse(date);
   }
 
   private static List<Integer> summaryColumns(String[] row, int start) {
@@ -328,6 +365,7 @@ public final class MBankStatementParser {
       List<Transaction> rows,
       Map<String, List<String>> metadata,
       boolean structured,
+      boolean debitMagnitude,
       String currency,
       BigDecimal opening,
       BigDecimal closing) {
@@ -349,7 +387,7 @@ public final class MBankStatementParser {
       checkCount(counts.get(2), rows.size());
       var amounts = required(metadata, SUM, 3);
       checkTotal(amounts.get(0), credits, currency);
-      checkTotal(amounts.get(1), debits, currency);
+      checkTotal(amounts.get(1), debitMagnitude ? debits.negate() : debits, currency);
       checkTotal(amounts.get(2), credits.add(debits), currency);
     } else {
       checkCount(single(metadata, COUNT), rows.size());
