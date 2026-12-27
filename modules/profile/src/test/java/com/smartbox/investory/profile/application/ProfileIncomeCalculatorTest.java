@@ -56,6 +56,28 @@ class ProfileIncomeCalculatorTest {
   }
 
   @Test
+  void preservesInvestmentLossWithoutImpliedProfitTaxCredit() {
+    var market =
+        new InvestmentIncomeSummary(
+            true,
+            CurrencyType.PLN,
+            new BigDecimal("10000"),
+            new BigDecimal("-500"),
+            new BigDecimal("-0.05"),
+            new BigDecimal("-250"),
+            new BigDecimal("-200"),
+            BigDecimal.ONE);
+
+    var result =
+        new ProfileIncomeCalculator(new ProfileCurrencyNormalizer(mock()))
+            .calculate(market, new BigDecimal("200"), BigDecimal.ONE, new BigDecimal("10000"));
+
+    assertThat(result.marketNetIncomeYtd()).isEqualByComparingTo("-250");
+    assertThat(result.marketNetAnnualIncome()).isEqualByComparingTo("-500");
+    assertThat(result.combinedNetAnnualIncome()).isEqualByComparingTo("-300");
+  }
+
+  @Test
   void includesPriceGrowthInProjectedMonthlyBalance() {
     var market =
         new InvestmentIncomeSummary(

@@ -82,8 +82,9 @@ final class ProfileIncomeCalculator {
   }
 
   private BigDecimal netOfProfitTax(BigDecimal result) {
-    return (result == null ? BigDecimal.ZERO : result)
-        .multiply(BigDecimal.ONE.subtract(FinancialPolicyDefaults.GLOBAL_PROFIT_TAX_RATE));
+    if (result == null) return BigDecimal.ZERO;
+    if (result.signum() <= 0) return result;
+    return result.multiply(BigDecimal.ONE.subtract(FinancialPolicyDefaults.GLOBAL_PROFIT_TAX_RATE));
   }
 
   private BigDecimal annualize(

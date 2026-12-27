@@ -168,7 +168,8 @@ fields.
 
 Profile and Financial Landscape planned income and expense coverage use the expected annual
 investment result, including market price growth, after the global profit-tax estimate, plus
-Long-Term annual net income. Monthly values divide those annual projections by twelve. The
+Long-Term annual net income. The profit-tax estimate applies only to positive results; losses
+remain unchanged, with no estimated tax credit. Monthly values divide those annual projections by twelve. The
 projected market result is not limited to dividends and interest and does not imply distributable
 cash. YTD market progress compares the net investment result with the same net annual projection.
 When the canonical Investment summary is unavailable, the fallback annualizes current-year
