@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.smartbox.investory.retirement.api.model.PlanningBaseline;
 import com.smartbox.investory.retirement.api.model.SavePlanEventCommand;
 import com.smartbox.investory.retirement.api.model.SimulationAssumptions;
 import com.smartbox.investory.retirement.api.model.SimulationEventType;
@@ -21,6 +23,41 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 class CanonicalRetirementPlanServiceClockTest {
+  @Test
+  void persistsBothSpendingAmountsWithTheChosenPlansNewBaseline() {
+    var plans = mock(RetirementPlanRepository.class);
+    var events = mock(RetirementPlanEventRepository.class);
+    var plan = new RetirementPlanEntity();
+    plan.setId(4L);
+    plan.setPortfolioId(9L);
+    when(plans.findByIdAndPortfolioId(4L, 9L)).thenReturn(Optional.of(plan));
+    when(plans.saveAndFlush(plan)).thenReturn(plan);
+    var service =
+        new CanonicalRetirementPlanService(
+            plans,
+            events,
+            new RetirementPlanBaselineCodec(new ObjectMapper()),
+            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+    var baseline =
+        new PlanningBaseline(
+            2026,
+            BigDecimal.TEN,
+            BigDecimal.ONE,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO);
+    var core = new BigDecimal("22000.00");
+    var discretionary = new BigDecimal("8000.00");
+
+    service.rebaselinePlanWithSpending(9L, 4L, baseline, core, discretionary);
+
+    assertThat(plan.getAnnualLivingExpenses()).isEqualByComparingTo(core);
+    assertThat(plan.getAnnualDiscretionaryExpenses()).isEqualByComparingTo(discretionary);
+    assertThat(plan.getBaselineAsOfYear()).isEqualTo(2026);
+    verify(plans).saveAndFlush(plan);
+    verifyNoInteractions(events);
+  }
+
   @Test
   void rejectsUnsupportedPersistedBaselineColumnVersion() {
     RetirementPlanRepository plans = mock(RetirementPlanRepository.class);

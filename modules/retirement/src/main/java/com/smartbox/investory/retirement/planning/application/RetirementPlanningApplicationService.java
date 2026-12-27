@@ -159,6 +159,26 @@ public class RetirementPlanningApplicationService
   }
 
   @Override
+  @Transactional
+  public void rebaselineFromApprovedYear(
+      Long portfolioId, Long planId, PlanningBaseline baseline, int approvedYear) {
+    var historical = timeline.pastYear(portfolioId, approvedYear);
+    if (historical.status() != PlanningYearStatus.CLOSED) {
+      throw new IllegalStateException("Finalize the planning year before using its spending");
+    }
+    var core = historical.values().get(PlanningMetric.CORE_SPENDING);
+    var discretionary = historical.values().get(PlanningMetric.DISCRETIONARY_SPENDING);
+    if (core == null
+        || discretionary == null
+        || core.approvedValue() == null
+        || discretionary.approvedValue() == null) {
+      throw new IllegalStateException("Both historical spending amounts must be approved");
+    }
+    planReviews.rebaselineWithSpending(
+        portfolioId, planId, baseline, core.approvedValue(), discretionary.approvedValue());
+  }
+
+  @Override
   public BigDecimal toDisplay(BigDecimal canonical, CurrencyType display) {
     return presentation.toDisplay(canonical, display);
   }

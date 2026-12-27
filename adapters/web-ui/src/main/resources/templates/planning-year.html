@@ -55,4 +55,15 @@
 
   <section class="mt-3" th:if="${planningYear.status.name() == 'DRAFT'}"><form method="post" th:action="@{/portfolios/{portfolioId}/simulation/timeline/past/{year}/close(year=${planningYear.year},portfolioId=${profile.portfolioId})}"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><button class="btn btn-primary" type="submit">Finalize year review</button><span class="text-secondary ms-2">Finalizing freezes the reviewed values. The review can be reopened later.</span></form></section>
   <section class="mt-3" th:if="${planningYear.status.name() == 'CLOSED'}"><div class="alert alert-secondary">Finalized year review. Reopen it to make planning-level corrections. Source facts are not modified.</div><form method="post" th:action="@{/portfolios/{portfolioId}/simulation/timeline/{year}/reopen(year=${planningYear.year},portfolioId=${profile.portfolioId})}"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><button class="btn btn-outline-primary" type="submit">Reopen review</button></form></section>
+  <section class="mt-3" th:if="${canEdit == true and selectedPlanId != null and planningYear.status.name() == 'CLOSED'}"
+      th:with="core=${planningYear.values.get(T(com.smartbox.investory.retirement.api.model.PlanningMetric).CORE_SPENDING)},discretionary=${planningYear.values.get(T(com.smartbox.investory.retirement.api.model.PlanningMetric).DISCRETIONARY_SPENDING)}">
+    <form th:if="${core != null and core.approvedValue != null and discretionary != null and discretionary.approvedValue != null}"
+        method="post" th:action="@{/portfolios/{portfolioId}/simulation/plans/{planId}/rebaseline(portfolioId=${profile.portfolioId},planId=${selectedPlanId})}">
+      <input type="hidden" name="approvedSpendingYear" th:value="${planningYear.year}">
+      <input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}">
+      <input type="hidden" name="selectedScenario" th:value="${selectedScenario}">
+      <p>Use this year's approved recurring spending as-is for the selected plan, without an inflation adjustment. This also captures the current financial baseline.</p>
+      <button class="btn btn-outline-primary" type="submit">Rebaseline selected plan with approved spending</button>
+    </form>
+  </section>
 </main><div th:replace="~{fragments/app-footer :: buildFooter}"></div></body></html>

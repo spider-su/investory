@@ -32,8 +32,26 @@ public class RetirementPlanReviewService {
 
   @Transactional
   public void rebaseline(Long portfolioId, Long planId, PlanningBaseline baseline) {
+    rebaselineAndCheck(
+        portfolioId, planId, () -> plans.rebaselinePlan(portfolioId, planId, baseline));
+  }
+
+  @Transactional
+  public void rebaselineWithSpending(
+      Long portfolioId,
+      Long planId,
+      PlanningBaseline baseline,
+      BigDecimal core,
+      BigDecimal discretionary) {
+    rebaselineAndCheck(
+        portfolioId,
+        planId,
+        () -> plans.rebaselinePlanWithSpending(portfolioId, planId, baseline, core, discretionary));
+  }
+
+  private void rebaselineAndCheck(Long portfolioId, Long planId, Runnable mutation) {
     SimulationDecisionSummary previous = baseSummary(projections.load(portfolioId, planId));
-    plans.rebaselinePlan(portfolioId, planId, baseline);
+    mutation.run();
     SimulationDecisionSummary reviewed = baseSummary(projections.load(portfolioId, planId));
     if (previous != null && !previous.failed() && reviewed != null && reviewed.failed()) {
       publishTransition(portfolioId, planId, reviewed);

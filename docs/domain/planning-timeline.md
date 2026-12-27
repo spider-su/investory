@@ -132,6 +132,12 @@ requires full statement coverage for registered accounts, no unresolved bookings
 Staging does not close the year or rebaseline a retirement plan; review and closure still use the
 normal Planning Timeline completeness rules.
 
+From a finalized year, the user can explicitly rebaseline a selected retirement plan with the
+year's approved core and discretionary amounts. The command captures the current financial
+baseline and applies those two amounts as-is, without an inflation adjustment. Reopened years
+cannot supply approved spending; drafts, page navigation, and scenario previews never change the
+saved plan.
+
 ## Forward simulation boundary
 
 The saved plan retains its original `startYear`, `ageAtPlanStart`, retirement assumptions, and event
