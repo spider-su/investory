@@ -2,6 +2,7 @@ package com.smartbox.investory.integrations.bank;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Objects;
 import java.util.stream.IntStream;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,6 +17,93 @@ public class BankStatementLedger {
 
   public BankStatementLedger(JdbcTemplate jdbc) {
     this.jdbc = jdbc;
+  }
+
+  @Transactional
+  public long registerAccount(long profileId, String externalAccountId, String currency) {
+    if (externalAccountId == null
+        || externalAccountId.isBlank()
+        || externalAccountId.length() > 128
+        || currency == null
+        || !currency.matches("[A-Z]{3}")) {
+      throw new IllegalArgumentException("Bank account identifier and currency are required");
+    }
+    String normalized = MBankStatementParser.normalizePolishAccount(externalAccountId);
+    String account = normalized == null ? externalAccountId.strip() : normalized;
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (?, ?, ?) ON CONFLICT (profile_id, external_account_id) DO NOTHING
+        """,
+        profileId,
+        account,
+        currency);
+    return jdbc.query(
+            """
+            SELECT id, currency FROM investory.bank_ledger_account
+            WHERE profile_id = ? AND external_account_id = ?
+            """,
+            (rs, index) -> {
+              if (!currency.equals(rs.getString("currency"))) {
+                throw new IllegalArgumentException(
+                    "Bank account is registered with another currency");
+              }
+              return rs.getLong("id");
+            },
+            profileId,
+            account)
+        .getFirst();
+  }
+
+  @Transactional(readOnly = true)
+  public List<Account> accounts(long profileId) {
+    return jdbc.query(
+        """
+        SELECT id, external_account_id, currency FROM investory.bank_ledger_account
+        WHERE profile_id = ? ORDER BY id
+        """,
+        (rs, index) ->
+            new Account(
+                rs.getLong("id"), rs.getString("external_account_id"), rs.getString("currency")),
+        profileId);
+  }
+
+  @Transactional(readOnly = true)
+  public List<LedgerTransaction> transactions(long profileId, LocalDate from, LocalDate through) {
+    return jdbc.query(
+        """
+        SELECT a.external_account_id, a.currency, s.id, s.source_sha256,
+               t.source_ordinal, t.booking_date, t.operation_date, t.description,
+               t.signed_amount, t.counterparty_account
+        FROM investory.bank_ledger_account a
+        JOIN investory.bank_ledger_statement s ON s.account_id = a.id
+        JOIN investory.bank_ledger_transaction t ON t.statement_id = s.id
+        WHERE a.profile_id = ? AND t.booking_date BETWEEN ? AND ?
+        ORDER BY t.booking_date, s.id, t.source_ordinal
+        """,
+        (rs, index) -> {
+          long statementId = rs.getLong("id");
+          int ordinal = rs.getInt("source_ordinal");
+          var transaction =
+              new ExternalBankTransaction(
+                  BankDataProvider.CSV,
+                  rs.getString("external_account_id"),
+                  statementId + ":" + ordinal,
+                  rs.getObject("booking_date", LocalDate.class),
+                  rs.getObject("operation_date", LocalDate.class),
+                  null,
+                  rs.getBigDecimal("signed_amount"),
+                  rs.getString("currency"),
+                  null,
+                  rs.getString("counterparty_account"),
+                  rs.getString("description"),
+                  null,
+                  rs.getString("source_sha256"));
+          return new LedgerTransaction(statementId, ordinal, transaction);
+        },
+        profileId,
+        from,
+        through);
   }
 
   @Transactional
@@ -108,8 +196,8 @@ public class BankStatementLedger {
           """
           INSERT INTO investory.bank_ledger_transaction
               (statement_id, source_ordinal, booking_date, operation_date, description,
-               signed_amount, balance_after)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
+               signed_amount, balance_after, counterparty_account)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           """,
           IntStream.range(0, transactions.size()).boxed().toList(),
           500,
@@ -122,10 +210,16 @@ public class BankStatementLedger {
             ps.setString(5, transaction.description());
             ps.setBigDecimal(6, transaction.amount());
             ps.setBigDecimal(7, transaction.balanceAfter());
+            ps.setString(8, transaction.counterpartyAccount());
           });
     }
     return id;
   }
+
+  public record Account(long id, String externalAccountId, String currency) {}
+
+  public record LedgerTransaction(
+      long statementId, int sourceOrdinal, ExternalBankTransaction transaction) {}
 
   private record StoredStatement(
       long id,

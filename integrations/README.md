@@ -37,6 +37,12 @@ files with overlapping periods are refused rather than guessing which rows dupli
 adjacent statements must reconcile at their shared boundary. The ledger never rewrites source
 statement or transaction evidence.
 
+Profile links to the Annual Bank Review. Profile owners can register an account, import a
+statement, and classify or reset selected rows without changing the ledger. The review shows
+booked cash separately from classified income and spending and exports provisional totals per
+currency. Unmatched or ambiguous transactions stay in review. Adjustments link to a spending
+row and affect spending in their own booking year, not in the original booking year.
+
 Management contracts must not depend on persistence or provider implementations. Notification
 application code must not depend directly on Telegram.
 

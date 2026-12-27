@@ -26,6 +26,7 @@ public final class MBankStatementParser {
   private static final String BOOKING = "data ksi\u0119gowania";
   private static final String OPERATION = "data operacji";
   private static final String DESCRIPTION = "opis operacji";
+  private static final String COUNTERPARTY_ACCOUNT = "numer konta";
   private static final String AMOUNT = "kwota";
   private static final String BALANCE = "saldo po operacji";
   private static final String CURRENCY = "waluta";
@@ -122,11 +123,22 @@ public final class MBankStatementParser {
           LocalDate.parse(row[columns.get(BOOKING)].strip()),
           LocalDate.parse(row[columns.get(OPERATION)].strip()),
           row[columns.get(DESCRIPTION)],
+          columns.containsKey(COUNTERPARTY_ACCOUNT)
+              ? normalizePolishAccount(row[columns.get(COUNTERPARTY_ACCOUNT)])
+              : null,
           money(row[columns.get(AMOUNT)]),
           money(row[columns.get(BALANCE)]));
     } catch (DateTimeParseException e) {
       throw invalid("invalid transaction date");
     }
+  }
+
+  static String normalizePolishAccount(String value) {
+    String normalized = value.replaceAll("[\\s\\u00a0\\u202f]+", "").toUpperCase(Locale.ROOT);
+    if (normalized.startsWith("PL")) {
+      normalized = normalized.substring(2);
+    }
+    return normalized.matches("[0-9]{26}") ? normalized : null;
   }
 
   private static String required(Map<String, String> metadata, String field) {
@@ -217,6 +229,7 @@ public final class MBankStatementParser {
       LocalDate bookingDate,
       LocalDate operationDate,
       String description,
+      String counterpartyAccount,
       BigDecimal amount,
       BigDecimal balanceAfter) {}
 }

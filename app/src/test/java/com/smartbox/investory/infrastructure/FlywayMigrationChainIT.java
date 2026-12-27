@@ -4,7 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.smartbox.investory.app.bank.AnnualBankReviewController;
+import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.testsupport.WorkerDatabase;
 import java.nio.charset.Charset;
@@ -13,6 +17,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -95,15 +100,11 @@ class FlywayMigrationChainIT {
       connection.setAutoCommit(false);
       try {
         var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
-        long account =
-            jdbc.queryForObject(
-                """
-                INSERT INTO investory.bank_ledger_account(profile_id, external_account_id, currency)
-                VALUES (1, 'synthetic-ledger-account', 'PLN')
-                RETURNING id
-                """,
-                Long.class);
         var ledger = new BankStatementLedger(jdbc);
+        long account = ledger.registerAccount(1, "synthetic-ledger-account", "PLN");
+        assertEquals(account, ledger.registerAccount(1, "synthetic-ledger-account", "PLN"));
+        assertEquals(account, ledger.accounts(1).getFirst().id());
+        assertTrue(ledger.accounts(0).isEmpty());
         var start = LocalDate.of(2026, 1, 1);
         var end = LocalDate.of(2026, 1, 31);
         String csv =
@@ -130,14 +131,24 @@ class FlywayMigrationChainIT {
             IllegalArgumentException.class,
             () -> ledger.importStatement(1, account, start, end, ("\n" + csv).getBytes(cp1250)));
         assertEquals(
-            java.util.List.of("Purchase", "Cancellation", "Purchase"),
-            jdbc.queryForList(
-                """
-                SELECT description FROM investory.bank_ledger_transaction
-                WHERE statement_id = ? ORDER BY source_ordinal
-                """,
-                String.class,
-                statement));
+            List.of("Purchase", "Cancellation", "Purchase"),
+            ledger.transactions(1, start, end).stream()
+                .map(row -> row.transaction().remittanceInformation())
+                .toList());
+        assertTrue(ledger.transactions(0, start, end).isEmpty());
+        var authorization = mock(AuthorizationService.class);
+        when(authorization.canReadScoped(1L, null)).thenReturn(true);
+        when(authorization.canWriteScoped(1L, null)).thenReturn(true);
+        var review = new AnnualBankReviewController(ledger, jdbc, authorization);
+        var purchases = List.of(statement + ":1", statement + ":3");
+        review.classify(1, 2026, purchases, "SPENDING", null, null);
+        review.classify(1, 2026, List.of(statement + ":2"), "REVERSAL", statement + ":1", null);
+        assertEquals(
+            "year,currency,net_booked_cash,classified_income,net_classified_spending,provisional\r\n"
+                + "2026,PLN,-5.00,0,5.00,true\r\n",
+            review.export(1, 2026, null).getBody());
+        review.classify(1, 2026, purchases, "RESET", null, null);
+        assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,true"));
         try (Statement sql = connection.createStatement()) {
           assertThrows(
               SQLException.class,

@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Annual Bank Review | Investory</title>
+  <link rel="stylesheet" href="/css/tabler.min.css">
+  <th:block th:replace="~{fragments/theme-head :: theme}"></th:block>
+</head>
+<body>
+<main class="container-xl py-4">
+  <a th:href="@{/portfolios/{id}/investment-profile(id=${profileId})}">Back to Profile</a>
+  <h1 th:text="${'Annual Bank Review - ' + year}">Annual Bank Review</h1>
+  <nav aria-label="Review year" class="d-flex gap-3 mb-3">
+    <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year - 1})}">Previous year</a>
+    <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1})}">Next year</a>
+    <a th:href="@{/portfolios/{id}/annual-bank-review/{y}/totals.csv(id=${profileId},y=${year})}">Export totals CSV</a>
+  </nav>
+  <p class="alert alert-warning">Provisional bank-only totals. Unreviewed entries affect booked cash but not classified income or spending.</p>
+  <p th:text="${unresolvedCount + ' rows need review'}">0 rows need review</p>
+  <div class="table-responsive">
+    <table class="table">
+      <thead><tr><th>Currency</th><th>Net booked cash</th><th>Classified income</th><th>Net classified spending</th></tr></thead>
+      <tbody>
+      <tr th:each="total : ${totals}">
+        <td th:text="${total.key}">PLN</td>
+        <td th:text="${total.value.cashChange.toPlainString()}">0.00</td>
+        <td th:text="${total.value.income.toPlainString()}">0.00</td>
+        <td th:text="${total.value.spending.toPlainString()}">0.00</td>
+      </tr>
+      </tbody>
+    </table>
+  </div>
+  <div th:if="${bankCanWrite}" class="row g-3 mb-4">
+    <section class="col-lg-6">
+      <h2>Register an owned account</h2>
+      <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/accounts(id=${profileId},y=${year})}">
+        <label class="form-label">Bank account identifier
+          <input class="form-control" name="account" maxlength="128" required>
+        </label>
+        <label class="form-label">Currency
+          <input class="form-control" name="currency" value="PLN" pattern="[A-Z]{3}" required>
+        </label>
+        <button class="btn btn-primary">Register</button>
+      </form>
+    </section>
+    <section class="col-lg-6">
+      <h2>Import mBank statement</h2>
+      <form method="post" enctype="multipart/form-data" th:action="@{/portfolios/{id}/annual-bank-review/{y}/statements(id=${profileId},y=${year})}">
+        <label class="form-label">Account
+          <select class="form-select" name="accountId" required>
+            <option value="">Select account</option>
+            <option th:each="account : ${accounts}" th:value="${account.id}" th:text="${'Account ' + account.id + ' (' + account.currency + ')'}"></option>
+          </select>
+        </label>
+        <label class="form-label">From <input class="form-control" name="from" type="date" required></label>
+        <label class="form-label">Through <input class="form-control" name="through" type="date" required></label>
+        <label class="form-label">CP1250 CSV <input class="form-control" name="file" type="file" accept=".csv" required></label>
+        <button class="btn btn-primary">Import</button>
+      </form>
+    </section>
+  </div>
+  <h2>Booked transactions</h2>
+  <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/decisions(id=${profileId},y=${year})}">
+    <div class="table-responsive">
+      <table class="table">
+        <thead><tr><th th:if="${bankCanWrite}">Select</th><th>Row</th><th>Booking date</th><th>Description</th><th>Amount</th><th>Classification</th></tr></thead>
+        <tbody>
+        <tr th:each="row : ${bankRows}">
+          <td th:if="${bankCanWrite}"><input type="checkbox" name="selected" th:value="${row.key}" th:attr="aria-label=${'Select row ' + row.key}"></td>
+          <td th:text="${row.key}"></td>
+          <td th:text="${row.bookingDate}"></td>
+          <td th:text="${row.description}"></td>
+          <td th:text="${row.amount + ' ' + row.currency}"></td>
+          <td th:text="${row.classification}"></td>
+        </tr>
+        </tbody>
+      </table>
+    </div>
+    <div th:if="${bankCanWrite and !bankRows.isEmpty()}">
+      <label class="form-label">Classification
+        <select class="form-select" name="classification">
+          <option value="INCOME">Income</option>
+          <option value="SPENDING">Spending</option>
+          <option value="REFUND">Refund</option>
+          <option value="REIMBURSEMENT">Reimbursement</option>
+          <option value="REVERSAL">Reversal</option>
+          <option value="REVIEW">Needs review</option>
+          <option value="RESET">Reset to automatic</option>
+        </select>
+      </label>
+      <label class="form-label">Original row (refund, reimbursement or reversal only)
+        <input class="form-control" name="related" placeholder="Statement:row">
+      </label>
+      <button class="btn btn-primary">Apply to selected rows</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

@@ -4338,7 +4338,23 @@ CREATE TABLE investory.bank_ledger_transaction (
     description text NOT NULL,
     signed_amount numeric NOT NULL,
     balance_after numeric NOT NULL,
+    counterparty_account character varying(26),
     CONSTRAINT bank_ledger_transaction_source_ordinal_check CHECK ((source_ordinal >= 1))
+);
+
+
+--
+-- Name: bank_review_decision; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_decision (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    kind character varying(16) NOT NULL,
+    related_statement_id bigint,
+    related_source_ordinal integer,
+    CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY ((ARRAY['REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying])::text[])) = (related_statement_id IS NOT NULL))),
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying])::text[])))
 );
 
 
@@ -9958,7 +9974,15 @@ COPY investory.bank_ledger_statement (id, account_id, source_sha256, period_star
 -- Data for Name: bank_ledger_transaction; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after) FROM stdin;
+COPY investory.bank_ledger_transaction (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after, counterparty_account) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_review_decision; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal) FROM stdin;
 \.
 
 
@@ -11024,6 +11048,14 @@ ALTER TABLE ONLY investory.bank_ledger_statement
 
 ALTER TABLE ONLY investory.bank_ledger_transaction
     ADD CONSTRAINT bank_ledger_transaction_pkey PRIMARY KEY (statement_id, source_ordinal);
+
+
+--
+-- Name: bank_review_decision bank_review_decision_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_pkey PRIMARY KEY (statement_id, source_ordinal);
 
 
 --
@@ -12677,6 +12709,22 @@ ALTER TABLE ONLY investory.bank_ledger_statement
 
 ALTER TABLE ONLY investory.bank_ledger_transaction
     ADD CONSTRAINT bank_ledger_transaction_statement_id_fkey FOREIGN KEY (statement_id) REFERENCES investory.bank_ledger_statement(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_review_decision bank_review_decision_related_statement_id_related_source_o_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_related_statement_id_related_source_o_fkey FOREIGN KEY (related_statement_id, related_source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal) MATCH FULL;
+
+
+--
+-- Name: bank_review_decision bank_review_decision_statement_id_source_ordinal_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
 
 
 --

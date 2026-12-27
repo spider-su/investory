@@ -1,0 +1,32 @@
+package com.smartbox.investory.app.bank;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+import com.smartbox.investory.config.AuthorizationService;
+import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.ui.ConcurrentModel;
+import org.springframework.web.server.ResponseStatusException;
+
+class AnnualBankReviewControllerTest {
+
+  @Test
+  void deniesUnownedReadAndImportBeforeTouchingBankData() {
+    var ledger = mock(BankStatementLedger.class);
+    var jdbc = mock(JdbcTemplate.class);
+    var controller = new AnnualBankReviewController(ledger, jdbc, mock(AuthorizationService.class));
+    var file = new MockMultipartFile("file", new byte[0]);
+
+    assertThatThrownBy(() -> controller.review(71, 2025, null, new ConcurrentModel()))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(() -> controller.upload(71, 2025, 33, null, null, file, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    verifyNoInteractions(ledger, jdbc);
+  }
+}

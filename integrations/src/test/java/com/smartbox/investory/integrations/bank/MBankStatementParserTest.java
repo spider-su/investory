@@ -67,6 +67,24 @@ class MBankStatementParserTest {
         .hasMessageContaining("transaction count");
   }
 
+  @Test
+  void preservesExplicitCounterpartyAccountFromReorderedHeader() {
+    var withCounterparty =
+        STATEMENT
+            .replace(
+                "#Data ksi\u0119gowania;#Data operacji",
+                "#Data operacji;#Numer konta;#Data ksi\u0119gowania")
+            .replace(
+                "2026-01-03;2026-01-02;",
+                "2026-01-02;PL00 0000 0000 0000 0000 0000 0000;2026-01-03;");
+
+    var entry =
+        new MBankStatementParser().parse(cp1250(withCounterparty)).transactions().getFirst();
+
+    assertThat(entry.counterpartyAccount()).isEqualTo("00000000000000000000000000");
+    assertThat(entry.bookingDate()).isEqualTo(LocalDate.of(2026, 1, 3));
+  }
+
   private static byte[] cp1250(String source) {
     return source.getBytes(Charset.forName("windows-1250"));
   }
