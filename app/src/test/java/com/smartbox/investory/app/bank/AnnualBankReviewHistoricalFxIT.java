@@ -21,6 +21,7 @@ import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.shared.currency.CurrencyType;
@@ -291,6 +292,64 @@ class AnnualBankReviewHistoricalFxIT {
         .andExpect(
             jsonPath("$.reconciliation.conflicts[0]")
                 .value(org.hamcrest.Matchers.containsString("remaining caps")));
+
+    var review =
+        new Manifest(
+            "synthetic-review-v1",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "exceptional",
+                    "Synthetic exceptional receipt",
+                    false,
+                    bookings.get(3),
+                    Kind.EXCEPTIONAL,
+                    null,
+                    new BankBaselineManifest.Normalization(
+                        true, "Synthetic one-off normalization")),
+                new BankBaselineManifest.ReviewAction(
+                    "outside",
+                    "Synthetic outside purchase",
+                    false,
+                    bookings.get(0),
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        null, BankSpendingReview.Treatment.OUTSIDE_BUDGET),
+                    null)));
+    var reviewPreview = manifestPreview(base, review);
+    assertThat(BankReviewEvidence.decisions(1L, jdbc))
+        .doesNotContainKey(
+            new com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId(
+                statement, 4));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(review, reviewPreview))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reconciliation.reviews.length()").value(2));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? AND source_ordinal = 4",
+                String.class,
+                statement))
+        .isEqualTo("EXCEPTIONAL");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("OUTSIDE_BUDGET");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT reason FROM investory.bank_review_normalization_exclusion WHERE statement_id = ? AND source_ordinal = 4",
+                String.class,
+                statement))
+        .isEqualTo("Synthetic one-off normalization");
   }
 
   private String manifestPreview(String base, Manifest manifest) throws Exception {

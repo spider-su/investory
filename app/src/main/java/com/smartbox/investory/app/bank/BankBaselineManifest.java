@@ -15,6 +15,42 @@ import java.util.function.Function;
 final class BankBaselineManifest {
   private BankBaselineManifest() {}
 
+  static ReviewChange reconcileReviewAction(
+      ReviewAction action, Current current, List<String> conflicts) {
+    var decision = current.decision();
+    var assignment = current.assignment();
+    var normalization = action.normalization();
+    var nextExclusion =
+        normalization != null && normalization.excluded()
+            ? new Exclusion(normalization.reason())
+            : null;
+    boolean changesDecision =
+        action.kind() != null && decision != null && action.kind() != decision.kind();
+    boolean changesAssignment =
+        action.assignment() != null
+            && assignment != null
+            && (!java.util.Objects.equals(action.assignment().categoryId(), assignment.categoryId())
+                || action.assignment().treatment() != assignment.treatment());
+    boolean changesExclusion =
+        normalization != null
+            && current.exclusion() != null
+            && !current.exclusion().equals(nextExclusion);
+    if (changesDecision && decision.kind() == Kind.COMPENSATION) {
+      conflicts.add(
+          action.id() + ": confirmed compensation cannot be classified one leg at a time");
+    } else if (changesDecision && !action.supersede()) {
+      conflicts.add(action.id() + ": existing classification requires explicit supersession");
+    }
+    if (changesAssignment && !action.supersede()) {
+      conflicts.add(action.id() + ": existing spending assignment requires explicit supersession");
+    }
+    if (changesExclusion && !action.supersede()) {
+      conflicts.add(
+          action.id() + ": existing normalization exclusion requires explicit supersession");
+    }
+    return new ReviewChange(new BookingChange(action.booking(), current), action);
+  }
+
   static Reconciliation reconcile(
       List<Compensation> groups,
       Function<Booking, Current> lookup,
@@ -182,29 +218,89 @@ final class BankBaselineManifest {
       List<BookingChange> originals,
       Decision proposed) {}
 
-  record Reconciliation(
-      List<GroupChange> groups, List<RefundChange> refunds, List<String> conflicts) {
-    Reconciliation {
-      refunds = refunds == null ? List.of() : List.copyOf(refunds);
-    }
-
-    Reconciliation(List<GroupChange> groups, List<String> conflicts) {
-      this(groups, List.of(), conflicts);
+  record BudgetAssignment(Long categoryId, BankSpendingReview.Treatment treatment) {
+    BudgetAssignment {
+      if (treatment == null
+          || (categoryId == null && treatment != BankSpendingReview.Treatment.OUTSIDE_BUDGET)
+          || (categoryId != null && categoryId <= 0)) {
+        throw new IllegalArgumentException(
+            "Provide a valid treatment and existing category where required");
+      }
     }
   }
 
-  record Manifest(String id, List<Compensation> compensations, List<SplitRefund> splitRefunds) {
+  record Normalization(boolean excluded, String reason) {
+    Normalization {
+      if ((excluded && (reason == null || reason.isBlank() || reason.length() > 500))
+          || (!excluded && reason != null)) {
+        throw new IllegalArgumentException(
+            "An exclusion requires a reason; removing it does not take a reason");
+      }
+    }
+  }
+
+  record ReviewAction(
+      String id,
+      String evidence,
+      boolean supersede,
+      Booking booking,
+      Kind kind,
+      BudgetAssignment assignment,
+      Normalization normalization) {
+    ReviewAction {
+      if (id == null
+          || !id.matches("[A-Za-z0-9._-]{1,80}")
+          || evidence == null
+          || evidence.isBlank()
+          || evidence.length() > 500
+          || booking == null
+          || (kind == null && assignment == null && normalization == null)
+          || (kind != null
+              && switch (kind) {
+                case OWNED_TRANSFER, COMPENSATION, REFUND, REIMBURSEMENT, REVERSAL -> true;
+                default -> false;
+              })) {
+        throw new IllegalArgumentException("Invalid individual bank review action");
+      }
+    }
+  }
+
+  record ReviewChange(BookingChange before, ReviewAction proposed) {}
+
+  record Reconciliation(
+      List<GroupChange> groups,
+      List<RefundChange> refunds,
+      List<ReviewChange> reviews,
+      List<String> conflicts) {
+    Reconciliation {
+      refunds = refunds == null ? List.of() : List.copyOf(refunds);
+      reviews = reviews == null ? List.of() : List.copyOf(reviews);
+    }
+
+    Reconciliation(List<GroupChange> groups, List<String> conflicts) {
+      this(groups, List.of(), List.of(), conflicts);
+    }
+  }
+
+  record Manifest(
+      String id,
+      List<Compensation> compensations,
+      List<SplitRefund> splitRefunds,
+      List<ReviewAction> reviewActions) {
     Manifest(String id, List<Compensation> compensations) {
-      this(id, compensations, List.of());
+      this(id, compensations, List.of(), List.of());
+    }
+
+    Manifest(String id, List<Compensation> compensations, List<SplitRefund> splitRefunds) {
+      this(id, compensations, splitRefunds, List.of());
     }
 
     Manifest {
       compensations = compensations == null ? List.of() : List.copyOf(compensations);
       splitRefunds = splitRefunds == null ? List.of() : List.copyOf(splitRefunds);
-      if (id == null
-          || !id.matches("[A-Za-z0-9._-]{1,80}")
-          || compensations.size() + splitRefunds.size() == 0
-          || compensations.size() + splitRefunds.size() > 100) {
+      reviewActions = reviewActions == null ? List.of() : List.copyOf(reviewActions);
+      int count = compensations.size() + splitRefunds.size() + reviewActions.size();
+      if (id == null || !id.matches("[A-Za-z0-9._-]{1,80}") || count == 0 || count > 100) {
         throw new IllegalArgumentException("A manifest needs an ID and 1 to 100 actions");
       }
     }

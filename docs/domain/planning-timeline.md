@@ -230,6 +230,13 @@ each portion reduces the original's spending category on the refund's booking da
 still shows one booked credit. A split is blocked if it would affect a closed year, a manually
 excluded set of linked bookings, or another confirmed adjustment.
 
+`reviewActions` accepts individual booking changes with the same immutable evidence, action ID,
+and optional `supersede`. Supply one or more of `kind`, `assignment` (`categoryId` and `treatment`),
+or `normalization` (`excluded` and, when excluding, `reason`). The dry-run shows each prior
+decision, assignment, and explicit exclusion. Assignments use existing portfolio categories.
+Individual actions cannot replace one leg of a confirmed compensation, invalidate a linked
+adjustment, or change an automatic match on an unlisted booking.
+
 `OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
 refunds visible in cash totals and in their own comparison row, but out of household variance,
 the approved recurring baseline, and staging into Planning. A category is optional for this

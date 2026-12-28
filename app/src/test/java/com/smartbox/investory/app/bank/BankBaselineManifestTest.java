@@ -70,6 +70,33 @@ class BankBaselineManifestTest {
             "case-1: compensation must balance in one currency with a single leg on one side");
   }
 
+  @Test
+  void assignmentAndExclusionRequireExplicitSupersessionOfTheirOwnConflictingEvidence() {
+    var existing =
+        new Current(
+            new EntryId(1L, 1),
+            new Decision(Kind.SPENDING, null),
+            new BankSpendingReview.Assignment(10L, BankSpendingReview.Treatment.RECURRING, null),
+            new BankBaselineManifest.Exclusion("Prior owner evidence"));
+    var proposed =
+        new BankBaselineManifest.ReviewAction(
+            "outside",
+            "New owner evidence",
+            false,
+            OUT_1,
+            null,
+            new BankBaselineManifest.BudgetAssignment(
+                null, BankSpendingReview.Treatment.OUTSIDE_BUDGET),
+            new BankBaselineManifest.Normalization(false, null));
+    var conflicts = new java.util.ArrayList<String>();
+    assertThat(
+            BankBaselineManifest.reconcileReviewAction(proposed, existing, conflicts)
+                .before()
+                .current())
+        .isEqualTo(existing);
+    assertThat(conflicts).hasSize(2).allMatch(conflict -> conflict.contains("supersession"));
+  }
+
   private static BankBaselineManifest.Reconciliation preview(
       Compensation group, Map<Booking, Current> states) {
     return BankBaselineManifest.reconcile(List.of(group), states::get, Map.of());
