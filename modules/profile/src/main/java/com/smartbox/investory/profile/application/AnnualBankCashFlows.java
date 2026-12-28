@@ -138,6 +138,8 @@ public final class AnnualBankCashFlows {
               ? Kind.BUSINESS_FUNDING
               : Kind.REVIEW;
       case CASH_WITHDRAWAL -> current.amount().signum() < 0 ? Kind.CASH_WITHDRAWAL : Kind.REVIEW;
+      case ESTIMATED_WITHDRAWAL ->
+          current.amount().signum() < 0 ? Kind.ESTIMATED_WITHDRAWAL : Kind.REVIEW;
       case TAX, EXCEPTIONAL, INVESTMENT_FUNDING, FX_EXCHANGE ->
           current.amount().signum() != 0 ? decision.kind() : Kind.REVIEW;
       case COMPENSATION -> current.amount().signum() != 0 ? Kind.COMPENSATION : Kind.REVIEW;
@@ -233,6 +235,7 @@ public final class AnnualBankCashFlows {
     RENTAL_COST,
     BUSINESS_FUNDING,
     CASH_WITHDRAWAL,
+    ESTIMATED_WITHDRAWAL,
     ESTIMATED_ALLOCATION,
     REFUND,
     REIMBURSEMENT,
@@ -243,6 +246,10 @@ public final class AnnualBankCashFlows {
 
     public boolean rental() {
       return this == RENTAL_RECEIPT || this == RENTAL_COST;
+    }
+
+    public boolean estimated() {
+      return this == ESTIMATED_ALLOCATION || this == ESTIMATED_WITHDRAWAL;
     }
   }
 
@@ -371,9 +378,7 @@ public final class AnnualBankCashFlows {
           cashChange.add(amount),
           kind == Kind.INCOME ? income.add(amount) : income,
           updatedSpending,
-          kind == Kind.ESTIMATED_ALLOCATION
-              ? estimatedSpending.subtract(amount)
-              : estimatedSpending,
+          kind.estimated() ? estimatedSpending.subtract(amount) : estimatedSpending,
           kind == Kind.TAX ? tax.subtract(amount) : tax,
           kind == Kind.OWNED_TRANSFER || kind == Kind.COMPENSATION
               ? transfers.add(amount)
@@ -419,7 +424,8 @@ public final class AnnualBankCashFlows {
     public Map<EntryId, BigDecimal> spendingAmounts(ClassifiedBooking booking) {
       var entry = booking.entry();
       return switch (booking.kind()) {
-        case SPENDING, ESTIMATED_ALLOCATION -> Map.of(entry.id(), entry.amount());
+        case SPENDING, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL ->
+            Map.of(entry.id(), entry.amount());
         case REFUND, REIMBURSEMENT, REVERSAL ->
             adjustmentAllocations.getOrDefault(entry.id(), Map.of());
         default -> Map.of();
@@ -565,7 +571,7 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal estimatedAllocationCash() {
-      return amount(Kind.ESTIMATED_ALLOCATION);
+      return amount(Kind.ESTIMATED_ALLOCATION).add(amount(Kind.ESTIMATED_WITHDRAWAL));
     }
 
     public BigDecimal refunds() {

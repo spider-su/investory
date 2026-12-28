@@ -244,8 +244,15 @@ adjustment, or change an automatic match on an unlisted booking.
 
 `RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
 `BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
-Only the first two purposes contribute to the booked household funding balance. `CASH_WITHDRAWAL`
-is cash movement, not consumption; a separately booked fee can be classified normally.
+Only the first two purposes contribute to the booked household funding balance. Use
+`ESTIMATED_WITHDRAWAL` with an existing `RECURRING` spending category and explicit confirmation
+in `reviewActions` for an ATM principal estimated to fund household spending. It stays out of
+booked spending, variance, and Planning approval; classify any separately booked fee normally.
+When itemized cash evidence is imported, use one audited manifest to supersede the principal
+with `CASH_WITHDRAWAL` (cash movement only) and classify the itemized bookings. The manifest
+clears the principal's recurring assignment, with its previous value retained in the audit.
+The estimate disappears rather than being added to the itemized actuals. Amount or date
+similarity alone never establishes coverage.
 
 The same manifest can carry `externalRentalCash` actions with `item` and optional `supersedeManual`.
 An item identifies `holdingId`, first-of-month `month`, `purpose` (`RECEIPT`, `OPERATING_COST`,
@@ -264,7 +271,8 @@ Valid refunds, reimbursements and reversals count on their booking dates. The co
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified
 outflows as actual spending, apply normalization exclusions, or modify plans and approvals.
-Only owner-confirmed allocations to uncovered owned accounts can contribute to estimates.
+For transfer-based estimates, only owner-confirmed allocations to uncovered owned accounts
+qualify.
 Register the destination with its booking currency and an owned role such as **Everyday
 spending**. Mark **Expect statements** if that account should count toward coverage completeness.
 Select only the confirmed outflows, choose the estimate classification, then check **Save spending

@@ -193,6 +193,72 @@ class BankSpendingReviewTest {
   }
 
   @Test
+  void replacingWithdrawalEstimateWithCashDetailCountsOnlyTheDetailAndSeparateFee() {
+    var withdrawal = entry(1, "PLN", "-120");
+    var fee = entry(2, "PLN", "-3");
+    var detail = entry(3, "PLN", "-75");
+    var budget =
+        new SpendingBudget(
+            "Budget",
+            List.of(new Group(1L, "Groceries", new BigDecimal("100"), 0, 10L, "Groceries")),
+            BigDecimal.ZERO,
+            BigDecimal.ZERO);
+    var category = new Assignment(10L, RECURRING, null);
+    var assignments = Map.of(withdrawal.id(), category, fee.id(), category, detail.id(), category);
+    var from = LocalDate.of(2030, 1, 1);
+    var through = from.plusDays(30);
+    var estimated =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(withdrawal, fee),
+            Map.of(
+                withdrawal.id(),
+                new Decision(Kind.valueOf("ESTIMATED_WITHDRAWAL"), null),
+                fee.id(),
+                new Decision(Kind.SPENDING, null)));
+    var before =
+        BankSpendingReview.monitor(
+            budget,
+            estimated,
+            assignments,
+            Map.of(10L, "Groceries"),
+            from,
+            through,
+            1,
+            false,
+            true,
+            Entry::amount);
+    assertThat(before.total().actual()).isEqualByComparingTo("3");
+    assertThat(before.total().estimated()).isEqualByComparingTo("120");
+
+    var covered =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(withdrawal, fee, detail),
+            Map.of(
+                withdrawal.id(),
+                new Decision(Kind.CASH_WITHDRAWAL, null),
+                fee.id(),
+                new Decision(Kind.SPENDING, null),
+                detail.id(),
+                new Decision(Kind.SPENDING, null)));
+    var after =
+        BankSpendingReview.monitor(
+            budget,
+            covered,
+            assignments,
+            Map.of(10L, "Groceries"),
+            from,
+            through,
+            1,
+            false,
+            true,
+            Entry::amount);
+    assertThat(after.total().actual()).isEqualByComparingTo("78");
+    assertThat(after.total().estimated()).isZero();
+  }
+
+  @Test
   void comparesBookedPeriodUsingSharedCategoriesAndKeepsUnscheduledExtrasSeparate() {
     var purchase = entry(1, "PLN", "-100");
     var refund = entry(2, "PLN", "20");

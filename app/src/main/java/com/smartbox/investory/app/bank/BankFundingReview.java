@@ -122,7 +122,7 @@ public class BankFundingReview {
               decisions.get(entry.id()).fundingPurpose(),
               BankReviewEvidence.convert(entry, currency, fx),
               BigDecimal::add);
-        } else if (booking.kind() != Kind.ESTIMATED_ALLOCATION) {
+        } else if (!booking.kind().estimated()) {
           var amounts = report.spendingAmounts(booking);
           Map<EntryId, BigDecimal> converted = null;
           for (var original : amounts.keySet()) {

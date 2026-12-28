@@ -103,6 +103,10 @@ final class BankBaselineManifest {
             || current.decision() != null && current.decision().originals().findAny().isPresent()) {
           conflicts.add(prefix + "booking belongs to an existing adjustment");
         }
+        if (current.decision() != null && current.decision().kind() == Kind.ESTIMATED_WITHDRAWAL) {
+          conflicts.add(
+              prefix + "replace the withdrawal estimate through an individual review action");
+        }
       }
       if (signedTotal.signum() != 0
           || currencies.size() != 1

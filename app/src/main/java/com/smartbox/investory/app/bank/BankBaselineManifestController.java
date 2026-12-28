@@ -316,6 +316,11 @@ public class BankBaselineManifestController {
     var id = current.id();
     if (action.changesDecision(current.decision())) {
       BankReviewEvidence.saveDecision(jdbc, id, action.nextDecision());
+      if (action.kind() == Kind.CASH_WITHDRAWAL
+          && current.decision() != null
+          && current.decision().kind() == Kind.ESTIMATED_WITHDRAWAL) {
+        spending.assign(portfolioId, List.of(id), null, null);
+      }
     }
     if (action.assignment() != null) {
       var existing = current.assignment();
@@ -453,9 +458,27 @@ public class BankBaselineManifestController {
         }
         if (action.assignment() != null
             && nextKind != Kind.SPENDING
-            && nextKind != Kind.ESTIMATED_ALLOCATION) {
+            && (nextKind == null || !nextKind.estimated())) {
           conflicts.add(
               prefix + "household treatment applies only to spending or an eligible estimate");
+        }
+        if (nextKind == Kind.ESTIMATED_WITHDRAWAL) {
+          var priorAssignment = change.before().current().assignment();
+          var proposed = action.assignment();
+          if (proposed == null
+              ? priorAssignment == null
+                  || !priorAssignment.complete()
+                  || priorAssignment.treatment() != BankSpendingReview.Treatment.RECURRING
+              : proposed.categoryId() == null
+                  || proposed.treatment() != BankSpendingReview.Treatment.RECURRING) {
+            conflicts.add(prefix + "withdrawal estimate requires a confirmed recurring category");
+          }
+        }
+        if (previousKinds.get(id) == Kind.ESTIMATED_WITHDRAWAL
+            && nextKind != Kind.ESTIMATED_WITHDRAWAL
+            && nextKind != Kind.CASH_WITHDRAWAL) {
+          conflicts.add(
+              prefix + "replace withdrawal estimates with cash movement, not booked spending");
         }
         if (action.normalization() != null
             && projected.linkedBookings(java.util.Set.of(id)).size() > 1) {

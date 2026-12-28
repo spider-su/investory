@@ -357,6 +357,26 @@ class AnnualBankCashFlowsTest {
     assertThat(report.needsReview()).containsExactly(unlinked.id());
   }
 
+  @Test
+  void confirmedWithdrawalIsEstimatedWithoutAnOwnedDestinationOrBookedConsumption() {
+    var withdrawal = entry(1, "main", null, "2026-01-03", "-120");
+    var fee = entry(2, "main", null, "2026-01-03", "-3");
+    var kind = AnnualBankCashFlows.Kind.valueOf("ESTIMATED_WITHDRAWAL");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(withdrawal, fee),
+            Map.of(
+                withdrawal.id(), new Decision(kind, null), fee.id(), new Decision(SPENDING, null)),
+            Set.of());
+    assertThat(report.bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(kind, SPENDING);
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("3");
+    assertThat(report.totals().get("PLN").estimatedSpending()).isEqualByComparingTo("120");
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("-123");
+  }
+
   private static Entry entry(
       long statement, String account, String counterparty, String date, String amount) {
     return new Entry(

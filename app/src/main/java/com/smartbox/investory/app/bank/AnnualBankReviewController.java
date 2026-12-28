@@ -1079,6 +1079,15 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (Kind.ESTIMATED_WITHDRAWAL.name().equals(classification)
+        || ids.stream()
+            .map(savedDecisions::get)
+            .anyMatch(
+                decision -> decision != null && decision.kind() == Kind.ESTIMATED_WITHDRAWAL)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Use an audited manifest to confirm or replace a withdrawal estimate");
+    }
     if (ids.stream()
         .map(savedDecisions::get)
         .anyMatch(decision -> decision != null && decision.kind() == Kind.COMPENSATION)) {
@@ -1387,7 +1396,7 @@ public class AnnualBankReviewController {
     var spending = BigDecimal.ZERO;
     try {
       for (var booking : report.bookings()) {
-        if (booking.kind() == Kind.ESTIMATED_ALLOCATION) continue;
+        if (booking.kind().estimated()) continue;
         var amounts = report.spendingAmounts(booking);
         var household =
             amounts.keySet().stream()
@@ -1429,8 +1438,7 @@ public class AnnualBankReviewController {
   }
 
   private static boolean hasEstimatedConsumption(AnnualBankCashFlows.Report report) {
-    return report.bookings().stream()
-        .anyMatch(booking -> booking.kind() == Kind.ESTIMATED_ALLOCATION);
+    return report.bookings().stream().anyMatch(booking -> booking.kind().estimated());
   }
 
   private NormalizedReview normalize(
@@ -1460,7 +1468,7 @@ public class AnnualBankReviewController {
       for (var booking : report.bookings()) {
         var entry = booking.entry();
         if (excluded.contains(entry.id())) continue;
-        if (booking.kind() == Kind.ESTIMATED_ALLOCATION) continue;
+        if (booking.kind().estimated()) continue;
         var amounts = report.spendingAmounts(booking);
         Map<EntryId, BigDecimal> converted = null;
         for (var original : amounts.keySet()) {
@@ -1736,7 +1744,8 @@ public class AnnualBankReviewController {
 
   private static boolean isSpending(Kind kind) {
     return switch (kind) {
-      case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, ESTIMATED_ALLOCATION -> true;
+      case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL ->
+          true;
       default -> false;
     };
   }
@@ -1778,6 +1787,7 @@ public class AnnualBankReviewController {
         case RENTAL_COST -> "Rental operating cost";
         case BUSINESS_FUNDING -> "Business funding proxy";
         case CASH_WITHDRAWAL -> "Cash withdrawal";
+        case ESTIMATED_WITHDRAWAL -> "Cash withdrawal (estimated household spending)";
         default -> kind.name();
       };
     }

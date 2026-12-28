@@ -13924,7 +13924,8 @@ ALTER TABLE investory.bank_review_decision
         CHECK (kind IN ('INCOME', 'SPENDING', 'TAX', 'ESTIMATED_ALLOCATION', 'REFUND',
                         'REIMBURSEMENT', 'REVERSAL', 'REVIEW', 'EXCEPTIONAL',
                         'INVESTMENT_FUNDING', 'FX_EXCHANGE', 'COMPENSATION',
-                        'RENTAL_RECEIPT', 'RENTAL_COST', 'BUSINESS_FUNDING', 'CASH_WITHDRAWAL')),
+                        'RENTAL_RECEIPT', 'RENTAL_COST', 'BUSINESS_FUNDING', 'CASH_WITHDRAWAL',
+                        'ESTIMATED_WITHDRAWAL')),
     ADD CONSTRAINT bank_review_rental_asset_check
         CHECK ((kind IN ('RENTAL_RECEIPT', 'RENTAL_COST')) = (rental_asset_id IS NOT NULL)),
     ADD CONSTRAINT bank_review_business_funding_check

@@ -506,7 +506,7 @@ public final class BankSpendingReview {
         }
         continue;
       }
-      boolean estimated = booking.kind() == Kind.ESTIMATED_ALLOCATION;
+      boolean estimated = booking.kind().estimated();
       boolean purchase = booking.kind() == Kind.SPENDING;
       var amounts = report.spendingAmounts(booking);
       if (amounts.isEmpty()) continue;

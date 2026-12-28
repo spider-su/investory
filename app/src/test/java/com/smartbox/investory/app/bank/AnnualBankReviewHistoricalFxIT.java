@@ -73,6 +73,128 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private ObjectMapper json;
 
   @Test
+  void manifestConfirmsAndExplicitlyReplacesWithdrawalEstimate() throws Exception {
+    var day = LocalDate.of(2083, 1, 8);
+    String checksum = "e".repeat(64);
+    String account = "synthetic-cash-review";
+    long category =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.spending_category (portfolio_id, name)
+        VALUES (1, 'Synthetic household cash') RETURNING id
+        """,
+            Long.class);
+    long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 200, 23, 2) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic ATM', -175, 25), (?, 2, ?, ?, 'Synthetic ATM fee', -2, 23)
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    var principal = new Booking(checksum, account, 1, day, new BigDecimal("-175"), "PLN");
+    var fee = new Booking(checksum, account, 2, day, new BigDecimal("-2"), "PLN");
+    var assignment =
+        new BankBaselineManifest.BudgetAssignment(category, BankSpendingReview.Treatment.RECURRING);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    var noCategory =
+        new Manifest(
+            "synthetic-withdrawal-invalid",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed principal",
+                    false,
+                    principal,
+                    Kind.ESTIMATED_WITHDRAWAL,
+                    null,
+                    null)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(noCategory)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("recurring category")));
+    var confirmation =
+        new Manifest(
+            "synthetic-withdrawal-v1",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed principal",
+                    false,
+                    principal,
+                    Kind.ESTIMATED_WITHDRAWAL,
+                    assignment,
+                    null),
+                new BankBaselineManifest.ReviewAction(
+                    "fee", "Separate ATM fee", false, fee, Kind.SPENDING, assignment, null)));
+    applyManifest(base, confirmation);
+    String csv = "/portfolios/1/annual-bank-review/2083/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));
+    var replacement =
+        new Manifest(
+            "synthetic-withdrawal-v2",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Verified cash detail replaces estimate",
+                    true,
+                    principal,
+                    Kind.CASH_WITHDRAWAL,
+                    null,
+                    null)));
+    applyManifest(base, replacement);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,0,")));
+    assertThat(
+            jdbc.queryForObject(
+                """
+        SELECT category_id FROM investory.bank_spending_assignment
+        WHERE statement_id = ? AND source_ordinal = 1
+        """,
+                Long.class,
+                statement))
+        .isNull();
+  }
+
+  @Test
   void explicitRentalCoverageReplacesAnEstimateWithoutAddingABankBooking() throws Exception {
     var month = LocalDate.of(2082, 2, 1);
     long asset =
