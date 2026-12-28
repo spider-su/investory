@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
 import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.AnnualCostsSpendingComparison;
+import com.smartbox.investory.app.bank.BankFundingReview;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
 import com.smartbox.investory.app.bank.BankSpendingReview.RulePreview;
 import com.smartbox.investory.app.bank.BankSpendingReview.Treatment;
@@ -279,7 +280,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var reviewModel = new ExtendedModelMap();
         var unfiltered = new ReviewFilter(null, null, null, null, null, null, null);
         review.review(1, 2026, unfiltered, null, 1, null, reviewModel);
@@ -529,8 +531,9 @@ class FlywayMigrationChainIT {
         String totals =
             "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional,"
                 + "owned_transfer_cash,exceptional_cash,investment_funding_cash,fx_exchange_cash,"
-                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count\r\n"
-                + "2026,PLN,-5.00,0,5.00,0,0,true,0,0,0,0,0,0,0,0\r\n";
+                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count,"
+                + "rental_receipt_cash,rental_cost_cash,business_funding_cash,withdrawal_cash\r\n"
+                + "2026,PLN,-5.00,0,5.00,0,0,true,0,0,0,0,0,0,0,0,0,0,0,0\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
         String normalizedTotals = totals.replace("net_booked_cash", "net_reviewed_cash");
         assertEquals(normalizedTotals, review.exportNormalized(1, 2026, null).getBody());
@@ -545,12 +548,12 @@ class FlywayMigrationChainIT {
             review
                 .exportNormalized(1, 2026, null)
                 .getBody()
-                .contains("2026,PLN,0,0,0,0,0,true,0,0,0,0,0,0,0,0\r\n"));
+                .contains("2026,PLN,0,0,0,0,0,true,0,0,0,0,0,0,0,0,0,0,0,0\r\n"));
         assertTrue(
             review
                 .exportMonthly(1, 2026, null)
                 .getBody()
-                .contains("2026-01,PLN,-5.00,0,-10.00,5.00,0,0,0,0,0,0,0,0,0,0,true"));
+                .contains("2026-01,PLN,-5.00,0,-10.00,5.00,0,0,0,0,0,0,0,0,0,0,true,0,0,0,0\r\n"));
         var localCurrencyReview =
             new AnnualBankReviewController(
                 ledger,
@@ -561,7 +564,8 @@ class FlywayMigrationChainIT {
                     target == CurrencyType.USD ? amount.multiply(new BigDecimal("0.25")) : amount,
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var core = new BigDecimal("1.00");
         var discretionary = new BigDecimal("0.25");
         localCurrencyReview.stagePlanningDraft(1, 2026, core, discretionary, true, null);
@@ -589,7 +593,8 @@ class FlywayMigrationChainIT {
                 },
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var unavailable =
             assertThrows(
                 ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));
@@ -615,6 +620,8 @@ class FlywayMigrationChainIT {
             2026,
             List.of(statement + ":3"),
             "ESTIMATED_ALLOCATION",
+            null,
+            null,
             null,
             true,
             groceries,
@@ -660,7 +667,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 approvals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         long bookedStatement =
             ledger.importStatement(1, account, csv.replace("2026-", "2025-").getBytes(cp1250));
         long emptyStatement =
@@ -756,7 +764,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 yearEnd,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         ledger.configureAccount(
             1, secondary, "Savings destination", BankStatementLedger.AccountRole.SAVINGS, false);
         jdbc.update(

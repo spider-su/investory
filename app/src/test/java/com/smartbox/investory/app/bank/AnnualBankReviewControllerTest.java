@@ -11,11 +11,17 @@ import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewRow;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.ClassifiedBooking;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -23,6 +29,35 @@ import org.springframework.ui.ConcurrentModel;
 import org.springframework.web.server.ResponseStatusException;
 
 class AnnualBankReviewControllerTest {
+
+  @Test
+  void stagingDoesNotRequestFxForEntirelyOutsideBudgetBookings() {
+    var date = LocalDate.of(2025, 1, 3);
+    var household =
+        new Entry(new EntryId(1L, 1), "local", null, date, "PLN", new BigDecimal("-25"));
+    var outside =
+        new Entry(new EntryId(2L, 1), "foreign", null, date, "EUR", new BigDecimal("-42"));
+    var report =
+        new AnnualBankCashFlows.Report(
+            Map.of(),
+            List.of(),
+            List.of(
+                new ClassifiedBooking(household, SPENDING),
+                new ClassifiedBooking(outside, SPENDING)),
+            Map.of());
+    assertThat(
+            AnnualBankReviewController.planningSpending(
+                report,
+                Map.of(
+                    outside.id(),
+                    new BankSpendingReview.Assignment(
+                        null, BankSpendingReview.Treatment.OUTSIDE_BUDGET, null)),
+                entry -> {
+                  assertThat(entry.currency()).isEqualTo("PLN");
+                  return entry.amount();
+                }))
+        .isEqualByComparingTo("25");
+  }
 
   @Test
   void unresolvedScopeOverridesConflictingClassificationButKeepsOtherFilters() {
@@ -74,7 +109,8 @@ class AnnualBankReviewControllerTest {
             fx,
             planning,
             approvals,
-            annualCosts);
+            annualCosts,
+            mock(BankFundingReview.class));
     var file = new MockMultipartFile("file", new byte[0]);
 
     assertThatThrownBy(() -> controller.review(71, 2025, null, 3L, 1, null, new ConcurrentModel()))
@@ -111,6 +147,8 @@ class AnnualBankReviewControllerTest {
                     2025,
                     List.of("1:2"),
                     "SPENDING",
+                    null,
+                    null,
                     null,
                     true,
                     1L,

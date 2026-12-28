@@ -94,6 +94,57 @@
     </div>
   </section>
 
+  <section class="card mb-3" aria-labelledby="bank-funding-title" th:if="${fundingSummary != null}">
+    <div class="card-body" th:with="modeled=${fundingSummary.modeled},booked=${fundingSummary.booked}">
+      <h2 id="bank-funding-title" class="h3">Rental and household funding</h2>
+      <p class="text-secondary" th:text="|Modeled annual run rate and imported bank cash are separate. Amounts in ${comparisonCurrency}.|"></p>
+      <div class="row g-3">
+        <div class="col-12 col-md-6">
+          <h3 class="h4" th:text="|Modeled as of ${modeled.asOf}|">Modeled</h3>
+          <p th:if="${modeled.unavailable != null}" class="text-warning" th:text="${modeled.unavailable}"></p>
+          <dl class="mb-0">
+            <dt th:if="${modeled.unavailable == null}">Modeled gross rent</dt><dd th:if="${modeled.unavailable == null}" th:text="${format.moneyInput(modeled.rentalGross)}"></dd>
+            <dt th:if="${modeled.unavailable == null}">Modeled rental net after tax and costs</dt><dd th:if="${modeled.unavailable == null}" th:text="${format.moneyInput(modeled.rentalNet)}"></dd>
+            <dt th:if="${modeled.householdPlan != null}">Household annual plan</dt><dd th:if="${modeled.householdPlan != null}" th:text="${format.moneyInput(modeled.householdPlan)}"></dd>
+            <dt th:if="${modeled.planGap != null}">Plan gap after modeled rental net</dt><dd th:if="${modeled.planGap != null}" th:text="${format.moneyInput(modeled.planGap)}"></dd>
+          </dl>
+        </div>
+        <div class="col-12 col-md-6">
+          <h3 class="h4">Imported bank cash</h3>
+          <p th:if="${booked.unavailable != null}" class="text-warning" th:text="${booked.unavailable}"></p>
+          <dl class="mb-0" th:if="${booked.unavailable == null}">
+            <dt>Rental receipts</dt><dd th:text="${format.moneyInput(booked.rentalReceipts)}"></dd>
+            <dt>Rental operating costs</dt><dd th:text="${format.moneyInput(booked.rentalCosts)}"></dd>
+            <dt>Classified household spending</dt><dd th:text="${format.moneyInput(booked.householdSpending)}"></dd>
+            <th:block th:each="purpose : ${fundingPurposes}">
+              <dt th:text="|Business funding: ${purpose.name()}|"></dt><dd th:text="${format.moneyInput(booked.proxy(purpose))}"></dd>
+            </th:block>
+            <dt>Known funding balance</dt><dd th:text="${format.moneyInput(booked.knownFundingBalance)}"></dd>
+          </dl>
+          <p class="text-secondary mb-0" th:if="${booked.unassigned > 0}">Some imported spending has no household treatment. This balance does not include unassigned spending.</p>
+        </div>
+      </div>
+      <div class="mt-3" th:if="${!externalRentalCash.isEmpty()}">
+        <h3 class="h4">External rental cash evidence</h3>
+        <p class="text-secondary">These rows do not change imported cash or modeled rental net. Replaced rows are kept for audit only.</p>
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <thead><tr><th scope="col">Month</th><th scope="col">Holding</th><th scope="col">Purpose</th><th scope="col">Amount</th><th scope="col">Coverage</th><th scope="col">Evidence</th></tr></thead>
+            <tbody>
+              <tr th:each="row : ${externalRentalCash}">
+                <td th:text="${#temporals.format(row.month, 'yyyy-MM')}"></td>
+                <td th:text="${rentalNames.get(row.holdingId)}"></td>
+                <td th:text="${row.purpose}"></td>
+                <td class="text-nowrap" th:text="|${format.moneyInput(row.amount)} ${row.currency}|"></td>
+                <td th:text="${row.status}"></td><td th:text="${row.evidence}"></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="card mb-3" aria-labelledby="booked-transactions" id="bank-transaction-review">
     <div class="card-body">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
@@ -101,7 +152,7 @@
         <nav class="d-flex flex-wrap gap-2" aria-label="Transaction scope">
           <a th:each="scope : ${reviewScopes}" class="btn" th:classappend="${reviewScope == scope.name() ? 'btn-primary' : 'btn-outline-primary'}"
              th:aria-current="${reviewScope == scope.name() ? 'true' : null}"
-             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},scope=${scope},from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket})}"
+             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},scope=${scope},from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose})}"
              th:text="|${scope.label()} ${scopeCounts.get(scope)}|">All 0</a>
         </nav>
       </div>
@@ -133,6 +184,20 @@
           <select id="bank-filter-kind" class="form-select" name="kind">
             <option value="">All classifications</option>
             <option th:each="kind : ${bankKinds}" th:value="${kind.name()}" th:selected="${kind == filter.kind}" th:text="${kind.name() == 'REVIEW' ? 'Needs review' : kind.name()}"></option>
+          </select>
+        </div>
+        <div class="col-12 col-sm-6 col-lg-3">
+          <label class="form-label" for="bank-filter-rental">Rental holding</label>
+          <select id="bank-filter-rental" class="form-select" name="rentalAssetId">
+            <option value="">All holdings</option>
+            <option th:each="holding : ${rentalOptions}" th:value="${holding.id}" th:selected="${holding.id == filter.rentalAssetId}" th:text="${holding.name}"></option>
+          </select>
+        </div>
+        <div class="col-12 col-sm-6 col-lg-3">
+          <label class="form-label" for="bank-filter-funding">Business funding purpose</label>
+          <select id="bank-filter-funding" class="form-select" name="fundingPurpose">
+            <option value="">All purposes</option>
+            <option th:each="purpose : ${fundingPurposes}" th:value="${purpose.name()}" th:selected="${purpose == filter.fundingPurpose}" th:text="${purpose.name()}"></option>
           </select>
         </div>
         <div class="col-12 col-sm-6 col-lg-3">
@@ -171,6 +236,8 @@
       <input type="hidden" name="selectedScenario" th:value="${filter.selectedScenario}">
       <input type="hidden" name="linkedCategoryId" th:value="${filter.linkedCategoryId}">
       <input type="hidden" name="spendingBucket" th:value="${filter.spendingBucket}">
+      <input type="hidden" name="rentalAssetId" th:value="${filter.rentalAssetId}">
+      <input type="hidden" name="fundingPurpose" th:value="${filter.fundingPurpose}">
       <div id="bank-off-page-selection"></div>
       <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
         <span id="bank-selection-count" role="status">0 selected</span>
@@ -190,12 +257,26 @@
             <option value="TAX">Tax payment or refund</option>
             <option value="INVESTMENT_FUNDING">Investment funding</option>
             <option value="FX_EXCHANGE">Currency exchange</option>
+            <option value="RENTAL_RECEIPT">Rental receipt</option>
+            <option value="RENTAL_COST">Rental operating cost</option>
+            <option value="BUSINESS_FUNDING">Business funding proxy</option>
+            <option value="CASH_WITHDRAWAL">Cash withdrawal (not a fee)</option>
             <option value="EXCEPTIONAL">Exceptional cash (not ordinary income or spending)</option>
             <option value="REFUND">Refund</option>
             <option value="REIMBURSEMENT">Reimbursement</option>
             <option value="REVERSAL">Reversal</option>
             <option value="REVIEW">Needs review</option>
             <option value="RESET">Reset to automatic</option>
+          </select>
+          <label class="form-label" for="bank-classification-rental">Holding (rental classifications)</label>
+          <select class="form-select mb-2" id="bank-classification-rental" name="classificationRentalAssetId">
+            <option value="">None</option>
+            <option th:each="holding : ${rentalOptions}" th:value="${holding.id}" th:text="${holding.name}"></option>
+          </select>
+          <label class="form-label" for="bank-classification-funding">Purpose (business funding classification)</label>
+          <select class="form-select mb-2" id="bank-classification-funding" name="classificationFundingPurpose">
+            <option value="">None</option>
+            <option th:each="purpose : ${fundingPurposes}" th:value="${purpose.name()}" th:text="${purpose.name()}"></option>
           </select>
           <label class="form-label" for="bank-original-search">Original booking (adjustments only)</label>
           <input type="search" class="form-control mb-2" id="bank-original-search" maxlength="120" autocomplete="off" placeholder="Search by date, amount or title">
@@ -273,7 +354,9 @@
             </details>
           </td>
           <td class="text-end text-nowrap" th:text="${row.amount + ' ' + row.currency}"></td>
-          <td><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span>
+          <td th:with="decision=${bankDecisions.get(row.key)}"><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span>
+            <div class="small text-secondary" th:if="${decision != null and decision.rentalAssetId != null}" th:text="${rentalNames.get(decision.rentalAssetId)}"></div>
+            <div class="small text-secondary" th:if="${decision != null and decision.fundingPurpose != null}" th:text="${decision.fundingPurpose.name()}"></div>
             <th:block th:if="${bankCanWrite}">
               <div th:each="suggestion : ${suggestions.get(row.key)}" class="small mt-1">
                 <div th:text="${suggestion.label}"></div>
@@ -295,9 +378,9 @@
       </table>
     </div>
     <nav th:if="${reviewPageCount > 1}" class="d-flex flex-wrap gap-3 align-items-center px-3 py-2" aria-label="Transaction pages">
-      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},page=${reviewPage - 1})}">Previous page</a>
+      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},page=${reviewPage - 1})}">Previous page</a>
       <span th:text="|Page ${reviewPage} of ${reviewPageCount}|"></span>
-      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},page=${reviewPage + 1})}">Next page</a>
+      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},page=${reviewPage + 1})}">Next page</a>
     </nav>
   </section>
 
@@ -387,7 +470,7 @@
     </div>
     <div th:unless="${bankFlows.isEmpty()}" class="table-responsive" role="region" aria-label="Factual bank flows table" tabindex="0">
     <table class="table table-vcenter mb-0">
-      <thead><tr><th>Period</th><th>Currency</th><th>Income</th><th>Actual spending before refunds</th><th>Estimated allocations</th><th>Spending adjustments</th><th>Net spending cash</th><th>Tax cash flow</th><th>Net owned transfers</th><th>Investment funding</th><th>Currency exchanges</th><th>Exceptional cash</th><th>Unclassified net</th><th>Unclassified credits</th><th>Unclassified debits</th><th>Unclassified count</th><th>Net booked cash</th></tr></thead>
+      <thead><tr><th>Period</th><th>Currency</th><th>Income</th><th>Actual spending before refunds</th><th>Estimated allocations</th><th>Spending adjustments</th><th>Net spending cash</th><th>Tax cash flow</th><th>Net owned transfers</th><th>Investment funding</th><th>Currency exchanges</th><th>Exceptional cash</th><th>Unclassified net</th><th>Unclassified credits</th><th>Unclassified debits</th><th>Unclassified count</th><th>Net booked cash</th><th>Rental receipts</th><th>Rental costs</th><th>Business funding</th><th>Cash withdrawals</th></tr></thead>
       <tbody>
       <tr th:each="row : ${bankFlows}" th:with="flow=${row.flows}">
         <th scope="row" th:text="${row.period}"></th>
@@ -407,6 +490,10 @@
         <td th:text="${format.moneyInput(flow.unclassifiedDebits())}"></td>
         <td th:text="${row.period == 'Annual / 12' ? '-' : flow.unclassifiedCount()}"></td>
         <td th:text="${format.moneyInput(flow.cashChange)}"></td>
+        <td th:text="${format.moneyInput(flow.rentalReceipts())}"></td>
+        <td th:text="${format.moneyInput(flow.rentalCostCash())}"></td>
+        <td th:text="${format.moneyInput(flow.businessFunding())}"></td>
+        <td th:text="${format.moneyInput(flow.withdrawalCash())}"></td>
       </tr>
       </tbody>
     </table>

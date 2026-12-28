@@ -208,6 +208,11 @@ Use `PUT .../annual-costs/schedule?year=...` to set that year's `commitments`. E
 ISO weekday numbers (Monday is 1), and `MANUAL_MONTHLY` and `EXTERNAL_MONTHLY` omit `day`.
 External estimates specify `lowEstimate` and `highEstimate`. A monthly item on a nonexistent date
 does not carry into another month. Commitments never create bank transactions or actual spending.
+Scheduled and manual commitments can opt into matching with an exact `bookingTitle`. Matching
+requires a booked recurring expense in the same category, the exact amount and currency, and
+the exact due date (or the same month for a manual item). Set `bookingCurrency` and `bookingAmount`
+together for native statement evidence that differs from the local-currency plan amount. Ambiguous
+matches and external estimates are left unmatched.
 
 The Annual Bank Review compensation manifest dry-run at
 `POST /api/v1/portfolios/{portfolioId}/annual-bank-review/baseline-manifests/dry-run` accepts an
@@ -219,7 +224,7 @@ spending links, normalization exclusions, and conflicts; matching never guesses 
 To apply, POST `manifest` and the returned `previewSha256` to `/apply` under the same route.
 Changed decisions require a fresh dry-run. A successful retry with the original fingerprint
 returns the saved report without rewriting decisions. Closed Planning years and groups that
-would invalidate another adjustment or automatic match are blocked. Booked evidence and cash
+would replace any leg of an existing adjustment or invalidate an automatic match are blocked. Booked evidence and cash
 totals are unchanged; confirmed compensation is reported as transfer, not household spending.
 
 The same manifest can contain `splitRefunds`. Each action has an `id`, `evidence`, optional
@@ -236,6 +241,19 @@ or `normalization` (`excluded` and, when excluding, `reason`). The dry-run shows
 decision, assignment, and explicit exclusion. Assignments use existing portfolio categories.
 Individual actions cannot replace one leg of a confirmed compensation, invalidate a linked
 adjustment, or change an automatic match on an unlisted booking.
+
+`RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
+`BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
+Only the first two purposes contribute to the booked household funding balance. `CASH_WITHDRAWAL`
+is cash movement, not consumption; a separately booked fee can be classified normally.
+
+The same manifest can carry `externalRentalCash` actions with `item` and optional `supersedeManual`.
+An item identifies `holdingId`, first-of-month `month`, `purpose` (`RECEIPT`, `OPERATING_COST`,
+or `HOUSEHOLD_DRAW`), `currency`, a positive `amount`, `estimated`, and explicit `evidence`.
+An item is separate from imported cash and from the Real Estate model. To replace it, include
+the full immutable `coveredBy` booking identity, same month and currency, with the appropriate
+confirmed spending or rental classification. An imported booking covers at most one item.
+The previous evidence and the replacement are audited. No evidence is created for other years.
 
 `OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
 refunds visible in cash totals and in their own comparison row, but out of household variance,

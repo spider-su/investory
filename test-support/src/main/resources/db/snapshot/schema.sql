@@ -13916,6 +13916,39 @@ CREATE INDEX bank_review_adjustment_original_idx ON investory.bank_review_adjust
     (original_statement_id, original_source_ordinal);
 
 --
+ALTER TABLE investory.bank_review_decision
+    ADD COLUMN rental_asset_id bigint REFERENCES investory.real_estate(id),
+    ADD COLUMN funding_purpose varchar(16),
+    DROP CONSTRAINT bank_review_decision_kind_check,
+    ADD CONSTRAINT bank_review_decision_kind_check
+        CHECK (kind IN ('INCOME', 'SPENDING', 'TAX', 'ESTIMATED_ALLOCATION', 'REFUND',
+                        'REIMBURSEMENT', 'REVERSAL', 'REVIEW', 'EXCEPTIONAL',
+                        'INVESTMENT_FUNDING', 'FX_EXCHANGE', 'COMPENSATION',
+                        'RENTAL_RECEIPT', 'RENTAL_COST', 'BUSINESS_FUNDING', 'CASH_WITHDRAWAL')),
+    ADD CONSTRAINT bank_review_rental_asset_check
+        CHECK ((kind IN ('RENTAL_RECEIPT', 'RENTAL_COST')) = (rental_asset_id IS NOT NULL)),
+    ADD CONSTRAINT bank_review_business_funding_check
+        CHECK ((kind = 'BUSINESS_FUNDING') = (funding_purpose IS NOT NULL)
+            AND (funding_purpose IS NULL OR funding_purpose IN ('RECURRING', 'ANNUAL_EXTRA', 'CAPITAL', 'UNKNOWN')));
+
+CREATE TABLE investory.bank_review_external_rental_cash (
+    portfolio_id bigint NOT NULL REFERENCES investory.portfolios(id) ON DELETE CASCADE,
+    holding_id bigint NOT NULL REFERENCES investory.real_estate(id),
+    cash_month date NOT NULL CHECK (EXTRACT(DAY FROM cash_month) = 1),
+    purpose varchar(16) NOT NULL CHECK (purpose IN ('RECEIPT', 'OPERATING_COST', 'HOUSEHOLD_DRAW')),
+    currency varchar(3) NOT NULL,
+    amount numeric(30,12) NOT NULL CHECK (amount > 0),
+    estimated boolean NOT NULL,
+    evidence varchar(500) NOT NULL CHECK (btrim(evidence) <> ''),
+    covered_statement_id bigint,
+    covered_source_ordinal integer,
+    PRIMARY KEY (portfolio_id, holding_id, cash_month, purpose, currency),
+    UNIQUE (covered_statement_id, covered_source_ordinal),
+    FOREIGN KEY (covered_statement_id, covered_source_ordinal)
+        REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal) MATCH FULL
+);
+
+--
 -- PostgreSQL database dump complete
 --
 

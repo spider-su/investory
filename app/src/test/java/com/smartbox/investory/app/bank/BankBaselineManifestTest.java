@@ -58,6 +58,18 @@ class BankBaselineManifestTest {
   }
 
   @Test
+  void compensationCannotRemoveAnExistingPurchaseAdjustment() {
+    var refund =
+        new Current(new EntryId(3L, 3), new Decision(Kind.REFUND, new EntryId(9L, 1)), null, null);
+    assertThat(
+            preview(
+                    new Compensation("case-1", "Evidence", true, List.of(OUT_1, OUT_2, IN)),
+                    Map.of(OUT_1, state(1), OUT_2, state(2), IN, refund))
+                .conflicts())
+        .anyMatch(conflict -> conflict.contains("existing adjustment"));
+  }
+
+  @Test
   void rejectsMixedCurrencyEvenWhenTheNumbersBalance() {
     var otherCurrency = booking(3, "2031-02-05", "409", "EUR");
     assertThat(

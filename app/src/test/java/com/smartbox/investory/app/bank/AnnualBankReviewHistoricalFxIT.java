@@ -73,6 +73,136 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private ObjectMapper json;
 
   @Test
+  void explicitRentalCoverageReplacesAnEstimateWithoutAddingABankBooking() throws Exception {
+    var month = LocalDate.of(2082, 2, 1);
+    long asset =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.real_estate (portfolio_id, name, currency, value, acquisition_date)
+        VALUES (1, 'Synthetic rental holding', 'PLN', 30700, DATE '2024-01-01') RETURNING id
+        """,
+            Long.class);
+    var purpose = BankRentalCoverage.Purpose.RECEIPT;
+    var estimate =
+        new BankRentalCoverage.Item(
+            asset,
+            month,
+            purpose,
+            CurrencyType.PLN,
+            new BigDecimal("135"),
+            true,
+            "Synthetic monthly rent forecast",
+            null);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    var draft =
+        new Manifest(
+            "synthetic-rent-v1",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankRentalCoverage.Action(estimate, false)));
+    applyManifest(base, draft);
+    var page = "/portfolios/1/annual-bank-review/2082";
+    mvc.perform(get(page).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Synthetic monthly rent forecast")));
+
+    var booking =
+        new Booking(
+            "f".repeat(64),
+            "synthetic-rental-cash",
+            1,
+            month.plusDays(4),
+            new BigDecimal("140"),
+            "PLN");
+    long account =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            booking.account());
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 0, 140, 1) RETURNING id
+        """,
+            Long.class,
+            account,
+            booking.statementSha256(),
+            month,
+            month.plusDays(26));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic rental cash', 140, 140)
+        """,
+        statement,
+        booking.bookingDate(),
+        booking.bookingDate());
+    var classified =
+        new BankBaselineManifest.ReviewAction(
+            "synthetic-rental-classification",
+            "Synthetic proven receipt",
+            false,
+            booking,
+            Kind.RENTAL_RECEIPT,
+            null,
+            null,
+            asset,
+            null);
+    var covered =
+        new BankRentalCoverage.Item(
+            asset,
+            month,
+            purpose,
+            CurrencyType.PLN,
+            estimate.amount(),
+            true,
+            "Synthetic import replaces estimate",
+            booking);
+    var manifest =
+        new Manifest(
+            "synthetic-rent-v2",
+            List.of(),
+            List.of(),
+            List.of(classified),
+            List.of(new BankRentalCoverage.Action(covered, true)));
+    applyManifest(base, manifest);
+    mvc.perform(
+            get(page)
+                .param("rentalAssetId", Long.toString(asset))
+                .with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Replaced by booking")))
+        .andExpect(content().string(containsString("Synthetic rental cash")));
+    assertThat(
+            jdbc.queryForList(
+                "SELECT signed_amount FROM investory.bank_ledger_transaction WHERE statement_id = ?",
+                BigDecimal.class,
+                statement))
+        .containsExactly(new BigDecimal("140"));
+  }
+
+  private void applyManifest(String base, Manifest manifest) throws Exception {
+    var fingerprint = manifestPreview(base, manifest);
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(manifest, fingerprint))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.applied").value(true));
+  }
+
+  @Test
   void compensationManifestProtectsNewManualDecisionsAndRetriesWithoutChangingBookedCash()
       throws Exception {
     var january = LocalDate.of(2080, 1, 31);
@@ -297,7 +427,16 @@ class AnnualBankReviewHistoricalFxIT {
         new Manifest(
             "synthetic-review-v1",
             List.of(),
-            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    "revised-split",
+                    "Synthetic revised receipt",
+                    true,
+                    bookings.get(2),
+                    List.of(
+                        new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("50")),
+                        new BankBaselineManifest.RefundLeg(
+                            bookings.get(1), new BigDecimal("50"))))),
             List.of(
                 new BankBaselineManifest.ReviewAction(
                     "exceptional",

@@ -2,6 +2,7 @@ package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -24,8 +25,7 @@ final class BankBaselineManifest {
         normalization != null && normalization.excluded()
             ? new Exclusion(normalization.reason())
             : null;
-    boolean changesDecision =
-        action.kind() != null && decision != null && action.kind() != decision.kind();
+    boolean changesDecision = decision != null && action.changesDecision(decision);
     boolean changesAssignment =
         action.assignment() != null
             && assignment != null
@@ -99,8 +99,9 @@ final class BankBaselineManifest {
                   + "existing review; explicit supersession required for booking "
                   + booking.ordinal());
         }
-        if (originals.contains(current.id())) {
-          conflicts.add(prefix + "booking is an original of an existing adjustment");
+        if (originals.contains(current.id())
+            || current.decision() != null && current.decision().originals().findAny().isPresent()) {
+          conflicts.add(prefix + "booking belongs to an existing adjustment");
         }
       }
       if (signedTotal.signum() != 0
@@ -246,7 +247,20 @@ final class BankBaselineManifest {
       Booking booking,
       Kind kind,
       BudgetAssignment assignment,
-      Normalization normalization) {
+      Normalization normalization,
+      Long rentalAssetId,
+      FundingPurpose fundingPurpose) {
+    ReviewAction(
+        String id,
+        String evidence,
+        boolean supersede,
+        Booking booking,
+        Kind kind,
+        BudgetAssignment assignment,
+        Normalization normalization) {
+      this(id, evidence, supersede, booking, kind, assignment, normalization, null, null);
+    }
+
     ReviewAction {
       if (id == null
           || !id.matches("[A-Za-z0-9._-]{1,80}")
@@ -254,6 +268,9 @@ final class BankBaselineManifest {
           || evidence.isBlank()
           || evidence.length() > 500
           || booking == null
+          || (kind != null && kind.rental()) != (rentalAssetId != null)
+          || (rentalAssetId != null && rentalAssetId <= 0)
+          || (kind == Kind.BUSINESS_FUNDING) != (fundingPurpose != null)
           || (kind == null && assignment == null && normalization == null)
           || (kind != null
               && switch (kind) {
@@ -263,6 +280,14 @@ final class BankBaselineManifest {
         throw new IllegalArgumentException("Invalid individual bank review action");
       }
     }
+
+    Decision nextDecision() {
+      return new Decision(kind, null, List.of(), rentalAssetId, fundingPurpose);
+    }
+
+    boolean changesDecision(Decision current) {
+      return kind != null && !nextDecision().equals(current);
+    }
   }
 
   record ReviewChange(BookingChange before, ReviewAction proposed) {}
@@ -271,14 +296,16 @@ final class BankBaselineManifest {
       List<GroupChange> groups,
       List<RefundChange> refunds,
       List<ReviewChange> reviews,
+      List<BankRentalCoverage.Change> externalRentalCash,
       List<String> conflicts) {
     Reconciliation {
       refunds = refunds == null ? List.of() : List.copyOf(refunds);
       reviews = reviews == null ? List.of() : List.copyOf(reviews);
+      externalRentalCash = externalRentalCash == null ? List.of() : List.copyOf(externalRentalCash);
     }
 
     Reconciliation(List<GroupChange> groups, List<String> conflicts) {
-      this(groups, List.of(), List.of(), conflicts);
+      this(groups, List.of(), List.of(), List.of(), conflicts);
     }
   }
 
@@ -286,20 +313,34 @@ final class BankBaselineManifest {
       String id,
       List<Compensation> compensations,
       List<SplitRefund> splitRefunds,
-      List<ReviewAction> reviewActions) {
+      List<ReviewAction> reviewActions,
+      List<BankRentalCoverage.Action> externalRentalCash) {
     Manifest(String id, List<Compensation> compensations) {
-      this(id, compensations, List.of(), List.of());
+      this(id, compensations, List.of(), List.of(), List.of());
     }
 
     Manifest(String id, List<Compensation> compensations, List<SplitRefund> splitRefunds) {
-      this(id, compensations, splitRefunds, List.of());
+      this(id, compensations, splitRefunds, List.of(), List.of());
+    }
+
+    Manifest(
+        String id,
+        List<Compensation> compensations,
+        List<SplitRefund> splitRefunds,
+        List<ReviewAction> reviewActions) {
+      this(id, compensations, splitRefunds, reviewActions, List.of());
     }
 
     Manifest {
       compensations = compensations == null ? List.of() : List.copyOf(compensations);
       splitRefunds = splitRefunds == null ? List.of() : List.copyOf(splitRefunds);
       reviewActions = reviewActions == null ? List.of() : List.copyOf(reviewActions);
-      int count = compensations.size() + splitRefunds.size() + reviewActions.size();
+      externalRentalCash = externalRentalCash == null ? List.of() : List.copyOf(externalRentalCash);
+      int count =
+          compensations.size()
+              + splitRefunds.size()
+              + reviewActions.size()
+              + externalRentalCash.size();
       if (id == null || !id.matches("[A-Za-z0-9._-]{1,80}") || count == 0 || count > 100) {
         throw new IllegalArgumentException("A manifest needs an ID and 1 to 100 actions");
       }

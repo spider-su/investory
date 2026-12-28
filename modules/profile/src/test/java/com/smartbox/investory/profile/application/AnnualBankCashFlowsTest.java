@@ -328,6 +328,35 @@ class AnnualBankCashFlowsTest {
         .containsExactlyInAnyOrder(second.id(), refund.id(), remaining.id());
   }
 
+  @Test
+  void keepsRentalBusinessAndWithdrawalCashSeparateFromHouseholdIncomeAndSpending() {
+    var rent = entry(1, "main", null, "2027-01-10", "400");
+    var operatingCost = entry(2, "main", null, "2027-01-11", "-55");
+    var proxy = entry(3, "main", null, "2027-01-12", "90");
+    var withdrawal = entry(4, "main", null, "2027-01-13", "-80");
+    var unlinked = entry(5, "main", null, "2027-01-14", "10");
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(rent, operatingCost, proxy, withdrawal, unlinked),
+            Map.of(
+                rent.id(), Decision.rental(AnnualBankCashFlows.Kind.RENTAL_RECEIPT, 10),
+                operatingCost.id(), Decision.rental(AnnualBankCashFlows.Kind.RENTAL_COST, 10),
+                proxy.id(), Decision.businessFunding(AnnualBankCashFlows.FundingPurpose.CAPITAL),
+                withdrawal.id(), new Decision(AnnualBankCashFlows.Kind.CASH_WITHDRAWAL, null),
+                unlinked.id(), new Decision(AnnualBankCashFlows.Kind.RENTAL_RECEIPT, null)));
+
+    var totals = report.totals().get("PLN");
+    assertThat(totals.cashChange()).isEqualByComparingTo("365");
+    assertThat(totals.rentalReceipts()).isEqualByComparingTo("400");
+    assertThat(totals.rentalOperatingCosts()).isEqualByComparingTo("55");
+    assertThat(totals.businessFunding()).isEqualByComparingTo("90");
+    assertThat(totals.cashWithdrawals()).isEqualByComparingTo("80");
+    assertThat(totals.spending()).isZero();
+    assertThat(totals.income()).isZero();
+    assertThat(report.needsReview()).containsExactly(unlinked.id());
+  }
+
   private static Entry entry(
       long statement, String account, String counterparty, String date, String amount) {
     return new Entry(

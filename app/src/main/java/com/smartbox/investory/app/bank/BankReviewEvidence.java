@@ -7,6 +7,7 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
@@ -67,13 +68,17 @@ final class BankReviewEvidence {
           while (rs.next()) {
             var id = new EntryId(rs.getLong("statement_id"), rs.getInt("source_ordinal"));
             var target = rs.getObject("related_statement_id", Long.class);
+            var purpose = rs.getString("funding_purpose");
             decisions.put(
                 id,
                 new Decision(
                     Kind.valueOf(rs.getString("kind")),
                     target == null
                         ? null
-                        : new EntryId(target, rs.getInt("related_source_ordinal"))));
+                        : new EntryId(target, rs.getInt("related_source_ordinal")),
+                    List.of(),
+                    rs.getObject("rental_asset_id", Long.class),
+                    purpose == null ? null : FundingPurpose.valueOf(purpose)));
             var original = rs.getObject("original_statement_id", Long.class);
             if (original != null) {
               split
@@ -97,22 +102,44 @@ final class BankReviewEvidence {
     return account.role() != AccountRole.EXTERNAL && account.role() != AccountRole.FAMILY;
   }
 
+  static boolean rentalAvailable(JdbcTemplate jdbc, long portfolioId, long assetId) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM investory.real_estate WHERE portfolio_id = ? AND id = ?)",
+            Boolean.class,
+            portfolioId,
+            assetId));
+  }
+
+  static List<RentalOption> rentalOptions(JdbcTemplate jdbc, long portfolioId) {
+    return jdbc.query(
+        "SELECT id, name FROM investory.real_estate WHERE portfolio_id = ? ORDER BY name, id",
+        (rs, row) -> new RentalOption(rs.getLong("id"), rs.getString("name")),
+        portfolioId);
+  }
+
+  record RentalOption(long id, String name) {}
+
   static void saveDecision(JdbcTemplate jdbc, EntryId id, Decision decision) {
     var anchor = decision.originals().findFirst().orElse(null);
     jdbc.update(
         """
         INSERT INTO investory.bank_review_decision
-            (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal)
-        VALUES (?, ?, ?, ?, ?)
+            (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal,
+             rental_asset_id, funding_purpose)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
             related_statement_id = excluded.related_statement_id,
-            related_source_ordinal = excluded.related_source_ordinal
+            related_source_ordinal = excluded.related_source_ordinal,
+            rental_asset_id = excluded.rental_asset_id, funding_purpose = excluded.funding_purpose
         """,
         id.statementId(),
         id.sourceOrdinal(),
         decision.kind().name(),
         anchor == null ? null : anchor.statementId(),
-        anchor == null ? null : anchor.sourceOrdinal());
+        anchor == null ? null : anchor.sourceOrdinal(),
+        decision.rentalAssetId(),
+        decision.fundingPurpose() == null ? null : decision.fundingPurpose().name());
     jdbc.update(
         """
         DELETE FROM investory.bank_review_adjustment_allocation

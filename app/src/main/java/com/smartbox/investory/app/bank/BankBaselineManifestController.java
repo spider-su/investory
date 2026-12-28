@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -129,6 +130,10 @@ public class BankBaselineManifestController {
                 BankReviewEvidence.saveDecision(
                     jdbc, refund.refund().current().id(), refund.proposed()));
     preview.reconciliation().reviews().forEach(review -> applyReview(portfolioId, review));
+    preview
+        .reconciliation()
+        .externalRentalCash()
+        .forEach(change -> BankRentalCoverage.save(jdbc, portfolioId, change.proposed()));
     jdbc.update(
         """
         INSERT INTO investory.bank_review_manifest_audit
@@ -208,19 +213,109 @@ public class BankBaselineManifestController {
     var reviews =
         reconcileReviews(
             portfolioId, manifest, lookup, reconciliation, refunds, decisions, closed, conflicts);
-    reconciliation = new Reconciliation(reconciliation.groups(), refunds, reviews, conflicts);
+    var external =
+        reconcileExternalRentalCash(
+            portfolioId, manifest, lookup, reconciliation, refunds, reviews, closed, conflicts);
+    reconciliation =
+        new Reconciliation(reconciliation.groups(), refunds, reviews, external, conflicts);
     String fingerprint =
         digest(portfolioId + ":" + requestHash + ":" + json.writeValueAsString(reconciliation));
     return new Preview(manifest.id(), fingerprint, reconciliation, false);
+  }
+
+  private List<BankRentalCoverage.Change> reconcileExternalRentalCash(
+      long portfolioId,
+      Manifest manifest,
+      Function<Booking, Current> lookup,
+      Reconciliation compensation,
+      List<RefundChange> refunds,
+      List<ReviewChange> reviews,
+      List<Integer> closed,
+      List<String> conflicts) {
+    var changes = new ArrayList<BankRentalCoverage.Change>();
+    var blocked = new HashSet<EntryId>();
+    compensation
+        .groups()
+        .forEach(group -> group.before().forEach(entry -> blocked.add(entry.current().id())));
+    refunds.forEach(refund -> blocked.add(refund.refund().current().id()));
+    var projected =
+        reviews.stream()
+            .collect(
+                Collectors.toMap(
+                    change -> change.before().current().id(),
+                    ReviewChange::proposed,
+                    (first, ignored) -> first));
+    var existing = new HashMap<BankRentalCoverage.Key, BankRentalCoverage.Stored>();
+    var taken = new HashMap<EntryId, BankRentalCoverage.Key>();
+    manifest.externalRentalCash().stream()
+        .map(action -> action.item().month().getYear())
+        .distinct()
+        .forEach(
+            year ->
+                BankRentalCoverage.read(jdbc, portfolioId, year)
+                    .forEach(
+                        row -> {
+                          existing.put(row.item().key(), row);
+                          if (row.bookingId() != null) taken.put(row.bookingId(), row.item().key());
+                        }));
+    var seen = new HashSet<BankRentalCoverage.Key>();
+    for (var action : manifest.externalRentalCash()) {
+      var item = action.item();
+      var key = item.key();
+      String label = "External rental cash " + key + ": ";
+      if (closed.contains(item.month().getYear())
+          || !BankReviewEvidence.rentalAvailable(jdbc, portfolioId, item.holdingId())
+          || !seen.add(key)) {
+        conflicts.add(label + "year is closed, holding is unavailable, or item is duplicated");
+        continue;
+      }
+      Current coverage = null;
+      if (item.coveredBy() != null) {
+        coverage = lookup.apply(item.coveredBy());
+        if (coverage == null
+            || blocked.contains(coverage.id())
+            || (taken.containsKey(coverage.id()) && !key.equals(taken.get(coverage.id())))) {
+          conflicts.add(
+              label
+                  + "coverage booking is unavailable, changed by another action, or already linked");
+          continue;
+        }
+        var review = projected.get(coverage.id());
+        var decision =
+            review != null && review.changesDecision(coverage.decision())
+                ? review.nextDecision()
+                : coverage.decision();
+        var assignment = coverage.assignment();
+        if (review != null && review.assignment() != null) {
+          var proposed = review.assignment();
+          assignment =
+              new BankSpendingReview.Assignment(proposed.categoryId(), proposed.treatment(), null);
+        }
+        if (!BankRentalCoverage.matches(item, item.coveredBy(), decision, assignment)) {
+          conflicts.add(label + "coverage requires a matching manual booking decision");
+          continue;
+        }
+      }
+      var before = existing.get(key);
+      var proposed = new BankRentalCoverage.Stored(item, coverage == null ? null : coverage.id());
+      if (before != null
+          && !BankRentalCoverage.unchanged(before, proposed)
+          && !action.supersedeManual()) {
+        conflicts.add(label + "existing evidence requires explicit supersession");
+      } else {
+        if (coverage != null) taken.put(coverage.id(), key);
+        changes.add(new BankRentalCoverage.Change(before, proposed, coverage));
+      }
+    }
+    return changes;
   }
 
   private void applyReview(long portfolioId, ReviewChange change) {
     var action = change.proposed();
     var current = change.before().current();
     var id = current.id();
-    if (action.kind() != null
-        && (current.decision() == null || current.decision().kind() != action.kind())) {
-      BankReviewEvidence.saveDecision(jdbc, id, new Decision(action.kind(), null));
+    if (action.changesDecision(current.decision())) {
+      BankReviewEvidence.saveDecision(jdbc, id, action.nextDecision());
     }
     if (action.assignment() != null) {
       var existing = current.assignment();
@@ -307,15 +402,17 @@ public class BankBaselineManifestController {
         conflicts.add(prefix + "booking appears in multiple changes");
       if (closed.contains(action.booking().bookingDate().getYear()))
         conflicts.add(prefix + "planning year is closed");
+      if (action.rentalAssetId() != null
+          && !BankReviewEvidence.rentalAvailable(jdbc, portfolioId, action.rentalAssetId()))
+        conflicts.add(prefix + "rental holding is not available in this portfolio");
       if (action.assignment() != null
           && action.assignment().categoryId() != null
           && !categories.contains(action.assignment().categoryId())) {
         conflicts.add(prefix + "spending category is not available in this portfolio");
       }
       changes.add(BankBaselineManifest.reconcileReviewAction(action, current, conflicts));
-      if (action.kind() != null
-          && (current.decision() == null || current.decision().kind() != action.kind())) {
-        after.put(current.id(), new Decision(action.kind(), null));
+      if (action.changesDecision(current.decision())) {
+        after.put(current.id(), action.nextDecision());
         dates.add(action.booking().bookingDate());
       }
     }
@@ -334,6 +431,8 @@ public class BankBaselineManifestController {
         changes.stream()
             .collect(
                 Collectors.groupingBy(change -> change.before().booking().bookingDate().getYear()));
+    var replacedRefunds =
+        refunds.stream().map(refund -> refund.refund().current().id()).collect(Collectors.toSet());
     for (var entry : years.entrySet()) {
       int year = entry.getKey();
       var period = java.time.Year.of(year);
@@ -372,7 +471,8 @@ public class BankBaselineManifestController {
           .adjustmentAllocations()
           .forEach(
               (id, allocations) -> {
-                if (!allocations.equals(projected.adjustmentAllocations().get(id))) {
+                if (!replacedRefunds.contains(id)
+                    && !allocations.equals(projected.adjustmentAllocations().get(id))) {
                   conflicts.add(
                       "Individual review would invalidate a confirmed adjustment "
                           + id.statementId()

@@ -125,6 +125,19 @@ public final class AnnualBankCashFlows {
     return switch (decision.kind()) {
       case INCOME -> current.amount().signum() > 0 ? Kind.INCOME : Kind.REVIEW;
       case SPENDING -> current.amount().signum() < 0 ? Kind.SPENDING : Kind.REVIEW;
+      case RENTAL_RECEIPT ->
+          current.amount().signum() > 0 && decision.rentalAssetId() != null
+              ? Kind.RENTAL_RECEIPT
+              : Kind.REVIEW;
+      case RENTAL_COST ->
+          current.amount().signum() < 0 && decision.rentalAssetId() != null
+              ? Kind.RENTAL_COST
+              : Kind.REVIEW;
+      case BUSINESS_FUNDING ->
+          current.amount().signum() > 0 && decision.fundingPurpose() != null
+              ? Kind.BUSINESS_FUNDING
+              : Kind.REVIEW;
+      case CASH_WITHDRAWAL -> current.amount().signum() < 0 ? Kind.CASH_WITHDRAWAL : Kind.REVIEW;
       case TAX, EXCEPTIONAL, INVESTMENT_FUNDING, FX_EXCHANGE ->
           current.amount().signum() != 0 ? decision.kind() : Kind.REVIEW;
       case COMPENSATION -> current.amount().signum() != 0 ? Kind.COMPENSATION : Kind.REVIEW;
@@ -216,13 +229,21 @@ public final class AnnualBankCashFlows {
     EXCEPTIONAL,
     INVESTMENT_FUNDING,
     FX_EXCHANGE,
+    RENTAL_RECEIPT,
+    RENTAL_COST,
+    BUSINESS_FUNDING,
+    CASH_WITHDRAWAL,
     ESTIMATED_ALLOCATION,
     REFUND,
     REIMBURSEMENT,
     REVERSAL,
     OWNED_TRANSFER,
     COMPENSATION,
-    REVIEW
+    REVIEW;
+
+    public boolean rental() {
+      return this == RENTAL_RECEIPT || this == RENTAL_COST;
+    }
   }
 
   public record EntryId(long statementId, int sourceOrdinal) {}
@@ -241,13 +262,37 @@ public final class AnnualBankCashFlows {
 
   public record Allocation(EntryId original, BigDecimal amount) {}
 
-  public record Decision(Kind kind, EntryId related, List<Allocation> allocations) {
+  public enum FundingPurpose {
+    RECURRING,
+    ANNUAL_EXTRA,
+    CAPITAL,
+    UNKNOWN
+  }
+
+  public record Decision(
+      Kind kind,
+      EntryId related,
+      List<Allocation> allocations,
+      Long rentalAssetId,
+      FundingPurpose fundingPurpose) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
     }
 
     public Decision(Kind kind, EntryId related) {
-      this(kind, related, List.of());
+      this(kind, related, List.of(), null, null);
+    }
+
+    public Decision(Kind kind, EntryId related, List<Allocation> allocations) {
+      this(kind, related, allocations, null, null);
+    }
+
+    public static Decision rental(Kind kind, long rentalAssetId) {
+      return new Decision(kind, null, List.of(), rentalAssetId, null);
+    }
+
+    public static Decision businessFunding(FundingPurpose purpose) {
+      return new Decision(Kind.BUSINESS_FUNDING, null, List.of(), null, purpose);
     }
 
     public static Decision split(Kind kind, Map<EntryId, BigDecimal> amounts) {
@@ -283,7 +328,18 @@ public final class AnnualBankCashFlows {
       BigDecimal unclassifiedCash,
       BigDecimal unclassifiedCredits,
       BigDecimal unclassifiedDebits,
-      int unclassifiedCount) {
+      int unclassifiedCount,
+      BigDecimal rentalReceipts,
+      BigDecimal rentalOperatingCosts,
+      BigDecimal businessFunding,
+      BigDecimal cashWithdrawals) {
+    public Totals {
+      rentalReceipts = rentalReceipts == null ? BigDecimal.ZERO : rentalReceipts;
+      rentalOperatingCosts = rentalOperatingCosts == null ? BigDecimal.ZERO : rentalOperatingCosts;
+      businessFunding = businessFunding == null ? BigDecimal.ZERO : businessFunding;
+      cashWithdrawals = cashWithdrawals == null ? BigDecimal.ZERO : cashWithdrawals;
+    }
+
     private static final Totals ZERO =
         new Totals(
             BigDecimal.ZERO,
@@ -298,7 +354,11 @@ public final class AnnualBankCashFlows {
             BigDecimal.ZERO,
             BigDecimal.ZERO,
             BigDecimal.ZERO,
-            0);
+            0,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO);
 
     private Totals record(BigDecimal amount, Kind kind) {
       var updatedSpending =
@@ -326,7 +386,11 @@ public final class AnnualBankCashFlows {
           unresolved
               ? unclassifiedDebits.add(amount.negate().max(BigDecimal.ZERO))
               : unclassifiedDebits,
-          unresolved ? unclassifiedCount + 1 : unclassifiedCount);
+          unresolved ? unclassifiedCount + 1 : unclassifiedCount,
+          kind == Kind.RENTAL_RECEIPT ? rentalReceipts.add(amount) : rentalReceipts,
+          kind == Kind.RENTAL_COST ? rentalOperatingCosts.subtract(amount) : rentalOperatingCosts,
+          kind == Kind.BUSINESS_FUNDING ? businessFunding.add(amount) : businessFunding,
+          kind == Kind.CASH_WITHDRAWAL ? cashWithdrawals.subtract(amount) : cashWithdrawals);
     }
   }
 
@@ -530,6 +594,22 @@ public final class AnnualBankCashFlows {
 
     public BigDecimal unclassifiedCash() {
       return amount(Kind.REVIEW);
+    }
+
+    public BigDecimal rentalReceipts() {
+      return amount(Kind.RENTAL_RECEIPT);
+    }
+
+    public BigDecimal rentalCostCash() {
+      return amount(Kind.RENTAL_COST);
+    }
+
+    public BigDecimal businessFunding() {
+      return amount(Kind.BUSINESS_FUNDING);
+    }
+
+    public BigDecimal withdrawalCash() {
+      return amount(Kind.CASH_WITHDRAWAL);
     }
 
     private BigDecimal amount(Kind kind) {
