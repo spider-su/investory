@@ -239,6 +239,7 @@ public class AnnualBankReviewController {
             .collect(
                 Collectors.toMap(
                     booking -> booking.entry().id(), AnnualBankCashFlows.ClassifiedBooking::kind));
+    var singleOriginals = report.adjustmentOriginals();
     var matchingRows =
         rows.stream()
             .filter(row -> row.transaction().bookingDate().getYear() == year)
@@ -259,27 +260,33 @@ public class AnnualBankReviewController {
                       transaction.amount().toPlainString(),
                       transaction.currency(),
                       kind,
-                      assignments.get(report.adjustmentOriginals().getOrDefault(id, id)),
+                      assignments.get(singleOriginals.getOrDefault(id, id)),
                       effectiveExclusions.get(id));
                 })
             .filter(filter::matchesDetails)
             .toList();
     matchingRows =
         matchingRows.stream()
-            .filter(row -> filter.matchesSpending(row.kind(), row.assignment()))
+            .filter(
+                row ->
+                    anyAssignment(
+                        row,
+                        report,
+                        assignments,
+                        assignment -> filter.matchesSpending(row.kind(), assignment)))
             .toList();
     var scopeCounts = new EnumMap<ReviewScope, Long>(ReviewScope.class);
     for (var option : ReviewScope.values()) {
       scopeCounts.put(
           option,
           matchingRows.stream()
-              .filter(row -> option.includes(row.kind(), row.assignment()))
+              .filter(row -> matchesScope(option, row, report, assignments))
               .count());
     }
     model.addAttribute("scopeCounts", scopeCounts);
     var filtered =
         matchingRows.stream()
-            .filter(row -> scope.includes(row.kind(), row.assignment()))
+            .filter(row -> matchesScope(scope, row, report, assignments))
             .filter(
                 row ->
                     scope == ReviewScope.NEEDS_CLASSIFICATION || filter.matchesClassification(row))
@@ -291,6 +298,12 @@ public class AnnualBankReviewController {
     model.addAttribute("reviewPage", activePage);
     model.addAttribute("reviewPageCount", pageCount);
     model.addAttribute("filteredRowKeys", filtered.stream().map(ReviewRow::key).toList());
+    model.addAttribute(
+        "splitRefundRows",
+        report.adjustmentAllocations().entrySet().stream()
+            .filter(entry -> entry.getValue().size() > 1)
+            .map(entry -> rowKey(entry.getKey()))
+            .collect(Collectors.toUnmodifiableSet()));
     model.addAttribute(
         "bankRows", filtered.subList(fromIndex, Math.min(fromIndex + pageSize, filtered.size())));
     model.addAttribute(
@@ -356,13 +369,23 @@ public class AnnualBankReviewController {
                    ELSE strpos(lower(concat_ws(' ', t.booking_date::text, t.signed_amount::text,
                                               t.title, t.description)), ?) > 0 END
           AND -t.signed_amount >= x.signed_amount + coalesce((
-            SELECT sum(adjustment.signed_amount)
-            FROM investory.bank_review_decision linked
-            JOIN investory.bank_ledger_transaction adjustment USING (statement_id, source_ordinal)
-            WHERE linked.related_statement_id = t.statement_id
-              AND linked.related_source_ordinal = t.source_ordinal
-              AND linked.kind IN ('REFUND', 'REIMBURSEMENT', 'REVERSAL')
-              AND (linked.statement_id, linked.source_ordinal) <> (x.statement_id, x.source_ordinal)
+            SELECT sum(used.amount)
+            FROM (
+              SELECT split.amount, split.statement_id, split.source_ordinal
+              FROM investory.bank_review_adjustment_allocation split
+              WHERE split.original_statement_id = t.statement_id
+                AND split.original_source_ordinal = t.source_ordinal
+              UNION ALL
+              SELECT adjustment.signed_amount, linked.statement_id, linked.source_ordinal
+              FROM investory.bank_review_decision linked
+              JOIN investory.bank_ledger_transaction adjustment USING (statement_id, source_ordinal)
+              WHERE linked.related_statement_id = t.statement_id
+                AND linked.related_source_ordinal = t.source_ordinal
+                AND linked.kind IN ('REFUND', 'REIMBURSEMENT', 'REVERSAL')
+                AND NOT EXISTS (SELECT 1 FROM investory.bank_review_adjustment_allocation split
+                     WHERE split.statement_id = linked.statement_id AND split.source_ordinal = linked.source_ordinal)
+            ) used
+            WHERE (used.statement_id, used.source_ordinal) <> (x.statement_id, x.source_ordinal)
           ), 0)
         ORDER BY t.booking_date DESC, t.statement_id DESC, t.source_ordinal DESC
         LIMIT 20
@@ -461,6 +484,7 @@ public class AnnualBankReviewController {
             .distinct()
             .sorted()
             .toList();
+    var singleOriginals = report.adjustmentOriginals();
     return new Evidence(
         expectedCoverage(accounts, coverage),
         report.needsReview().size(),
@@ -478,27 +502,45 @@ public class AnnualBankReviewController {
                     new BookingClassification(
                         booking.entry().id(),
                         booking.kind(),
-                        report.adjustmentOriginals().get(booking.entry().id())))
+                        singleOriginals.get(booking.entry().id()),
+                        report
+                            .adjustmentAllocations()
+                            .getOrDefault(booking.entry().id(), Map.of())
+                            .entrySet()
+                            .stream()
+                            .map(
+                                part ->
+                                    new AnnualBankCashFlows.Allocation(
+                                        part.getKey(), part.getValue()))
+                            .toList()))
             .toList(),
         report.bookings().stream()
-            .map(
+            .flatMap(
                 booking -> {
                   var id = booking.entry().id();
-                  var assignment =
-                      assignments.get(report.adjustmentOriginals().getOrDefault(id, id));
-                  return assignment == null
-                          || (assignment.categoryId() == null && assignment.treatment() == null)
-                      ? null
-                      : new SpendingAssignment(
-                          id,
-                          assignment.categoryId(),
-                          assignment.categoryId() == null
-                              ? null
-                              : categoryNames.get(assignment.categoryId()),
-                          assignment.treatment() == null ? null : assignment.treatment().name(),
-                          assignment.ruleId());
+                  var originals = report.adjustmentAllocations().get(id);
+                  return (originals == null
+                          ? java.util.stream.Stream.of(id)
+                          : originals.keySet().stream())
+                      .map(assignments::get)
+                      .filter(
+                          assignment ->
+                              assignment != null
+                                  && (assignment.categoryId() != null
+                                      || assignment.treatment() != null))
+                      .map(
+                          assignment ->
+                              new SpendingAssignment(
+                                  id,
+                                  assignment.categoryId(),
+                                  assignment.categoryId() == null
+                                      ? null
+                                      : categoryNames.get(assignment.categoryId()),
+                                  assignment.treatment() == null
+                                      ? null
+                                      : assignment.treatment().name(),
+                                  assignment.ruleId()));
                 })
-            .filter(java.util.Objects::nonNull)
             .toList(),
         approveBaseline ? recurring.amount() : null);
   }
@@ -593,12 +635,11 @@ public class AnnualBankReviewController {
           current.bookings().stream()
               .filter(
                   booking ->
-                      ReviewScope.NEEDS_ASSIGNMENT.includes(
-                          booking.kind(),
-                          assignments.get(
-                              current
-                                  .adjustmentOriginals()
-                                  .getOrDefault(booking.entry().id(), booking.entry().id()))))
+                      current.spendingAmounts(booking).keySet().stream()
+                          .anyMatch(
+                              original ->
+                                  ReviewScope.NEEDS_ASSIGNMENT.includes(
+                                      booking.kind(), assignments.get(original))))
               .count();
       redirect.addFlashAttribute(
           "bankImportResult",
@@ -1005,30 +1046,17 @@ public class AnnualBankReviewController {
     }
     if (adjustment
         && report(year, allRows, savedDecisions, accounts, coverage)
-            .adjustmentOriginals()
+            .adjustmentAllocations()
             .keySet()
             .stream()
             .anyMatch(
-                id -> !ids.contains(id) && !effective.adjustmentOriginals().containsKey(id))) {
+                id -> !ids.contains(id) && !effective.adjustmentAllocations().containsKey(id))) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
           "This would invalidate an existing adjustment. Review the other linked bookings first.");
     }
     for (EntryId id : ids) {
-      jdbc.update(
-          """
-          INSERT INTO investory.bank_review_decision
-              (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
-              related_statement_id = excluded.related_statement_id,
-              related_source_ordinal = excluded.related_source_ordinal
-          """,
-          id.statementId(),
-          id.sourceOrdinal(),
-          kind.name(),
-          original == null ? null : original.statementId(),
-          original == null ? null : original.sourceOrdinal());
+      BankReviewEvidence.saveDecision(jdbc, id, projected.get(id));
     }
     return spendingRedirect(profileId, year, planId);
   }
@@ -1074,18 +1102,7 @@ public class AnnualBankReviewController {
     var affected = ids;
     if (!excluded) {
       var report = report(profileId, year, coverage(profileId, reviewYear(year)));
-      var families =
-          ids.stream()
-              .map(id -> report.adjustmentOriginals().getOrDefault(id, id))
-              .collect(Collectors.toSet());
-      var expanded = new java.util.LinkedHashSet<>(families);
-      report
-          .adjustmentOriginals()
-          .forEach(
-              (adjustment, original) -> {
-                if (families.contains(original)) expanded.add(adjustment);
-              });
-      affected = List.copyOf(expanded);
+      affected = List.copyOf(report.linkedBookings(Set.copyOf(ids)));
     }
     for (var id : affected) {
       if (excluded) {
@@ -1241,6 +1258,26 @@ public class AnnualBankReviewController {
     return normalized.totals() == null ? null : normalized.totals().spending();
   }
 
+  private static boolean matchesScope(
+      ReviewScope scope,
+      ReviewRow row,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+    return anyAssignment(
+        row, report, assignments, assignment -> scope.includes(row.kind(), assignment));
+  }
+
+  private static boolean anyAssignment(
+      ReviewRow row,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      java.util.function.Predicate<BankSpendingReview.Assignment> condition) {
+    var split = report.adjustmentAllocations().get(parseId(row.key()));
+    return split == null
+        ? condition.test(row.assignment())
+        : split.keySet().stream().map(assignments::get).anyMatch(condition);
+  }
+
   private static boolean hasEstimatedConsumption(AnnualBankCashFlows.Report report) {
     return report.bookings().stream()
         .anyMatch(booking -> booking.kind() == Kind.ESTIMATED_ALLOCATION);
@@ -1273,21 +1310,24 @@ public class AnnualBankReviewController {
       for (var booking : report.bookings()) {
         var entry = booking.entry();
         if (excluded.contains(entry.id())) continue;
-        var original =
-            switch (booking.kind()) {
-              case SPENDING -> entry.id();
-              case REFUND, REIMBURSEMENT, REVERSAL -> report.adjustmentOriginals().get(entry.id());
-              default -> null;
-            };
-        if (original == null) continue;
-        var assignment = assignments.get(original);
-        if (assignment == null
-            || assignment.categoryId() == null
-            || assignment.treatment() == null) {
-          missing++;
-        } else if (assignment.treatment() == BankSpendingReview.Treatment.RECURRING) {
-          recurring = recurring.subtract(convert(entry, CurrencyType.PLN));
-          included++;
+        if (booking.kind() == Kind.ESTIMATED_ALLOCATION) continue;
+        var amounts = report.spendingAmounts(booking);
+        Map<EntryId, BigDecimal> converted = null;
+        for (var original : amounts.keySet()) {
+          var assignment = assignments.get(original);
+          if (assignment == null
+              || assignment.categoryId() == null
+              || assignment.treatment() == null) {
+            missing++;
+          } else if (assignment.treatment() == BankSpendingReview.Treatment.RECURRING) {
+            if (converted == null) {
+              converted =
+                  BankReviewEvidence.convertPortions(
+                      entry, amounts, portion -> convert(portion, CurrencyType.PLN));
+            }
+            recurring = recurring.subtract(converted.get(original));
+            included++;
+          }
         }
       }
     } catch (CurrencyConversionUnavailableException e) {
@@ -1310,8 +1350,7 @@ public class AnnualBankReviewController {
   }
 
   private static void checkLinkedOriginals(List<EntryId> ids, Map<EntryId, Decision> decisions) {
-    if (decisions.values().stream()
-        .anyMatch(decision -> decision.related() != null && ids.contains(decision.related()))) {
+    if (decisions.values().stream().flatMap(Decision::originals).anyMatch(ids::contains)) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
           "Reset linked adjustment decisions before changing their original spending bookings.");
@@ -1355,24 +1394,23 @@ public class AnnualBankReviewController {
       AnnualBankCashFlows.Report report, Map<EntryId, NormalizationExclusion> manual) {
     var result = new LinkedHashMap<EntryId, NormalizationExclusion>();
     var effective = report.effectiveExclusions(manual.keySet());
-    var originals = report.adjustmentOriginals();
     var sources =
         manual.values().stream()
             .sorted(
                 java.util.Comparator.comparingLong(
                         (NormalizationExclusion value) -> value.id().statementId())
                     .thenComparingInt(value -> value.id().sourceOrdinal()))
-            .collect(
-                Collectors.groupingBy(value -> originals.getOrDefault(value.id(), value.id())));
+            .toList();
     report.bookings().stream()
         .map(row -> row.entry().id())
         .filter(effective::contains)
         .forEach(
             id -> {
               var selection = manual.get(id);
+              var family = report.linkedBookings(Set.of(id));
               var linked =
-                  sources.getOrDefault(originals.getOrDefault(id, id), List.of()).stream()
-                      .filter(value -> !id.equals(value.id()))
+                  sources.stream()
+                      .filter(value -> !id.equals(value.id()) && family.contains(value.id()))
                       .map(value -> new ExclusionSource(value.id(), value.reason()))
                       .toList();
               result.put(

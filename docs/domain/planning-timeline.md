@@ -222,6 +222,14 @@ returns the saved report without rewriting decisions. Closed Planning years and 
 would invalidate another adjustment or automatic match are blocked. Booked evidence and cash
 totals are unchanged; confirmed compensation is reported as transfer, not household spending.
 
+The same manifest can contain `splitRefunds`. Each action has an `id`, `evidence`, optional
+`supersede`, one credit identified as `refund`, and `allocations` with an `original` booking
+identity and a positive `amount` for each purchase. The allocations must add up to the credit
+and fit each original's remaining balance. The original bookings keep their classifications;
+each portion reduces the original's spending category on the refund's booking date. The bank
+still shows one booked credit. A split is blocked if it would affect a closed year, a manually
+excluded set of linked bookings, or another confirmed adjustment.
+
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified

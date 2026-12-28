@@ -177,6 +177,122 @@ class AnnualBankReviewHistoricalFxIT {
         .containsExactlyElementsOf(bookings.stream().map(Booking::signedAmount).toList());
   }
 
+  @Test
+  void splitRefundUsesBothOriginalsAndRejectsAnAllocationAboveTheRemainingCap() throws Exception {
+    var january = LocalDate.of(2081, 1, 31);
+    var account = "synthetic-split-refund";
+    var checksum = "d".repeat(64);
+    Long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    Long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 500, 470, 4) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            january,
+            january.plusDays(3));
+    var bookings =
+        List.of(
+            new Booking(checksum, account, 1, january, new BigDecimal("-60"), "PLN"),
+            new Booking(checksum, account, 2, january.plusDays(1), new BigDecimal("-80"), "PLN"),
+            new Booking(checksum, account, 3, january.plusDays(2), new BigDecimal("100"), "PLN"),
+            new Booking(checksum, account, 4, january.plusDays(3), new BigDecimal("10"), "PLN"));
+    var balance = new BigDecimal("500");
+    for (var booking : bookings) {
+      balance = balance.add(booking.signedAmount());
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic split refund', ?, ?)
+          """,
+          statement,
+          booking.ordinal(),
+          booking.bookingDate(),
+          booking.bookingDate(),
+          booking.signedAmount(),
+          balance);
+    }
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 1, 'SPENDING'), (?, 2, 'SPENDING')
+        """,
+        statement,
+        statement);
+    var split =
+        new BankBaselineManifest.SplitRefund(
+            "split",
+            "Synthetic receipt",
+            false,
+            bookings.get(2),
+            List.of(
+                new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("55")),
+                new BankBaselineManifest.RefundLeg(bookings.get(1), new BigDecimal("45"))));
+    var manifest = new Manifest("synthetic-split-v1", List.of(), List.of(split));
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String preview = manifestPreview(base, manifest);
+    var apply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, preview));
+    for (int repeat = 0; repeat < 2; repeat++) {
+      mvc.perform(
+              post(base + "apply")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(apply))
+          .andExpect(status().isOk())
+          .andExpect(
+              jsonPath("$.reconciliation.refunds[0].proposed.allocations.length()").value(2));
+    }
+    var decisions = BankReviewEvidence.decisions(1L, jdbc);
+    assertThat(
+            decisions
+                .get(
+                    new com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId(
+                        statement, 3))
+                .allocations())
+        .extracting(
+            com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation::amount)
+        .usingElementComparator(BigDecimal::compareTo)
+        .containsExactly(new BigDecimal("55"), new BigDecimal("45"));
+    var invalid =
+        new Manifest(
+            "synthetic-split-v2",
+            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    "over-cap",
+                    "Synthetic receipt",
+                    false,
+                    bookings.get(3),
+                    List.of(
+                        new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("6")),
+                        new BankBaselineManifest.RefundLeg(
+                            bookings.get(1), new BigDecimal("4"))))));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(invalid)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]")
+                .value(org.hamcrest.Matchers.containsString("remaining caps")));
+  }
+
   private String manifestPreview(String base, Manifest manifest) throws Exception {
     var response =
         mvc.perform(

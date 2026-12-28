@@ -282,13 +282,14 @@
               </div>
             </th:block>
           </td>
-          <td th:with="assignment=${row.assignment}">
-            <div th:if="${row.spending() or assignment != null}">
+          <td th:with="assignment=${row.assignment}, split=${splitRefundRows.contains(row.key)}">
+            <div th:if="${split}">Split across purchases</div>
+            <div th:if="${!split and (row.spending() or assignment != null)}">
               <div th:text="${assignment != null and assignment.categoryId != null ? spendingCategoryNames.get(assignment.categoryId) : 'No category'}"></div>
               <small class="text-secondary" th:if="${assignment != null and assignment.ruleId != null}" th:text="|Rule #${assignment.ruleId}|"></small>
             </div>
           </td>
-          <td th:with="assignment=${row.assignment}"><span th:if="${row.spending() or assignment != null}" th:text="${assignment != null and assignment.treatment != null ? assignment.treatment.label() : 'Treatment not set'}"></span></td>
+          <td th:with="assignment=${row.assignment}, split=${splitRefundRows.contains(row.key)}"><span th:if="${split}">As linked purchases</span><span th:if="${!split and (row.spending() or assignment != null)}" th:text="${assignment != null and assignment.treatment != null ? assignment.treatment.label() : 'Treatment not set'}"></span></td>
         </tr>
         </tbody>
       </table>

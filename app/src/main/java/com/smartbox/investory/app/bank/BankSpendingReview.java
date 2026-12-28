@@ -507,43 +507,52 @@ public final class BankSpendingReview {
       }
       boolean estimated = booking.kind() == Kind.ESTIMATED_ALLOCATION;
       boolean purchase = booking.kind() == Kind.SPENDING;
-      var original =
-          purchase || estimated ? entry.id() : report.adjustmentOriginals().get(entry.id());
-      if (original == null) continue;
+      var amounts = report.spendingAmounts(booking);
+      if (amounts.isEmpty()) continue;
       if (estimated) estimateCount++;
-      var assignment = assignments.get(original);
-      Bucket bucket;
-      if (assignment == null || assignment.categoryId() == null || assignment.treatment() == null) {
-        bucket = unassigned;
-      } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
-        bucket = extras;
-      } else {
-        var id = assignment.categoryId();
-        bucket =
-            groups.computeIfAbsent(
-                id,
-                key ->
-                    new Bucket(
-                        key,
-                        categoryNames.getOrDefault(key, "Unbudgeted category"),
-                        "RECURRING",
-                        null));
-      }
-      boolean isComparable = includeAnnualExtras || bucket != extras;
-      bucket.bookings++;
       all.bookings++;
+      Map<EntryId, BigDecimal> converted;
       try {
-        var amount = convert.apply(entry).negate();
-        bucket.add(amount, estimated);
-        all.add(amount, estimated);
-        if (isComparable) comparable.add(amount, estimated);
-        if (purchase) gross = gross.add(amount);
+        converted = BankReviewEvidence.convertPortions(entry, amounts, convert);
       } catch (CurrencyConversionUnavailableException e) {
+        converted = null;
         missing++;
-        bucket.missing(estimated);
-        all.missing(estimated);
-        if (isComparable) comparable.missing(estimated);
         if (purchase) grossAvailable = false;
+      }
+      for (var allocation : amounts.entrySet()) {
+        var assignment = assignments.get(allocation.getKey());
+        Bucket bucket;
+        if (assignment == null
+            || assignment.categoryId() == null
+            || assignment.treatment() == null) {
+          bucket = unassigned;
+        } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
+          bucket = extras;
+        } else {
+          var id = assignment.categoryId();
+          bucket =
+              groups.computeIfAbsent(
+                  id,
+                  key ->
+                      new Bucket(
+                          key,
+                          categoryNames.getOrDefault(key, "Unbudgeted category"),
+                          "RECURRING",
+                          null));
+        }
+        boolean isComparable = includeAnnualExtras || bucket != extras;
+        bucket.bookings++;
+        if (converted != null) {
+          var amount = converted.get(allocation.getKey()).negate();
+          bucket.add(amount, estimated);
+          all.add(amount, estimated);
+          if (isComparable) comparable.add(amount, estimated);
+          if (purchase) gross = gross.add(amount);
+        } else {
+          bucket.missing(estimated);
+          all.missing(estimated);
+          if (isComparable) comparable.missing(estimated);
+        }
       }
     }
     var rows = new ArrayList<>(groups.values());

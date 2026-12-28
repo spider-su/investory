@@ -23,6 +23,60 @@ import org.junit.jupiter.api.Test;
 
 class BankSpendingReviewTest {
   @Test
+  void splitRefundReducesBothCategoriesAndPreservesTheConvertedBookingTotal() {
+    var purchase = entry(1, "EUR", "-2");
+    var extra = entry(2, "EUR", "-2");
+    var refund = entry(3, "EUR", "2");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(purchase, extra, refund),
+            Map.of(
+                purchase.id(), new Decision(Kind.SPENDING, null),
+                extra.id(), new Decision(Kind.SPENDING, null),
+                refund.id(),
+                    Decision.split(
+                        Kind.REFUND,
+                        Map.of(purchase.id(), BigDecimal.ONE, extra.id(), BigDecimal.ONE))));
+    var budget =
+        new SpendingBudget(
+            "Plan",
+            List.of(new Group(1L, "Utilities", BigDecimal.TEN, 0, 10L, "Utilities")),
+            BigDecimal.TEN,
+            BigDecimal.ZERO);
+    var comparison =
+        BankSpendingReview.monitor(
+            budget,
+            report,
+            Map.of(
+                purchase.id(),
+                new Assignment(10L, RECURRING, null),
+                extra.id(),
+                new Assignment(11L, ANNUAL_EXTRA, null)),
+            Map.of(10L, "Utilities", 11L, "Extras"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            true,
+            true,
+            entry ->
+                entry
+                    .amount()
+                    .multiply(new BigDecimal("1.005"))
+                    .setScale(2, java.math.RoundingMode.HALF_UP));
+
+    assertThat(comparison.total().actual()).isEqualByComparingTo("2.01");
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Utilities"))
+        .singleElement()
+        .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("1.00"));
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Annual extras"))
+        .singleElement()
+        .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("1.01"));
+  }
+
+  @Test
   void estimateIsSeparateAndDisappearsWhenAReciprocalTransferIsVerified() {
     var confirmed =
         new Entry(

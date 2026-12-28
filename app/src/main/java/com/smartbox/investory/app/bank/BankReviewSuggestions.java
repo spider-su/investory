@@ -111,16 +111,28 @@ final class BankReviewSuggestions {
     var totals = new HashMap<EntryId, BigDecimal>();
     for (var row : rows) {
       var decision = decisions.get(row.id());
-      if (row.amount().signum() <= 0 || decision == null || decision.related() == null) {
+      if (row.amount().signum() <= 0 || decision == null) {
         continue;
       }
       switch (decision.kind()) {
         case REFUND, REIMBURSEMENT, REVERSAL -> {
-          var original = byId.get(decision.related());
-          if (original != null
-              && row.currency().equals(original.currency())
-              && !row.date().isBefore(original.date())) {
-            totals.merge(original.id(), row.amount(), BigDecimal::add);
+          var allocations =
+              decision.allocations().isEmpty()
+                  ? decision
+                      .originals()
+                      .map(
+                          original ->
+                              new com.smartbox.investory.profile.application.AnnualBankCashFlows
+                                  .Allocation(original, row.amount()))
+                      .toList()
+                  : decision.allocations();
+          for (var allocation : allocations) {
+            var original = byId.get(allocation.original());
+            if (original != null
+                && row.currency().equals(original.currency())
+                && !row.date().isBefore(original.date())) {
+              totals.merge(original.id(), allocation.amount(), BigDecimal::add);
+            }
           }
         }
         default -> {}

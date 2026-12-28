@@ -298,6 +298,36 @@ class AnnualBankCashFlowsTest {
     assertThat(after.needsReview()).containsExactly(overRefund.id());
   }
 
+  @Test
+  void allocatesOneRefundAcrossOriginalsWithoutConsumingCapsOnRejectedRows() {
+    var first = entry(1, "main", null, "2026-12-10", "-50");
+    var second = entry(2, "main", null, "2027-01-10", "-80");
+    var refund = entry(3, "main", null, "2027-02-10", "100");
+    var invalid = entry(4, "main", null, "2027-02-11", "20");
+    var remaining = entry(5, "main", null, "2027-03-10", "20");
+    var allocations = Map.of(first.id(), new BigDecimal("40"), second.id(), new BigDecimal("60"));
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(first, second, refund, invalid, remaining),
+            Map.of(
+                first.id(), new Decision(SPENDING, null),
+                second.id(), new Decision(SPENDING, null),
+                refund.id(), Decision.split(REFUND, allocations),
+                invalid.id(),
+                    Decision.split(
+                        REFUND,
+                        Map.of(first.id(), new BigDecimal("11"), second.id(), new BigDecimal("9"))),
+                remaining.id(), new Decision(REFUND, second.id())));
+
+    assertThat(report.adjustmentAllocations().get(refund.id())).isEqualTo(allocations);
+    assertThat(report.needsReview()).containsExactly(invalid.id());
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("60");
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("-40");
+    assertThat(report.effectiveExclusions(Set.of(first.id())))
+        .containsExactlyInAnyOrder(second.id(), refund.id(), remaining.id());
+  }
+
   private static Entry entry(
       long statement, String account, String counterparty, String date, String amount) {
     return new Entry(

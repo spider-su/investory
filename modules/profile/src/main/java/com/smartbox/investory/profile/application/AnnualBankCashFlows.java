@@ -63,7 +63,7 @@ public final class AnnualBankCashFlows {
     var totals = new TreeMap<String, Totals>();
     var needsReview = new ArrayList<EntryId>();
     var bookings = new ArrayList<ClassifiedBooking>();
-    var adjustmentOriginals = new HashMap<EntryId, EntryId>();
+    var adjustmentAllocations = new HashMap<EntryId, Map<EntryId, BigDecimal>>();
     for (Entry entry : rows) {
       Kind kind =
           kind(
@@ -72,13 +72,11 @@ public final class AnnualBankCashFlows {
               byId,
               transferCandidates,
               alreadyRefunded,
+              adjustmentAllocations,
               ownedAccountsWithoutCoverage,
               accountsWithBookings,
               nonOwnedAccounts,
               investmentAccounts);
-      if (kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL) {
-        adjustmentOriginals.put(entry.id(), decisions.get(entry.id()).related());
-      }
       if (entry.bookingDate().getYear() == year) {
         bookings.add(new ClassifiedBooking(entry, kind));
         totals.compute(
@@ -90,7 +88,7 @@ public final class AnnualBankCashFlows {
         }
       }
     }
-    return new Report(totals, needsReview, bookings, adjustmentOriginals);
+    return new Report(totals, needsReview, bookings, adjustmentAllocations);
   }
 
   private static Kind kind(
@@ -99,6 +97,7 @@ public final class AnnualBankCashFlows {
       Map<EntryId, Entry> byId,
       Map<TransferKey, List<Entry>> candidates,
       Map<EntryId, BigDecimal> alreadyRefunded,
+      Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations,
       Set<String> ownedAccountsWithoutCoverage,
       Set<String> accountsWithBookings,
       Set<String> nonOwnedAccounts,
@@ -130,7 +129,7 @@ public final class AnnualBankCashFlows {
           current.amount().signum() != 0 ? decision.kind() : Kind.REVIEW;
       case COMPENSATION -> current.amount().signum() != 0 ? Kind.COMPENSATION : Kind.REVIEW;
       case REFUND, REIMBURSEMENT, REVERSAL ->
-          adjustment(current, decision, decisions, byId, alreadyRefunded);
+          adjustment(current, decision, decisions, byId, alreadyRefunded, adjustmentAllocations);
       case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
     };
   }
@@ -166,28 +165,47 @@ public final class AnnualBankCashFlows {
       Decision decision,
       Map<EntryId, Decision> decisions,
       Map<EntryId, Entry> byId,
-      Map<EntryId, BigDecimal> alreadyRefunded) {
-    if (decision.related() == null || current.amount().signum() <= 0) {
+      Map<EntryId, BigDecimal> alreadyRefunded,
+      Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations) {
+    if (current.amount().signum() <= 0) return Kind.REVIEW;
+    var allocations =
+        decision.allocations().isEmpty()
+            ? decision.related() == null
+                ? List.<Allocation>of()
+                : List.of(new Allocation(decision.related(), current.amount()))
+            : decision.allocations();
+    if (allocations.isEmpty()
+        || allocations.stream()
+                .map(Allocation::amount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .compareTo(current.amount())
+            != 0) {
       return Kind.REVIEW;
     }
-    Entry original = byId.get(decision.related());
-    Decision originalDecision = decisions.get(decision.related());
-    if (original == null
-        || originalDecision == null
-        || originalDecision.kind() != Kind.SPENDING
-        || original.amount().signum() >= 0
-        || !original.currency().equals(current.currency())
-        || original.bookingDate().isAfter(current.bookingDate())) {
-      return Kind.REVIEW;
+    var accepted = new java.util.LinkedHashMap<EntryId, BigDecimal>();
+    for (var allocation : allocations) {
+      var original = byId.get(allocation.original());
+      var originalDecision = decisions.get(allocation.original());
+      var amount = allocation.amount();
+      if (original == null
+          || originalDecision == null
+          || originalDecision.kind() != Kind.SPENDING
+          || original.amount().signum() >= 0
+          || !original.currency().equals(current.currency())
+          || original.bookingDate().isAfter(current.bookingDate())
+          || amount.signum() <= 0
+          || accepted.putIfAbsent(allocation.original(), amount) != null) {
+        return Kind.REVIEW;
+      }
+      var cost = original.amount().negate();
+      if (alreadyRefunded.getOrDefault(original.id(), BigDecimal.ZERO).add(amount).compareTo(cost)
+              > 0
+          || (decision.kind() == Kind.REVERSAL && amount.compareTo(cost) != 0)) {
+        return Kind.REVIEW;
+      }
     }
-    BigDecimal originalCost = original.amount().negate();
-    BigDecimal combined =
-        alreadyRefunded.getOrDefault(original.id(), BigDecimal.ZERO).add(current.amount());
-    if (combined.compareTo(originalCost) > 0
-        || (decision.kind() == Kind.REVERSAL && current.amount().compareTo(originalCost) != 0)) {
-      return Kind.REVIEW;
-    }
-    alreadyRefunded.put(original.id(), combined);
+    accepted.forEach((id, amount) -> alreadyRefunded.merge(id, amount, BigDecimal::add));
+    adjustmentAllocations.put(current.id(), java.util.Collections.unmodifiableMap(accepted));
     return decision.kind();
   }
 
@@ -215,9 +233,42 @@ public final class AnnualBankCashFlows {
       String counterpartyAccount,
       LocalDate bookingDate,
       String currency,
-      BigDecimal amount) {}
+      BigDecimal amount) {
+    public Entry withAmount(BigDecimal amount) {
+      return new Entry(id, account, counterpartyAccount, bookingDate, currency, amount);
+    }
+  }
 
-  public record Decision(Kind kind, EntryId related) {}
+  public record Allocation(EntryId original, BigDecimal amount) {}
+
+  public record Decision(Kind kind, EntryId related, List<Allocation> allocations) {
+    public Decision {
+      allocations = allocations == null ? List.of() : List.copyOf(allocations);
+    }
+
+    public Decision(Kind kind, EntryId related) {
+      this(kind, related, List.of());
+    }
+
+    public static Decision split(Kind kind, Map<EntryId, BigDecimal> amounts) {
+      return new Decision(
+          kind,
+          null,
+          amounts.entrySet().stream()
+              .sorted(
+                  Map.Entry.comparingByKey(
+                      Comparator.comparingLong(EntryId::statementId)
+                          .thenComparingInt(EntryId::sourceOrdinal)))
+              .map(entry -> new Allocation(entry.getKey(), entry.getValue()))
+              .toList());
+    }
+
+    public java.util.stream.Stream<EntryId> originals() {
+      return allocations.isEmpty()
+          ? java.util.stream.Stream.ofNullable(related)
+          : allocations.stream().map(Allocation::original);
+    }
+  }
 
   public record Totals(
       BigDecimal cashChange,
@@ -285,12 +336,30 @@ public final class AnnualBankCashFlows {
       Map<String, Totals> totals,
       List<EntryId> needsReview,
       List<ClassifiedBooking> bookings,
-      Map<EntryId, EntryId> adjustmentOriginals) {
+      Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations) {
     public Report {
       totals = Map.copyOf(totals);
       needsReview = List.copyOf(needsReview);
       bookings = List.copyOf(bookings);
-      adjustmentOriginals = Map.copyOf(adjustmentOriginals);
+      adjustmentAllocations = Map.copyOf(adjustmentAllocations);
+    }
+
+    public Map<EntryId, EntryId> adjustmentOriginals() {
+      return adjustmentAllocations.entrySet().stream()
+          .filter(item -> item.getValue().size() == 1)
+          .collect(
+              Collectors.toUnmodifiableMap(
+                  Map.Entry::getKey, item -> item.getValue().keySet().iterator().next()));
+    }
+
+    public Map<EntryId, BigDecimal> spendingAmounts(ClassifiedBooking booking) {
+      var entry = booking.entry();
+      return switch (booking.kind()) {
+        case SPENDING, ESTIMATED_ALLOCATION -> Map.of(entry.id(), entry.amount());
+        case REFUND, REIMBURSEMENT, REVERSAL ->
+            adjustmentAllocations.getOrDefault(entry.id(), Map.of());
+        default -> Map.of();
+      };
     }
 
     public Totals normalizedTotals(Function<Entry, BigDecimal> convertBooking) {
@@ -314,14 +383,28 @@ public final class AnnualBankCashFlows {
       if (excluded.isEmpty()) {
         return Set.of();
       }
-      var excludedOriginals =
-          excluded.stream()
-              .map(id -> adjustmentOriginals.getOrDefault(id, id))
-              .collect(Collectors.toSet());
+      var family = linkedBookings(excluded);
       return bookings.stream()
           .map(booking -> booking.entry().id())
-          .filter(id -> excludedOriginals.contains(adjustmentOriginals.getOrDefault(id, id)))
+          .filter(family::contains)
           .collect(Collectors.toUnmodifiableSet());
+    }
+
+    public Set<EntryId> linkedBookings(Set<EntryId> seeds) {
+      var linked = new java.util.HashSet<>(seeds);
+      int priorSize;
+      do {
+        priorSize = linked.size();
+        adjustmentAllocations.forEach(
+            (adjustment, allocations) -> {
+              if (linked.contains(adjustment)
+                  || allocations.keySet().stream().anyMatch(linked::contains)) {
+                linked.add(adjustment);
+                linked.addAll(allocations.keySet());
+              }
+            });
+      } while (priorSize != linked.size());
+      return Set.copyOf(linked);
     }
 
     public Map<String, Breakdown> annualBreakdowns() {
