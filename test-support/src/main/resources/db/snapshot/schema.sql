@@ -13889,6 +13889,16 @@ ALTER TABLE ONLY investory.yahoo_export_state
 
 
 --
+ALTER TABLE investory.bank_spending_assignment
+    DROP CONSTRAINT bank_spending_assignment_treatment_check,
+    ADD CONSTRAINT bank_spending_assignment_treatment_check
+        CHECK (treatment IN ('RECURRING', 'ANNUAL_EXTRA', 'OUTSIDE_BUDGET'));
+
+ALTER TABLE investory.bank_spending_rule
+    DROP CONSTRAINT bank_spending_rule_treatment_check,
+    ADD CONSTRAINT bank_spending_rule_treatment_check
+        CHECK (treatment IN ('RECURRING', 'ANNUAL_EXTRA', 'OUTSIDE_BUDGET'));
+
 CREATE TABLE investory.bank_review_adjustment_allocation (
     statement_id bigint NOT NULL,
     source_ordinal integer NOT NULL,

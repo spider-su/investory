@@ -167,12 +167,13 @@ public class AnnualBankReviewController {
     boolean openDraft = hasIncompleteCoverage && approvals.hasDraft(profileId, year);
     model.addAttribute("canApproveIncomplete", openDraft);
     model.addAttribute("incompleteApprovalNeedsDraft", hasIncompleteCoverage && !openDraft);
+    var assignments = spendingReview.assignments(profileId);
     if (canWrite) {
       var planningTotals =
           portfolio.localCurrency() == CurrencyType.PLN && effectiveExclusions.isEmpty()
               ? normalized
               : normalize(portfolio.localCurrency(), report, Set.of());
-      var spending = spending(planningTotals);
+      var spending = planningSpending(planningTotals, report, assignments);
       var planningBlockers =
           new ArrayList<>(planning.blockers(year, expected, unresolved, spending));
       if (hasEstimatedConsumption(report)) {
@@ -199,7 +200,6 @@ public class AnnualBankReviewController {
             .collect(
                 Collectors.toMap(
                     BankSpendingReview.Category::id, BankSpendingReview.Category::name));
-    var assignments = spendingReview.assignments(profileId);
     var scope =
         filter.scope() != null
             ? filter.scope()
@@ -571,7 +571,7 @@ public class AnnualBankReviewController {
         year,
         expectedCoverage(ledger.accounts(profileId), coverage),
         report.needsReview().size(),
-        spending(normalized),
+        planningSpending(normalized, report, spendingReview.assignments(profileId)),
         core,
         discretionary,
         ledger.statementCoverageWindows(profileId, period.atDay(1), period.atDay(period.length())));
@@ -1254,8 +1254,35 @@ public class AnnualBankReviewController {
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
   }
 
-  private static BigDecimal spending(NormalizedReview normalized) {
-    return normalized.totals() == null ? null : normalized.totals().spending();
+  private BigDecimal planningSpending(
+      NormalizedReview normalized,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+    if (normalized.totals() == null) return null;
+    var spending = normalized.totals().spending();
+    try {
+      for (var booking : report.bookings()) {
+        if (booking.kind() == Kind.ESTIMATED_ALLOCATION) continue;
+        var amounts = report.spendingAmounts(booking);
+        var outside =
+            amounts.keySet().stream()
+                .filter(
+                    id -> {
+                      var assignment = assignments.get(id);
+                      return assignment != null
+                          && assignment.treatment() == BankSpendingReview.Treatment.OUTSIDE_BUDGET;
+                    })
+                .toList();
+        if (outside.isEmpty()) continue;
+        var converted =
+            BankReviewEvidence.convertPortions(
+                booking.entry(), amounts, entry -> convert(entry, normalized.currency()));
+        for (var id : outside) spending = spending.add(converted.get(id));
+      }
+      return spending;
+    } catch (CurrencyConversionUnavailableException e) {
+      return null;
+    }
   }
 
   private static boolean matchesScope(
@@ -1315,9 +1342,7 @@ public class AnnualBankReviewController {
         Map<EntryId, BigDecimal> converted = null;
         for (var original : amounts.keySet()) {
           var assignment = assignments.get(original);
-          if (assignment == null
-              || assignment.categoryId() == null
-              || assignment.treatment() == null) {
+          if (assignment == null || !assignment.complete()) {
             missing++;
           } else if (assignment.treatment() == BankSpendingReview.Treatment.RECURRING) {
             if (converted == null) {
@@ -1566,11 +1591,7 @@ public class AnnualBankReviewController {
     }
 
     boolean includes(Kind kind, BankSpendingReview.Assignment assignment) {
-      boolean needsAssignment =
-          isSpending(kind)
-              && (assignment == null
-                  || assignment.categoryId() == null
-                  || assignment.treatment() == null);
+      boolean needsAssignment = isSpending(kind) && (assignment == null || !assignment.complete());
       return switch (this) {
         case ALL -> true;
         case NEEDS_CLASSIFICATION -> kind == Kind.REVIEW;
@@ -1584,6 +1605,7 @@ public class AnnualBankReviewController {
     ALL_SPENDING,
     RECURRING,
     ANNUAL_EXTRA,
+    OUTSIDE_BUDGET,
     UNASSIGNED
   }
 
@@ -1675,8 +1697,7 @@ public class AnnualBankReviewController {
       }
       if (spendingBucket == null) return true;
       if (!isSpending(kind)) return false;
-      boolean assigned =
-          assignment != null && assignment.categoryId() != null && assignment.treatment() != null;
+      boolean assigned = assignment != null && assignment.complete();
       return switch (spendingBucket) {
         case ALL_SPENDING -> true;
         case UNASSIGNED -> !assigned;
@@ -1684,6 +1705,8 @@ public class AnnualBankReviewController {
             assigned && assignment.treatment() == BankSpendingReview.Treatment.RECURRING;
         case ANNUAL_EXTRA ->
             assigned && assignment.treatment() == BankSpendingReview.Treatment.ANNUAL_EXTRA;
+        case OUTSIDE_BUDGET ->
+            assigned && assignment.treatment() == BankSpendingReview.Treatment.OUTSIDE_BUDGET;
       };
     }
 

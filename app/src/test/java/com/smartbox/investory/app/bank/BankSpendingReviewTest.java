@@ -23,6 +23,48 @@ import org.junit.jupiter.api.Test;
 
 class BankSpendingReviewTest {
   @Test
+  void keepsExplicitOutsideBudgetCashOutOfHouseholdVariance() {
+    var household = entry(1, "PLN", "-40");
+    var outside = entry(2, "PLN", "-55");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(household, outside),
+            Map.of(
+                household.id(), new Decision(Kind.SPENDING, null),
+                outside.id(), new Decision(Kind.SPENDING, null)));
+    var budget =
+        new SpendingBudget(
+            "Plan",
+            List.of(new Group(1L, "Utilities", new BigDecimal("50"), 0, 10L, "Utilities")),
+            BigDecimal.ZERO,
+            BigDecimal.ZERO);
+    var comparison =
+        BankSpendingReview.monitor(
+            budget,
+            report,
+            Map.of(
+                household.id(),
+                new Assignment(10L, RECURRING, null),
+                outside.id(),
+                new Assignment(null, BankSpendingReview.Treatment.OUTSIDE_BUDGET, null)),
+            Map.of(10L, "Utilities"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
+            true,
+            Entry::amount);
+
+    assertThat(comparison.total().actual()).isEqualByComparingTo("95");
+    assertThat(comparison.total().variance()).isEqualByComparingTo("-10");
+    assertThat(comparison.rows())
+        .filteredOn(row -> "OUTSIDE_BUDGET".equals(row.drillDownBucket()))
+        .singleElement()
+        .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("55"));
+  }
+
+  @Test
   void splitRefundReducesBothCategoriesAndPreservesTheConvertedBookingTotal() {
     var purchase = entry(1, "EUR", "-2");
     var extra = entry(2, "EUR", "-2");

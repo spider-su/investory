@@ -230,6 +230,11 @@ each portion reduces the original's spending category on the refund's booking da
 still shows one booked credit. A split is blocked if it would affect a closed year, a manually
 excluded set of linked bookings, or another confirmed adjustment.
 
+`OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
+refunds visible in cash totals and in their own comparison row, but out of household variance,
+the approved recurring baseline, and staging into Planning. A category is optional for this
+treatment; it is not inferred from an unassigned booking.
+
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified

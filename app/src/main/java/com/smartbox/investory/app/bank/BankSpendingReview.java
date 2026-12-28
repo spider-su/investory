@@ -480,6 +480,7 @@ public final class BankSpendingReview {
             "ANNUAL_EXTRA",
             includeAnnualExtras ? budget.annualExtras() : null);
     var unassigned = new Bucket(null, "Unassigned bank spending", "UNASSIGNED", null);
+    var outside = new Bucket(null, "Outside household budget", "OUTSIDE_BUDGET", null);
     var all = new Bucket(null, "Total", "ALL_SPENDING", null);
     var comparable = new Bucket(null, "", null, null);
     var unresolved = new Bucket(null, "", null, null);
@@ -522,10 +523,10 @@ public final class BankSpendingReview {
       for (var allocation : amounts.entrySet()) {
         var assignment = assignments.get(allocation.getKey());
         Bucket bucket;
-        if (assignment == null
-            || assignment.categoryId() == null
-            || assignment.treatment() == null) {
+        if (assignment == null || !assignment.complete()) {
           bucket = unassigned;
+        } else if (assignment.treatment() == Treatment.OUTSIDE_BUDGET) {
+          bucket = outside;
         } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
           bucket = extras;
         } else {
@@ -540,7 +541,7 @@ public final class BankSpendingReview {
                           "RECURRING",
                           null));
         }
-        boolean isComparable = includeAnnualExtras || bucket != extras;
+        boolean isComparable = bucket != outside && (includeAnnualExtras || bucket != extras);
         bucket.bookings++;
         if (converted != null) {
           var amount = converted.get(allocation.getKey()).negate();
@@ -558,6 +559,7 @@ public final class BankSpendingReview {
     var rows = new ArrayList<>(groups.values());
     rows.add(other);
     rows.add(extras);
+    if (outside.bookings > 0) rows.add(outside);
     rows.add(unassigned);
     all.planned =
         rows.stream()
@@ -650,7 +652,8 @@ public final class BankSpendingReview {
 
   public enum Treatment {
     RECURRING("Recurring"),
-    ANNUAL_EXTRA("Annual extra");
+    ANNUAL_EXTRA("Annual extra"),
+    OUTSIDE_BUDGET("Outside household budget");
 
     private final String label;
 
@@ -665,7 +668,11 @@ public final class BankSpendingReview {
 
   public record Category(long id, String name) {}
 
-  public record Assignment(Long categoryId, Treatment treatment, Long ruleId) {}
+  public record Assignment(Long categoryId, Treatment treatment, Long ruleId) {
+    boolean complete() {
+      return treatment != null && (categoryId != null || treatment == Treatment.OUTSIDE_BUDGET);
+    }
+  }
 
   public record Rule(
       long id,
