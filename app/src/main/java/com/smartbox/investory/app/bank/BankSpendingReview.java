@@ -1,19 +1,34 @@
 package com.smartbox.investory.app.bank;
 
+import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.MBankStatementParser;
-import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Report;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.SpendingBudget;
+import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
+import com.smartbox.investory.ui.retirement.simulation.SpendingComparisonReader;
+import com.smartbox.investory.ui.retirement.simulation.SpendingComparisonReader.Row;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 public final class BankSpendingReview {
@@ -77,30 +92,19 @@ public final class BankSpendingReview {
   void assign(long portfolioId, List<EntryId> entries, Long categoryId, Treatment treatment) {
     if (categoryId != null) checkCategory(portfolioId, categoryId);
     for (var entry : entries) {
-      if (categoryId == null && treatment == null) {
-        jdbc.update(
-            """
-            DELETE FROM investory.bank_spending_assignment
-            WHERE portfolio_id = ? AND statement_id = ? AND source_ordinal = ?
-            """,
-            portfolioId,
-            entry.statementId(),
-            entry.sourceOrdinal());
-      } else {
-        jdbc.update(
-            """
-            INSERT INTO investory.bank_spending_assignment
-                (statement_id, source_ordinal, portfolio_id, category_id, treatment)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (statement_id, source_ordinal) DO UPDATE
-            SET category_id = excluded.category_id, treatment = excluded.treatment, rule_id = NULL
-            """,
-            entry.statementId(),
-            entry.sourceOrdinal(),
-            portfolioId,
-            categoryId,
-            name(treatment));
-      }
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_spending_assignment
+              (statement_id, source_ordinal, portfolio_id, category_id, treatment)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (statement_id, source_ordinal) DO UPDATE
+          SET category_id = excluded.category_id, treatment = excluded.treatment, rule_id = NULL
+          """,
+          entry.statementId(),
+          entry.sourceOrdinal(),
+          portfolioId,
+          categoryId,
+          name(treatment));
     }
   }
 
@@ -123,6 +127,20 @@ public final class BankSpendingReview {
   }
 
   void createRule(
+      long portfolioId,
+      long categoryId,
+      String account,
+      String title,
+      Treatment treatment,
+      BigDecimal minimum,
+      String currency) {
+    var draft = draftRule(portfolioId, categoryId, account, title, treatment, minimum, currency);
+    if (activeRules(portfolioId).stream().noneMatch(rule -> sameRule(rule, draft))) {
+      insertRule(portfolioId, draft, true);
+    }
+  }
+
+  Rule draftRule(
       long portfolioId,
       long categoryId,
       String account,
@@ -154,19 +172,176 @@ public final class BankSpendingReview {
       throw new IllegalArgumentException(
           "Enter a positive minimum amount for an annual-extra rule");
     }
-    jdbc.update(
-        """
-        INSERT INTO investory.bank_spending_rule
-            (portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        portfolioId,
+    return new Rule(
+        0,
         categoryId,
         accountMatch,
         titleMatch,
-        name(treatment),
+        treatment,
         minimum,
         minimum == null ? null : currency);
+  }
+
+  private long insertRule(long portfolioId, Rule rule, boolean active) {
+    return jdbc.queryForObject(
+        """
+        INSERT INTO investory.bank_spending_rule
+            (portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+        """,
+        Long.class,
+        portfolioId,
+        rule.categoryId(),
+        rule.account(),
+        rule.title(),
+        name(rule.treatment()),
+        rule.minimum(),
+        rule.currency(),
+        active);
+  }
+
+  static RulePreview preview(
+      long portfolioId,
+      int year,
+      Rule draft,
+      List<LedgerTransaction> rows,
+      Report report,
+      Map<EntryId, Assignment> assignments,
+      List<Rule> active,
+      Set<String> owned) {
+    var spending =
+        report.bookings().stream()
+            .filter(row -> row.kind() == Kind.SPENDING)
+            .map(row -> row.entry().id())
+            .collect(Collectors.toSet());
+    var matches = new ArrayList<EntryId>();
+    var totals = new TreeMap<String, BigDecimal>();
+    int conflicts = 0;
+    boolean futureConflict =
+        active.stream()
+            .anyMatch(
+                rule ->
+                    !sameRule(rule, draft)
+                        && (rule.account() == null
+                            || draft.account() == null
+                            || rule.account().equals(draft.account()))
+                        && (rule.title() == null
+                            || draft.title() == null
+                            || rule.title().equals(draft.title()))
+                        && (rule.currency() == null
+                            || draft.currency() == null
+                            || rule.currency().equals(draft.currency())));
+    for (var row : rows) {
+      var tx = row.transaction();
+      if (tx.bookingDate().getYear() != year
+          || match(
+                  List.of(draft),
+                  Set.of(),
+                  tx.counterpartyAccount(),
+                  row.title(),
+                  tx.amount(),
+                  tx.currency())
+              == null) continue;
+      var id = new EntryId(row.statementId(), row.sourceOrdinal());
+      boolean activeMatch =
+          active.stream()
+              .filter(rule -> !sameRule(rule, draft))
+              .anyMatch(
+                  rule ->
+                      match(
+                              List.of(rule),
+                              owned,
+                              tx.counterpartyAccount(),
+                              row.title(),
+                              tx.amount(),
+                              tx.currency())
+                          != null);
+      if (!spending.contains(id)
+          || assignments.containsKey(id)
+          || activeMatch
+          || (tx.counterpartyAccount() != null && owned.contains(tx.counterpartyAccount()))) {
+        conflicts++;
+        continue;
+      }
+      matches.add(id);
+      totals.merge(tx.currency(), tx.amount().negate(), BigDecimal::add);
+    }
+    matches.sort(
+        java.util.Comparator.comparingLong(EntryId::statementId)
+            .thenComparingInt(EntryId::sourceOrdinal));
+    String snapshot =
+        portfolioId
+            + "|"
+            + year
+            + "|"
+            + draft
+            + "|"
+            + matches
+            + "|"
+            + totals
+            + "|"
+            + conflicts
+            + "|"
+            + futureConflict;
+    // This is a stale-preview check, not an authorization token.
+    String revision = previewRevision(snapshot);
+    return new RulePreview(
+        draft,
+        List.copyOf(matches),
+        java.util.Collections.unmodifiableMap(totals),
+        conflicts,
+        futureConflict,
+        revision);
+  }
+
+  private static String previewRevision(String snapshot) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256")
+                  .digest(snapshot.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 is unavailable", e);
+    }
+  }
+
+  void applyPreview(long portfolioId, RulePreview preview, boolean remember) {
+    if (preview.matches().isEmpty()) return;
+    Rule draft = preview.rule();
+    var active = activeRules(portfolioId);
+    var identical = active.stream().filter(rule -> sameRule(rule, draft)).findFirst();
+    if (remember && preview.futureConflict()) {
+      throw new IllegalArgumentException(
+          "Conflicting import rules must be resolved before remembering this rule");
+    }
+    long ruleId = identical.map(Rule::id).orElseGet(() -> insertRule(portfolioId, draft, remember));
+    jdbc.batchUpdate(
+        """
+        INSERT INTO investory.bank_spending_assignment
+            (statement_id, source_ordinal, portfolio_id, category_id, treatment, rule_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        preview.matches(),
+        500,
+        (ps, entry) -> {
+          ps.setLong(1, entry.statementId());
+          ps.setInt(2, entry.sourceOrdinal());
+          ps.setLong(3, portfolioId);
+          ps.setLong(4, draft.categoryId());
+          ps.setString(5, draft.treatment().name());
+          ps.setLong(6, ruleId);
+        });
+  }
+
+  private static boolean sameRule(Rule left, Rule right) {
+    return left.categoryId() == right.categoryId()
+        && Objects.equals(left.account(), right.account())
+        && Objects.equals(left.title(), right.title())
+        && left.treatment() == right.treatment()
+        && Objects.equals(left.currency(), right.currency())
+        && (left.minimum() == null
+            ? right.minimum() == null
+            : right.minimum() != null && left.minimum().compareTo(right.minimum()) == 0);
   }
 
   boolean disableRule(long portfolioId, long ruleId) {
@@ -260,77 +435,198 @@ public final class BankSpendingReview {
     return normalized.isEmpty() ? null : normalized;
   }
 
-  static Actuals actuals(
+  static SpendingComparisonReader.Comparison monitor(
+      SpendingBudget budget,
       Report report,
-      Map<EntryId, Decision> decisions,
       Map<EntryId, Assignment> assignments,
-      String currency) {
-    var recurring = new HashMap<Long, BigDecimal>();
-    var extras = new HashMap<Long, BigDecimal>();
-    BigDecimal unmapped = BigDecimal.ZERO;
-    int unmappedCount = 0;
-    int foreign = 0;
+      Map<Long, String> categoryNames,
+      LocalDate from,
+      LocalDate through,
+      int plannedMonths,
+      boolean includeAnnualExtras,
+      boolean covered,
+      Function<Entry, BigDecimal> convert) {
+    var months = BigDecimal.valueOf(plannedMonths);
+    var groups = new LinkedHashMap<Long, Bucket>();
+    for (var group : budget.groups()) {
+      var existing = groups.get(group.categoryId());
+      if (existing == null) {
+        groups.put(
+            group.categoryId(),
+            new Bucket(
+                group.categoryId(),
+                group.name(),
+                "RECURRING",
+                group.monthlyAmount().multiply(months)));
+      } else {
+        existing.label += " / " + group.name();
+        existing.planned = existing.planned.add(group.monthlyAmount().multiply(months));
+      }
+    }
+    var other =
+        new Bucket(
+            null, "Other planned monthly costs", null, budget.otherMonthlyCosts().multiply(months));
+    var extras =
+        new Bucket(
+            null,
+            "Annual extras",
+            "ANNUAL_EXTRA",
+            includeAnnualExtras ? budget.annualExtras() : null);
+    var unassigned = new Bucket(null, "Unassigned bank spending", "UNASSIGNED", null);
+    var all = new Bucket(null, "Total", "ALL_SPENDING", null);
+    var comparable = new Bucket(null, "", null, null);
+    var unresolved = new Bucket(null, "", null, null);
+    BigDecimal gross = BigDecimal.ZERO;
+    boolean grossAvailable = true;
+    int missing = 0;
+    int unresolvedCount = 0;
+    int estimateCount = 0;
+    boolean observed = covered;
     for (var booking : report.bookings()) {
       var entry = booking.entry();
-      var original =
-          switch (booking.kind()) {
-            case SPENDING -> entry.id();
-            case REFUND, REIMBURSEMENT, REVERSAL -> decisions.get(entry.id()).related();
-            default -> null;
-          };
-      if (original == null) continue;
-      if (!entry.currency().equals(currency)) {
-        foreign++;
+      if (entry.bookingDate().isBefore(from) || entry.bookingDate().isAfter(through)) continue;
+      observed = true;
+      if (booking.kind() == Kind.REVIEW) {
+        unresolvedCount++;
+        if (entry.amount().signum() < 0) {
+          try {
+            unresolved.actual = unresolved.actual.subtract(convert.apply(entry));
+          } catch (CurrencyConversionUnavailableException e) {
+            unresolved.actualMissing = true;
+            missing++;
+          }
+        }
         continue;
       }
+      boolean estimated = booking.kind() == Kind.ESTIMATED_ALLOCATION;
+      boolean purchase = booking.kind() == Kind.SPENDING;
+      var original =
+          purchase || estimated ? entry.id() : report.adjustmentOriginals().get(entry.id());
+      if (original == null) continue;
+      if (estimated) estimateCount++;
       var assignment = assignments.get(original);
-      BigDecimal amount = entry.amount().negate();
+      Bucket bucket;
       if (assignment == null || assignment.categoryId() == null || assignment.treatment() == null) {
-        unmapped = unmapped.add(amount);
-        unmappedCount++;
+        bucket = unassigned;
+      } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
+        bucket = extras;
       } else {
-        var bucket = assignment.treatment() == Treatment.RECURRING ? recurring : extras;
-        bucket.merge(assignment.categoryId(), amount, BigDecimal::add);
+        var id = assignment.categoryId();
+        bucket =
+            groups.computeIfAbsent(
+                id,
+                key ->
+                    new Bucket(
+                        key,
+                        categoryNames.getOrDefault(key, "Unbudgeted category"),
+                        "RECURRING",
+                        null));
+      }
+      boolean isComparable =
+          includeAnnualExtras
+              || assignment == null
+              || assignment.treatment() != Treatment.ANNUAL_EXTRA;
+      bucket.bookings++;
+      all.bookings++;
+      try {
+        var amount = convert.apply(entry).negate();
+        bucket.add(amount, estimated);
+        all.add(amount, estimated);
+        if (isComparable) comparable.add(amount, estimated);
+        if (purchase) gross = gross.add(amount);
+      } catch (CurrencyConversionUnavailableException e) {
+        missing++;
+        bucket.missing(estimated);
+        all.missing(estimated);
+        if (isComparable) comparable.missing(estimated);
+        if (purchase) grossAvailable = false;
       }
     }
-    return new Actuals(recurring, extras, unmapped, unmappedCount, foreign);
+    var rows = new ArrayList<>(groups.values());
+    rows.add(other);
+    rows.add(extras);
+    rows.add(unassigned);
+    all.planned =
+        rows.stream()
+            .map(bucket -> bucket.planned)
+            .filter(Objects::nonNull)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+    boolean hasObservations = observed;
+    return new SpendingComparisonReader.Comparison(
+        budget.planName(),
+        rows.stream().map(bucket -> bucket.row(hasObservations, bucket)).toList(),
+        all.row(observed, comparable),
+        observed && grossAvailable ? gross : null,
+        missing,
+        unassigned.bookings,
+        unassigned.amount(observed, false),
+        unresolvedCount,
+        unresolved.amount(observed, false),
+        estimateCount,
+        0,
+        null,
+        null,
+        0,
+        0,
+        observed);
   }
 
-  static Comparison compare(
-      SpendingBudget budget, Actuals actuals, Map<Long, String> categoryNames) {
-    var planned = new LinkedHashMap<Long, ComparisonRow>();
-    for (var group : budget.groups()) {
-      planned.merge(
-          group.categoryId(),
-          new ComparisonRow(
-              group.name(),
-              group.categoryName(),
-              actuals.recurring().get(group.categoryId()),
-              group.monthlyAmount().multiply(BigDecimal.valueOf(12))),
-          (left, right) ->
-              new ComparisonRow(
-                  left.label() + " / " + right.label(),
-                  left.category(),
-                  left.actual(),
-                  left.budget().add(right.budget())));
+  private static final class Bucket {
+    private final Long categoryId;
+    private final String drillDownBucket;
+    private String label;
+    private BigDecimal planned;
+    private BigDecimal actual = BigDecimal.ZERO;
+    private BigDecimal estimated = BigDecimal.ZERO;
+    private boolean actualMissing;
+    private boolean estimatedMissing;
+    private int bookings;
+
+    Bucket(Long categoryId, String label, String drillDownBucket, BigDecimal planned) {
+      this.categoryId = categoryId;
+      this.label = label;
+      this.drillDownBucket = drillDownBucket;
+      this.planned = planned;
     }
-    var rows = new ArrayList<>(planned.values());
-    actuals.recurring().keySet().stream()
-        .sorted()
-        .filter(id -> !planned.containsKey(id))
-        .forEach(
-            id ->
-                rows.add(
-                    new ComparisonRow(
-                        categoryNames.get(id),
-                        categoryNames.get(id),
-                        actuals.recurring().get(id),
-                        null)));
-    BigDecimal extras =
-        actuals.extras().isEmpty()
-            ? null
-            : actuals.extras().values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-    return new Comparison(budget.planName(), rows, extras, budget.annualExtras(), actuals);
+
+    void add(BigDecimal amount, boolean estimate) {
+      if (estimate) estimated = estimated.add(amount);
+      else actual = actual.add(amount);
+    }
+
+    void missing(boolean estimate) {
+      if (estimate) estimatedMissing = true;
+      else actualMissing = true;
+    }
+
+    BigDecimal amount(boolean observed, boolean estimate) {
+      if (!observed || (estimate ? estimatedMissing : actualMissing)) return null;
+      return estimate ? estimated : actual;
+    }
+
+    Row row(boolean observed, Bucket comparable) {
+      var booked = comparable.amount(observed, false);
+      var allocation = comparable.amount(observed, true);
+      var total = booked == null || allocation == null ? null : booked.add(allocation);
+      var variance = planned == null || total == null ? null : total.subtract(planned);
+      var utilization =
+          variance == null || planned.signum() <= 0
+              ? null
+              : total.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
+      if (drillDownBucket == null) {
+        return new Row(categoryId, label, planned, null, null, null, null, 0, null);
+      }
+      return new Row(
+          categoryId,
+          label,
+          planned,
+          amount(observed, false),
+          amount(observed, true),
+          variance,
+          utilization,
+          bookings,
+          drillDownBucket);
+    }
   }
 
   private static Treatment treatment(String value) {
@@ -369,22 +665,13 @@ public final class BankSpendingReview {
       BigDecimal minimum,
       String currency) {}
 
-  public record Actuals(
-      Map<Long, BigDecimal> recurring,
-      Map<Long, BigDecimal> extras,
-      BigDecimal unmappedAmount,
-      int unmappedCount,
-      int otherCurrencyCount) {}
-
-  public record ComparisonRow(
-      String label, String category, BigDecimal actual, BigDecimal budget) {}
-
-  public record Comparison(
-      String planName,
-      List<ComparisonRow> rows,
-      BigDecimal extraActual,
-      BigDecimal extraBudget,
-      Actuals actuals) {}
+  public record RulePreview(
+      Rule rule,
+      List<EntryId> matches,
+      Map<String, BigDecimal> totals,
+      int conflicts,
+      boolean futureConflict,
+      String revision) {}
 
   private record Candidate(int ordinal, Rule rule) {}
 }

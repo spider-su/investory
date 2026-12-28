@@ -4465,7 +4465,6 @@ CREATE TABLE investory.bank_spending_assignment (
     category_id bigint,
     treatment character varying(16),
     rule_id bigint,
-    CONSTRAINT bank_spending_assignment_check CHECK (((category_id IS NOT NULL) OR (treatment IS NOT NULL))),
     CONSTRAINT bank_spending_assignment_check1 CHECK (((rule_id IS NULL) OR (category_id IS NOT NULL))),
     CONSTRAINT bank_spending_assignment_treatment_check CHECK (((treatment)::text = ANY ((ARRAY['RECURRING'::character varying, 'ANNUAL_EXTRA'::character varying])::text[])))
 );

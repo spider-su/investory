@@ -7,16 +7,21 @@ import com.smartbox.investory.ui.profile.ProfileClient;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
+import java.time.LocalDate;
+import java.time.Month;
 import java.time.Year;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 @Controller
@@ -30,18 +35,21 @@ public class AnnualCostsController {
   private final AnnualCostsClient annualCosts;
   private final RetirementPresentationApi presentation;
   private final Clock clock;
+  private final SpendingComparisonReader comparison;
 
   public AnnualCostsController(
       ProfileClient profiles,
       RetirementPlanClient plans,
       AnnualCostsClient annualCosts,
       Clock clock,
+      SpendingComparisonReader comparison,
       @Qualifier("retirementPlanningApplicationService") RetirementPresentationApi presentation) {
     this.profiles = profiles;
     this.plans = plans;
     this.annualCosts = annualCosts;
     this.clock = clock;
     this.presentation = presentation;
+    this.comparison = comparison;
   }
 
   @GetMapping("/portfolios/{portfolioId}/simulation/annual-costs")
@@ -50,6 +58,10 @@ public class AnnualCostsController {
       @RequestParam(required = false) Long planId,
       @RequestParam(required = false) Integer year,
       @RequestParam(defaultValue = "BASE") SimulationScenario selectedScenario,
+      @RequestParam(defaultValue = "false") boolean compare,
+      @RequestParam(defaultValue = "FULL_YEAR") SpendingComparisonReader.Window window,
+      @RequestParam(required = false) Integer month,
+      @RequestParam(defaultValue = "false") boolean actualDonut,
       Model model) {
     int selectedYear = year == null ? Year.now(clock).getValue() : year;
     var profile = profiles.loadProfile(portfolioId);
@@ -61,8 +73,56 @@ public class AnnualCostsController {
     model.addAttribute("selectedScenario", selectedScenario);
     model.addAttribute("selectedPlanId", selectedPlanId);
     model.addAttribute("selectedYear", selectedYear);
-    model.addAttribute("plans", plans.listPlans(portfolioId));
+    var savedPlans = plans.listPlans(portfolioId);
+    model.addAttribute("plans", savedPlans);
     model.addAttribute("noSavedPlan", selectedPlanId == null);
+    model.addAttribute("compare", compare);
+    model.addAttribute("window", window);
+    model.addAttribute("actualDonut", actualDonut);
+    var today = LocalDate.now(clock);
+    int selectedMonth = month == null ? today.getMonthValue() : month;
+    model.addAttribute("selectedMonth", selectedMonth);
+    model.addAttribute("months", Month.values());
+    if (compare && selectedPlanId != null) {
+      if (selectedYear < 1900 || selectedYear > 2200 || selectedMonth < 1 || selectedMonth > 12) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid comparison period");
+      }
+      var period = period(selectedYear, selectedMonth, window, today);
+      model.addAttribute("comparisonPeriod", period);
+      model.addAttribute(
+          "planName",
+          savedPlans.stream()
+              .filter(plan -> selectedPlanId.equals(plan.id()))
+              .map(plan -> plan.name())
+              .findFirst()
+              .orElse("Saved plan"));
+      comparison
+          .load(portfolioId, selectedPlanId, currency, period)
+          .ifPresent(
+              data -> {
+                model.addAttribute("comparison", data);
+                var rows = new ArrayList<DistributionRow>();
+                for (var row : data.rows()) {
+                  var amount = actualDonut ? row.actual() : row.planned();
+                  if (amount != null && amount.signum() > 0) {
+                    rows.add(
+                        new DistributionRow(
+                            row.label(),
+                            amount,
+                            DISTRIBUTION_COLORS.get(rows.size() % DISTRIBUTION_COLORS.size()),
+                            amount));
+                  }
+                }
+                model.addAttribute("distributionRows", rows);
+                model.addAttribute("distributionGradient", distributionGradient(rows));
+                model.addAttribute(
+                    "distributionTotal",
+                    rows.stream()
+                        .map(DistributionRow::monthlyAmount)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add));
+              });
+      return "annual-costs";
+    }
     if (selectedPlanId != null) {
       var costs = annualCosts.load(portfolioId, selectedPlanId, selectedYear);
       model.addAttribute("planName", costs.planName());
@@ -104,6 +164,25 @@ public class AnnualCostsController {
               : display(costs.approvedMonthlyLivingCosts(), currency));
     }
     return "annual-costs";
+  }
+
+  static SpendingComparisonReader.Period period(
+      int year, int month, SpendingComparisonReader.Window window, LocalDate today) {
+    var first = LocalDate.of(year, 1, 1);
+    var last = LocalDate.of(year, 12, 31);
+    return switch (window) {
+      case MONTH -> {
+        var selected = YearMonth.of(year, month);
+        yield new SpendingComparisonReader.Period(
+            selected.atDay(1), selected.atEndOfMonth(), 1, false);
+      }
+      case YEAR_TO_DATE -> {
+        var through = year <= today.getYear() ? (year == today.getYear() ? today : last) : first;
+        yield new SpendingComparisonReader.Period(
+            first, through, year > today.getYear() ? 0 : through.getMonthValue(), false);
+      }
+      case FULL_YEAR -> new SpendingComparisonReader.Period(first, last, 12, true);
+    };
   }
 
   @PostMapping("/portfolios/{portfolioId}/simulation/annual-costs/groups")

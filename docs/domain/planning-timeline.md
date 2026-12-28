@@ -181,26 +181,35 @@ Annual Costs group names are matched within the portfolio, ignoring case and sur
 spaces. New groups reuse a category with the same name. Renaming or copying an Annual Costs
 group preserves its category ID; the group label and monthly amount remain budget data.
 
-For previously imported bookings, classify the row as Spending, then use **Link selected
-spending rows** to save its category and treatment. Recurring and annual-extra treatment does
-not change the bank classification, source evidence, normalization exclusions, or Planning
-approvals. An owner can also create a category without adding a budget group.
+Use **Apply to selected rows** to save applicable classification, category and treatment
+together. An owner can create a category without adding a budget group. Valid adjustments
+inherit their original booking's link; the original picker searches the portfolio on demand.
+Spending links do not change source evidence, normalization exclusions or Planning approvals.
 
-From Annual Costs, open **Compare with linked bank spending**. Recurring spending is compared
-with the matching group's monthly budget times 12; annual extras are compared with the saved
-plan's annual extras amount. Valid refunds, reimbursements and reversals follow their original
-spending link and count on the adjustment's booking date. The comparison includes only booked
-spending in the portfolio's local currency. It reports missing links, other-currency bookings and
-incomplete statement coverage separately. It does not annualize partial data, equate missing links
-with zero, or write budget amounts or Retirement assumptions.
+From Annual Costs, open **Planned vs. actual**. The comparison reads the saved Annual Costs
+breakdown without creating one. Monthly budgets (including other planned monthly costs) multiply
+by the number of months in the selected month, year-to-date or full-year view. Annual extras have
+no monthly schedule: the month and year-to-date views show their actuals but do not include those
+linked extras in variance. Full-year variance includes the annual extras budget. Positive variance
+means overspend; the comparable spend is booked actual plus separately reported estimates.
+
+Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
+booking-date FX into the plan's display currency and marks affected totals unavailable when rates
+are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified
+outflows as actual spending, apply normalization exclusions, or modify plans and approvals.
+Only owner-confirmed allocations to uncovered owned accounts can contribute to estimates.
+Verified reciprocal transfers are excluded; unresolved allocation decisions remain in review.
 
 Owners can set up **import rules** using a counterparty account, an exact title (case and
 whitespace normalized), or both. A rule can set treatment only with both fields. An annual-extra
 rule also needs a positive minimum outflow in the currency shown when saving it. Only one
 matching rule can link a new outgoing booking. Conflicts and known owned counterparties are
 left alone; positive bookings are never linked by a rule. The rule number is shown on linked
-bookings. Rules do not set the accounting classification or run again for reimports, and owners
-can override links manually or disable rules for future imports.
+bookings. Rules do not set the accounting classification or run again for reimports. Owners can
+preview a treatment rule for an explicit historical year, see eligible counts and exact outflow
+totals by booking currency, and apply it to matching classified spending without overwriting
+existing links or explicit owner clears. Changes to the preview require reconfirmation. The applied rule is recorded
+even if it was not enabled for future imports; owners can correct links manually.
 
 ## Forward simulation boundary
 

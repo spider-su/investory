@@ -30,13 +30,25 @@ class AnnualBankReviewControllerTest {
     var unresolved = new ReviewFilter(date, date, 33L, SPENDING, "shop", "purchase", true);
     var matching =
         new ReviewRow(
-            "1:1", 33, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null);
+            "1:1", 33, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null, null);
     var differentAccount =
         new ReviewRow(
-            "1:2", 34, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null);
+            "1:2", 34, date, "Purchase", null, "Shop", null, null, "-5", "PLN", REVIEW, null, null);
     var classified =
         new ReviewRow(
-            "1:3", 33, date, "Purchase", null, "Shop", null, null, "-5", "PLN", SPENDING, null);
+            "1:3",
+            33,
+            date,
+            "Purchase",
+            null,
+            "Shop",
+            null,
+            null,
+            "-5",
+            "PLN",
+            SPENDING,
+            null,
+            null);
 
     assertThat(List.of(matching, differentAccount, classified))
         .filteredOn(unresolved::matchesDetails)
@@ -69,6 +81,46 @@ class AnnualBankReviewControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.upload(71, 2025, 33, file, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(
+            () -> controller.searchAdjustmentOriginals(71, 2025, "1:2", "shop", null, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(
+            () ->
+                controller.retrospectiveRule(
+                    71,
+                    2025,
+                    1,
+                    null,
+                    "shop",
+                    BankSpendingReview.Treatment.RECURRING,
+                    null,
+                    null,
+                    false,
+                    null,
+                    null,
+                    null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(
+            () ->
+                controller.saveReview(
+                    71,
+                    2025,
+                    List.of("1:2"),
+                    "SPENDING",
+                    null,
+                    true,
+                    1L,
+                    BankSpendingReview.Treatment.RECURRING,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.exportNormalized(71, 2025, null))

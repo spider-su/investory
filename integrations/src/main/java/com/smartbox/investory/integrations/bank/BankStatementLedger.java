@@ -287,7 +287,7 @@ public class BankStatementLedger {
         if (!stored.from().equals(from) || !stored.through().equals(through)) {
           throw new IllegalArgumentException("This file was already imported with another period");
         }
-        return new ImportResult(stored.id(), false);
+        return new ImportResult(stored.id(), false, statement.transactions().size(), from, through);
       }
       if (!stored.from().isAfter(through) && !stored.through().isBefore(from)) {
         throw new IllegalArgumentException("Statement overlaps an existing import");
@@ -344,10 +344,15 @@ public class BankStatementLedger {
             ps.setString(11, transaction.rawCounterpartyAccount());
           });
     }
-    return new ImportResult(id, true);
+    return new ImportResult(id, true, statement.transactions().size(), from, through);
   }
 
-  public record ImportResult(long statementId, boolean newlyImported) {}
+  public record ImportResult(
+      long statementId,
+      boolean newlyImported,
+      int bookingCount,
+      LocalDate from,
+      LocalDate through) {}
 
   public enum AccountRole {
     MAIN,

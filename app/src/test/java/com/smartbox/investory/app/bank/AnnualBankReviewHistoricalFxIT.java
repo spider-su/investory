@@ -4,6 +4,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -90,5 +91,18 @@ class AnnualBankReviewHistoricalFxIT {
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("net_reviewed_cash")))
         .andExpect(content().string(matchesPattern("(?s).*\\r\\n2024,PLN,-5\\.0+,.*")));
+
+    mvc.perform(
+            post("/portfolios/{id}/annual-bank-review/2024/review", portfolio)
+                .with(user("admin").roles("ADMIN"))
+                .param("classification", "SPENDING")
+                .param("selected", "1:1"))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            post("/portfolios/{id}/annual-bank-review/2024/spending-rules/retrospective", portfolio)
+                .with(user("admin").roles("ADMIN"))
+                .param("categoryId", "1")
+                .param("treatment", "RECURRING"))
+        .andExpect(status().isForbidden());
   }
 }
