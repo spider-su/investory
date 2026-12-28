@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Tracing;
+import com.microsoft.playwright.options.AriaRole;
 import com.smartbox.investory.investment.projection.PortfolioProjectionRefreshService;
 import com.smartbox.investory.investment.projection.PortfolioProjectionService;
 import com.smartbox.investory.shared.presentation.FinancialPresentation;
@@ -432,8 +434,15 @@ class HappyInvestorReadOnlyUiIT extends FastDatabaseTest {
               + HappyInvestorTestData.PORTFOLIO_ID
               + "/annual-bank-review/2025";
       assertThat(page.navigate(bankReviewUrl).status()).isEqualTo(200);
-      page.getByText("Unclassified 0", new Page.GetByTextOptions().setExact(true)).click();
-      assertThat(page.url()).contains("unresolved=true");
+      var classificationScope =
+          page.getByRole(
+                  AriaRole.NAVIGATION, new Page.GetByRoleOptions().setName("Transaction scope"))
+              .getByRole(
+                  AriaRole.LINK,
+                  new Locator.GetByRoleOptions().setName("Needs classification 0").setExact(true));
+      classificationScope.click();
+      assertThat(page.url()).contains("scope=NEEDS_CLASSIFICATION");
+      assertThat(classificationScope.getAttribute("aria-current")).isEqualTo("true");
       assertThat(page.locator("form[method='post'], input[name='selected']").count()).isZero();
       assertThat(failures).isEmpty();
     }
