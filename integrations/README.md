@@ -51,8 +51,10 @@ The review opens on All transactions. Use Unclassified to see only bookings that
 review. Both counts reflect the date, account, counterparty, and description filters, before any
 classification filter.
 
-Normalized review totals use the portfolio base currency and canonical neutral FX at each
-included booking date. An owner can exclude or restore selected rows with an optional reason.
+Normalized review totals use PLN and canonical neutral FX at each included booking date
+(see [Planning Timeline](../docs/domain/planning-timeline.md)). The optional portfolio-base
+equivalent can be unavailable without hiding the PLN review. An owner can exclude or restore
+selected rows with an optional reason.
 This changes only normalized review totals, never the ledger, classification, factual export,
 or the booked-spending basis for Planning. If any included booking cannot be converted, the
 normalized totals are unavailable. Unmatched or ambiguous transactions stay in review.
