@@ -2,6 +2,7 @@ package com.smartbox.investory.retirement.infrastructure.annualcost;
 
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementPlanApi;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule;
 import com.smartbox.investory.retirement.api.model.PlanningMetric;
 import com.smartbox.investory.retirement.api.model.PlanningValueKind;
 import com.smartbox.investory.retirement.api.model.PlanningYearStatus;
@@ -18,6 +19,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -124,6 +127,10 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
         groups
             .findByIdAndYearId(groupId, costYear.getId())
             .orElseThrow(RetirementPlanApi.PlanNotFoundException::new);
+    if (schedule(costYear).commitments().stream()
+        .anyMatch(commitment -> Objects.equals(commitment.categoryId(), group.getCategoryId())))
+      throw new IllegalArgumentException(
+          "Remove scheduled commitments before deleting the category");
     groups.delete(group);
     touchPlan(plan);
     return annualCosts(plan, costYear);
@@ -132,12 +139,99 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
   @Override
   public AnnualCosts saveAnnualExtras(
       Long portfolioId, Long planId, int year, BigDecimal annualAmount) {
+    requireNonNegative(annualAmount, "Annual cost");
     RetirementPlanEntity plan = getPlan(portfolioId, planId);
     RetirementAnnualCostYearEntity costYear = ensureCostYear(plan, year);
-    requireNonNegative(annualAmount, "Annual cost");
-    plan.setAnnualDiscretionaryExpenses(annualAmount);
-    touchPlan(plan);
+    costYear.setAnnualExtras(annualAmount);
     return annualCosts(plan, costYear);
+  }
+
+  @Override
+  public AnnualCosts saveYearBudget(Long portfolioId, Long planId, int year, YearBudget budget) {
+    if (budget == null
+        || budget.monthlyByCategory() == null
+        || budget.monthlyByCategory().isEmpty())
+      throw new IllegalArgumentException("At least one spending category is required");
+    requireNonNegative(budget.annualExtras(), "Annual extras");
+    budget
+        .monthlyByCategory()
+        .forEach(
+            (categoryId, amount) -> {
+              if (categoryId == null || categoryId <= 0)
+                throw new IllegalArgumentException("An existing spending category is required");
+              requireNonNegative(amount, "Monthly amount");
+              if (amount.stripTrailingZeros().scale() > 2
+                  || (long) amount.precision() - amount.scale() > 17)
+                throw new IllegalArgumentException("Monthly amount is outside supported precision");
+            });
+    RetirementPlanEntity plan = getPlan(portfolioId, planId);
+    var categoryNames =
+        budget.monthlyByCategory().keySet().stream()
+            .collect(
+                Collectors.toMap(
+                    Function.identity(),
+                    categoryId ->
+                        groups
+                            .findCategoryName(portfolioId, categoryId)
+                            .orElseThrow(
+                                () -> new IllegalArgumentException("Unknown spending category"))));
+    RetirementAnnualCostYearEntity costYear = ensureCostYear(plan, year);
+    var existing =
+        groups.findAllByYearIdOrderBySortOrderAscIdAsc(costYear.getId()).stream()
+            .collect(
+                Collectors.toMap(
+                    RetirementAnnualCostGroupEntity::getCategoryId, Function.identity()));
+    if (!budget.monthlyByCategory().keySet().containsAll(existing.keySet()))
+      throw new IllegalArgumentException(
+          "Include all existing budget categories; use zero to disable one");
+
+    int sortOrder =
+        existing.values().stream()
+                .mapToInt(RetirementAnnualCostGroupEntity::getSortOrder)
+                .max()
+                .orElse(-1)
+            + 1;
+    Instant now = Instant.now(clock);
+    for (Long categoryId : categoryNames.keySet().stream().sorted().toList()) {
+      BigDecimal amount = budget.monthlyByCategory().get(categoryId);
+      RetirementAnnualCostGroupEntity row = existing.get(categoryId);
+      if (row == null) {
+        row = new RetirementAnnualCostGroupEntity();
+        row.setYearId(costYear.getId());
+        row.setPortfolioId(portfolioId);
+        row.setCategoryId(categoryId);
+        row.setName(categoryNames.get(categoryId));
+        row.setCreatedAt(now);
+        row.setSortOrder(sortOrder++);
+      } else if (row.getMonthlyAmount().compareTo(amount) == 0) {
+        continue;
+      }
+      row.setMonthlyAmount(amount);
+      row.setUpdatedAt(now);
+      groups.save(row);
+    }
+    costYear.setCategoryBudget(true);
+    costYear.setAnnualExtras(budget.annualExtras());
+    groups.flush();
+    return annualCosts(plan, costYear);
+  }
+
+  @Override
+  public AnnualCostSchedule saveSchedule(
+      Long portfolioId, Long planId, int year, AnnualCostSchedule schedule) {
+    if (schedule == null) throw new IllegalArgumentException("A commitment schedule is required");
+    var costYear = ensureCostYear(getPlan(portfolioId, planId), year);
+    var categoryIds =
+        costGroups(costYear.getId()).stream().map(Group::categoryId).collect(Collectors.toSet());
+    if (schedule.commitments().stream()
+        .anyMatch(entry -> !categoryIds.contains(entry.categoryId())))
+      throw new IllegalArgumentException("Commitments must use a category in this plan year");
+    costYear.setCommitmentSchedule(schedule);
+    return schedule;
+  }
+
+  private static AnnualCostSchedule schedule(RetirementAnnualCostYearEntity year) {
+    return Objects.requireNonNullElse(year.getCommitmentSchedule(), AnnualCostSchedule.EMPTY);
   }
 
   private AnnualCosts annualCosts(
@@ -151,8 +245,9 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
     ApprovedLivingCost approved =
         latestApprovedLivingCost(plan.getPortfolioId(), plan.getId(), costYear.getYear());
     BigDecimal plannedMonthly = monthlyAmount(plan.getAnnualLivingExpenses());
-    BigDecimal totalMonthly = plannedMonthly;
-    if (approved != null) totalMonthly = totalMonthly.max(approved.monthlyAmount());
+    BigDecimal totalMonthly = costYear.isCategoryBudget() ? assignedMonthly : plannedMonthly;
+    if (!costYear.isCategoryBudget() && approved != null)
+      totalMonthly = totalMonthly.max(approved.monthlyAmount());
     BigDecimal otherMonthly = totalMonthly.subtract(assignedMonthly).max(BigDecimal.ZERO);
     BigDecimal annualLiving = totalMonthly.multiply(TWELVE);
     return new AnnualCosts(
@@ -162,10 +257,13 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
         rows,
         totalMonthly,
         annualLiving,
-        plan.getAnnualDiscretionaryExpenses(),
+        costYear.getAnnualExtras() == null
+            ? plan.getAnnualDiscretionaryExpenses()
+            : costYear.getAnnualExtras(),
         approved == null ? null : approved.year(),
         approved == null ? null : approved.monthlyAmount(),
-        otherMonthly);
+        otherMonthly,
+        schedule(costYear));
   }
 
   private List<Group> costGroups(Long yearId) {

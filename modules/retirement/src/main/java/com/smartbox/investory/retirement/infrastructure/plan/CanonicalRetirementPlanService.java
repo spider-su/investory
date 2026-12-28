@@ -4,6 +4,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import com.smartbox.investory.retirement.api.RetirementPlanApi;
 import com.smartbox.investory.retirement.api.model.*;
+import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostYearRepository;
 import com.smartbox.investory.retirement.infrastructure.assumptions.SimulationAssumptionsPersistenceMapper;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -23,16 +25,19 @@ import org.springframework.transaction.annotation.Transactional;
 public class CanonicalRetirementPlanService implements RetirementPlanApi {
   private final RetirementPlanRepository plans;
   private final RetirementPlanEventRepository events;
+  private final RetirementAnnualCostYearRepository costYears;
   private final RetirementPlanBaselineCodec baselineJson;
   private final Clock clock;
 
   public CanonicalRetirementPlanService(
       RetirementPlanRepository plans,
       RetirementPlanEventRepository events,
+      RetirementAnnualCostYearRepository costYears,
       RetirementPlanBaselineCodec baselineJson,
       Clock clock) {
     this.plans = plans;
     this.events = events;
+    this.costYears = costYears;
     this.baselineJson = baselineJson;
     this.clock = clock;
   }
@@ -85,7 +90,17 @@ public class CanonicalRetirementPlanService implements RetirementPlanApi {
   @Transactional(readOnly = true)
   public PlanDetails details(Long portfolioId, Long planId) {
     RetirementPlanEntity plan = get(portfolioId, planId);
-    return new PlanDetails(plan.getId(), plan.getName(), assumptions(plan), baseline(plan));
+    var budgets =
+        costYears.findCalendarBudgets(portfolioId, planId).stream()
+            .collect(
+                Collectors.toMap(
+                    RetirementAnnualCostYearRepository.CalendarBudgetRow::getYear,
+                    row -> new AnnualSpendingBudget(row.getRecurring(), row.getExtras())));
+    return new PlanDetails(
+        plan.getId(),
+        plan.getName(),
+        assumptions(plan).toBuilder().calendarBudgets(budgets).build(),
+        baseline(plan));
   }
 
   @Override

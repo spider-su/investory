@@ -194,6 +194,21 @@ no monthly schedule: the month and year-to-date views show their actuals but do 
 linked extras in variance. Full-year variance includes the annual extras budget. Positive variance
 means overspend; the comparable spend is booked actual plus separately reported estimates.
 
+Annual Costs can hold an explicit budget for one saved plan and calendar year. Set it with
+`PUT /api/v1/portfolios/{portfolioId}/retirement/plans/{planId}/annual-costs?year=...`, providing
+`monthlyByCategory` keyed by existing portfolio category IDs and `annualExtras`. Include existing
+categories, using zero where needed. In an explicit budget, category amounts drive the recurring
+headline; historical approved actuals remain visible but do not replace the budget. Annual extras
+are independently editable for the selected year. Other years keep their original plan defaults
+unless they have overrides of their own. Simulation consumes each override in that calendar year
+without changing the scenario's spending-growth trajectory or its pre-retirement contribution model.
+
+Use `PUT .../annual-costs/schedule?year=...` to set that year's `commitments`. Each item has a
+`categoryId`, `label`, `frequency`, and `amount`. `MONTHLY` uses a day of the month, `WEEKLY` uses
+ISO weekday numbers (Monday is 1), and `MANUAL_MONTHLY` and `EXTERNAL_MONTHLY` omit `day`.
+External estimates specify `lowEstimate` and `highEstimate`. A monthly item on a nonexistent date
+does not carry into another month. Commitments never create bank transactions or actual spending.
+
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified

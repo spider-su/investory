@@ -8,8 +8,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.YearBudget;
 import com.smartbox.investory.retirement.api.RetirementPlanApi;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule.Commitment;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule.Frequency;
 import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostGroupEntity;
 import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostGroupRepository;
 import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostYearEntity;
@@ -26,8 +30,11 @@ import com.smartbox.investory.retirement.infrastructure.planningyear.RetirementP
 import com.smartbox.investory.retirement.infrastructure.planningyear.RetirementPlanningYearStateCodec;
 import com.smartbox.investory.testsupport.FastDatabaseTest;
 import com.smartbox.investory.testsupport.happyinvestor.HappyInvestorPlanFacts;
+import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -50,6 +57,53 @@ class HappyInvestorRetirementPlanRestIT extends FastDatabaseTest {
 
   @Autowired private MockMvc mvc;
   @Autowired private RetirementAnnualCostsService annualCosts;
+  @Autowired private RetirementPlanApi plans;
+  @Autowired private EntityManager entityManager;
+
+  @Test
+  @Transactional
+  void yearBudgetAndSchedulePersistWithoutChangingTheAdjacentYear() {
+    long portfolio = 2L;
+    long plan = HappyInvestorPlanFacts.SEED_PLAN_ID;
+    int year = 2104;
+    var prior = annualCosts.load(portfolio, plan, year - 1);
+    var saved =
+        annualCosts.saveGroup(portfolio, plan, year, null, "Synthetic weekly", BigDecimal.TEN);
+    var group =
+        saved.groups().stream()
+            .filter(row -> row.name().equals("Synthetic weekly"))
+            .findFirst()
+            .orElseThrow();
+    annualCosts.saveYearBudget(
+        portfolio,
+        plan,
+        year,
+        new YearBudget(Map.of(group.categoryId(), new BigDecimal("625")), new BigDecimal("850")));
+    var schedule =
+        new AnnualCostSchedule(
+            List.of(
+                new Commitment(
+                    group.categoryId(),
+                    "Weekly",
+                    Frequency.WEEKLY,
+                    4,
+                    BigDecimal.TEN,
+                    null,
+                    null)));
+    annualCosts.saveSchedule(portfolio, plan, year, schedule);
+    entityManager.flush();
+    entityManager.clear();
+
+    var loaded = annualCosts.load(portfolio, plan, year);
+    assertThat(loaded.annualLivingCosts()).isEqualByComparingTo("7500");
+    assertThat(loaded.annualExtras()).isEqualByComparingTo("850");
+    assertThat(loaded.commitmentSchedule()).isEqualTo(schedule);
+    assertThat(annualCosts.load(portfolio, plan, year - 1)).isEqualTo(prior);
+    var budgets = plans.details(portfolio, plan).assumptions().calendarBudgets();
+    assertThat(budgets).doesNotContainKey(year - 1);
+    assertThat(budgets.get(year).recurring()).isEqualByComparingTo("7500");
+    assertThat(budgets.get(year).extras()).isEqualByComparingTo("850");
+  }
 
   @Test
   void selectionReturnsCanonicalPersistedPlanId() throws Exception {
@@ -175,9 +229,10 @@ class HappyInvestorRetirementPlanRestIT extends FastDatabaseTest {
     CanonicalRetirementPlanService canonicalRetirementPlanService(
         RetirementPlanRepository plans,
         RetirementPlanEventRepository events,
+        RetirementAnnualCostYearRepository costYears,
         RetirementPlanBaselineCodec baselineCodec,
         Clock clock) {
-      return new CanonicalRetirementPlanService(plans, events, baselineCodec, clock);
+      return new CanonicalRetirementPlanService(plans, events, costYears, baselineCodec, clock);
     }
 
     @Bean

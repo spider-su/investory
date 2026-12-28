@@ -1,7 +1,9 @@
 package com.smartbox.investory.retirement.api;
 
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** Editable annual-cost breakdown owned by a saved retirement plan. */
@@ -18,6 +20,14 @@ public interface RetirementAnnualCostsApi {
 
   AnnualCosts saveAnnualExtras(Long portfolioId, Long planId, int year, BigDecimal annualAmount);
 
+  /** Replaces the recurring breakdown using existing portfolio categories, for one plan year. */
+  AnnualCosts saveYearBudget(Long portfolioId, Long planId, int year, YearBudget budget);
+
+  AnnualCostSchedule saveSchedule(
+      Long portfolioId, Long planId, int year, AnnualCostSchedule schedule);
+
+  record YearBudget(Map<Long, BigDecimal> monthlyByCategory, BigDecimal annualExtras) {}
+
   record AnnualCosts(
       Long planId,
       int year,
@@ -28,7 +38,8 @@ public interface RetirementAnnualCostsApi {
       BigDecimal annualExtras,
       Integer approvedYear,
       BigDecimal approvedMonthlyLivingCosts,
-      BigDecimal otherMonthlyCosts) {
+      BigDecimal otherMonthlyCosts,
+      AnnualCostSchedule commitmentSchedule) {
     public AnnualCosts {
       groups = groups == null ? List.of() : List.copyOf(groups);
     }

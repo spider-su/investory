@@ -36,6 +36,9 @@ class CanonicalRetirementPlanServiceClockTest {
         new CanonicalRetirementPlanService(
             plans,
             events,
+            mock(
+                com.smartbox.investory.retirement.infrastructure.annualcost
+                    .RetirementAnnualCostYearRepository.class),
             new RetirementPlanBaselineCodec(new ObjectMapper()),
             Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
     var baseline =
@@ -77,7 +80,13 @@ class CanonicalRetirementPlanServiceClockTest {
     when(events.findAllByPlanIdOrderByYearAscIdAsc(4L)).thenReturn(List.of());
     CanonicalRetirementPlanService service =
         new CanonicalRetirementPlanService(
-            plans, events, codec, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+            plans,
+            events,
+            mock(
+                com.smartbox.investory.retirement.infrastructure.annualcost
+                    .RetirementAnnualCostYearRepository.class),
+            codec,
+            Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
 
     assertThatThrownBy(() -> service.details(9L, 4L))
         .isInstanceOf(IllegalStateException.class)
@@ -104,7 +113,14 @@ class CanonicalRetirementPlanServiceClockTest {
     when(plans.findFirstByPortfolioIdAndArchivedFalseOrderByUpdatedAtDescIdDesc(9L))
         .thenReturn(Optional.of(plan));
     CanonicalRetirementPlanService service =
-        new CanonicalRetirementPlanService(plans, events, codec, clock);
+        new CanonicalRetirementPlanService(
+            plans,
+            events,
+            mock(
+                com.smartbox.investory.retirement.infrastructure.annualcost
+                    .RetirementAnnualCostYearRepository.class),
+            codec,
+            clock);
 
     service.savePlanEvent(
         new SavePlanEventCommand(

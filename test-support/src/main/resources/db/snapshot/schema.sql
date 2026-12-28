@@ -9659,7 +9659,11 @@ CREATE TABLE investory.retirement_annual_cost_years (
     plan_id bigint NOT NULL,
     year integer NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    portfolio_id bigint NOT NULL
+    portfolio_id bigint NOT NULL,
+    category_budget boolean DEFAULT false NOT NULL,
+    annual_extras numeric(30,12),
+    commitment_schedule jsonb,
+    CONSTRAINT retirement_annual_cost_years_annual_extras_check CHECK ((annual_extras >= (0)::numeric))
 );
 
 
@@ -10804,7 +10808,7 @@ COPY investory.retirement_annual_cost_groups (id, name, monthly_amount, sort_ord
 -- Data for Name: retirement_annual_cost_years; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.retirement_annual_cost_years (id, plan_id, year, created_at, portfolio_id) FROM stdin;
+COPY investory.retirement_annual_cost_years (id, plan_id, year, created_at, portfolio_id, category_budget, annual_extras, commitment_schedule) FROM stdin;
 \.
 
 

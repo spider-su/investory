@@ -2,6 +2,7 @@ package com.smartbox.investory.retirement.api.model;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -29,7 +30,8 @@ public record SimulationAssumptions(
     int retirementAge,
     BigDecimal annualEmploymentIncome,
     BigDecimal annualPreRetirementContribution,
-    ExpenseProfile expenseProfile) {
+    ExpenseProfile expenseProfile,
+    Map<Integer, AnnualSpendingBudget> calendarBudgets) {
 
   public int retirementYear() {
     return planStartYear() + retirementAge() - ageAtPlanStart();
@@ -83,6 +85,50 @@ public record SimulationAssumptions(
         || annualPreRetirementContribution.signum() < 0
         || futureEvents == null) throw new IllegalArgumentException("Invalid simulation cash flow");
     futureEvents = List.copyOf(futureEvents);
+    calendarBudgets = calendarBudgets == null ? Map.of() : Map.copyOf(calendarBudgets);
+  }
+
+  public SimulationAssumptions(
+      int currentAge,
+      int endAge,
+      BigDecimal annualLivingExpenses,
+      BigDecimal inflationRate,
+      BigDecimal fixedIncomeReturnRate,
+      BigDecimal equityReturnRate,
+      Integer pensionStartAge,
+      BigDecimal annualPension,
+      BigDecimal capitalGainTaxRate,
+      int startYear,
+      BigDecimal annualDiscretionaryExpenses,
+      List<SimulationEvent> futureEvents,
+      BigDecimal rentalIncomeGrowthSpread,
+      BigDecimal spendingGrowthSpread,
+      RetirementFundingPolicy fundingPolicy,
+      int retirementAge,
+      BigDecimal annualEmploymentIncome,
+      BigDecimal annualPreRetirementContribution,
+      ExpenseProfile expenseProfile) {
+    this(
+        currentAge,
+        endAge,
+        annualLivingExpenses,
+        inflationRate,
+        fixedIncomeReturnRate,
+        equityReturnRate,
+        pensionStartAge,
+        annualPension,
+        capitalGainTaxRate,
+        startYear,
+        annualDiscretionaryExpenses,
+        futureEvents,
+        rentalIncomeGrowthSpread,
+        spendingGrowthSpread,
+        fundingPolicy,
+        retirementAge,
+        annualEmploymentIncome,
+        annualPreRetirementContribution,
+        expenseProfile,
+        Map.of());
   }
 
   /** Compatibility constructor for the persisted/API funding-policy shape. */
@@ -320,6 +366,7 @@ public record SimulationAssumptions(
     private BigDecimal annualEmploymentIncome;
     private BigDecimal annualPreRetirementContribution;
     private ExpenseProfile expenseProfile;
+    private Map<Integer, AnnualSpendingBudget> calendarBudgets;
 
     private Builder(SimulationAssumptions source) {
       currentAge = source.currentAge;
@@ -341,6 +388,7 @@ public record SimulationAssumptions(
       annualEmploymentIncome = source.annualEmploymentIncome;
       annualPreRetirementContribution = source.annualPreRetirementContribution;
       expenseProfile = source.expenseProfile;
+      calendarBudgets = source.calendarBudgets;
     }
 
     public Builder currentAge(int value) {
@@ -526,6 +574,11 @@ public record SimulationAssumptions(
       return this;
     }
 
+    public Builder calendarBudgets(Map<Integer, AnnualSpendingBudget> value) {
+      calendarBudgets = value;
+      return this;
+    }
+
     public SimulationAssumptions build() {
       return new SimulationAssumptions(
           currentAge,
@@ -546,7 +599,8 @@ public record SimulationAssumptions(
           retirementAge,
           annualEmploymentIncome,
           annualPreRetirementContribution,
-          expenseProfile);
+          expenseProfile,
+          calendarBudgets);
     }
   }
 }
