@@ -18,11 +18,48 @@
       <p class="text-secondary mb-0">Review booked transactions and reconcile annual bank activity before using it in Planning.</p>
     </div>
     <nav aria-label="Review year" class="d-flex flex-wrap gap-2">
-      <a class="btn btn-outline-secondary" th:if="${year > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year - 1})}">Previous year</a>
-      <a class="btn btn-outline-secondary" th:if="${year < 9999}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1})}">Next year</a>
+      <a class="btn btn-outline-secondary" th:if="${year > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year - 1},planId=${comparisonPlanId})}">Previous year</a>
+      <a class="btn btn-outline-secondary" th:if="${year < 9999}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1},planId=${comparisonPlanId})}">Next year</a>
     </nav>
   </div>
   <p class="alert alert-warning">Provisional bank-only totals. Unreviewed entries affect booked cash but not classified income or spending.</p>
+  <nav aria-label="Annual Bank Review sections" class="nav nav-pills flex-wrap mb-3">
+    <a class="nav-link" href="#bank-overview">Overview</a>
+    <a class="nav-link" href="#bank-transaction-review">Transaction review</a>
+    <a class="nav-link" href="#bank-coverage">Accounts and imports</a>
+    <a class="nav-link" href="#bank-planning-title">Financial year closing</a>
+  </nav>
+
+  <section class="card mb-3" id="bank-overview" aria-labelledby="bank-overview-title">
+    <div class="card-body">
+      <h3 id="bank-overview-title" class="h2">Overview</h3>
+      <dl class="row g-2">
+        <div class="col-6 col-lg-3"><dt>Booked transactions</dt><dd th:text="${bookedCount}"></dd></div>
+        <div class="col-6 col-lg-3"><dt>Unclassified</dt><dd><a href="#bank-transaction-review" th:text="${unresolvedCount}"></a></dd></div>
+        <div class="col-6 col-lg-3"><dt>Full-year source accounts</dt><dd><a href="#bank-coverage" th:text="|${fullyCoveredAccountCount} of ${expectedAccountCount}|"></a></dd></div>
+        <div class="col-6 col-lg-3" th:if="${plnFactual != null}"><dt>Net booked cash (PLN)</dt><dd th:text="${format.moneyInput(plnFactual.cashChange)}"></dd></div>
+      </dl>
+      <p class="text-secondary" th:if="${ownedTransferCount > 0}" th:text="|${ownedTransferCount} booked owned-transfer legs. Reciprocal amounts can net to zero.|"></p>
+      <p th:if="${normalizedRecurring.amount != null}" th:text="|Normalized recurring spending: ${format.moneyInput(normalizedRecurring.amount)} PLN${normalizedRecurring.missing > 0 ? ' (partial)' : ''}|"></p>
+      <details th:unless="${bankMonthlyChart.isEmpty()}" class="mb-3">
+        <summary>Monthly booked income and spending (PLN)</summary>
+        <ul class="list-unstyled mt-2">
+          <li th:each="month : ${bankMonthlyChart}" th:with="income=${month.flows.income()},spent=${month.flows.spendingCash().abs()}" class="row g-1 align-items-center mb-2">
+            <strong class="col-12 col-md-2" th:text="${month.month}"></strong>
+            <label class="col-12 col-sm-6 col-md-5">
+              <span th:text="|Income ${format.moneyInput(income)}|"></span>
+              <meter class="d-block w-100" min="0" th:max="${bankMonthlyMax}" th:value="${income}"></meter>
+            </label>
+            <label class="col-12 col-sm-6 col-md-5">
+              <span th:text="|Spending ${format.moneyInput(spent)}|"></span>
+              <meter class="d-block w-100" min="0" th:max="${bankMonthlyMax}" th:value="${spent}"></meter>
+            </label>
+          </li>
+        </ul>
+      </details>
+      <a href="#bank-summary-title">See detailed cash flows and exports</a>
+    </div>
+  </section>
 
   <section class="card mb-3" aria-labelledby="booked-transactions" id="bank-transaction-review">
     <div class="card-body">
@@ -31,18 +68,19 @@
         <nav class="d-flex flex-wrap gap-2" aria-label="Transaction scope">
           <a class="btn" th:classappend="${unclassifiedOnly ? 'btn-outline-primary' : 'btn-primary'}"
              th:aria-current="${unclassifiedOnly ? null : 'true'}"
-             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description})}"
+             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},unresolved=false,from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description})}"
              th:text="|All ${matchingBookingCount}|">All 0</a>
           <a class="btn" th:classappend="${unclassifiedOnly ? 'btn-primary' : 'btn-outline-primary'}"
              th:aria-current="${unclassifiedOnly ? 'true' : null}"
-             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},unresolved=true,from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description})}"
+             th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},unresolved=true,from=${filter.from},through=${filter.through},accountId=${filter.accountId},counterparty=${filter.counterparty},description=${filter.description})}"
              th:text="|Unclassified ${matchingUnclassifiedCount}|">Unclassified 0</a>
         </nav>
       </div>
       <p class="text-secondary mb-3">Unclassified transactions still need review. Counts reflect the filters below, except classification.</p>
       <form method="get" class="row g-2 mb-3"
             th:action="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year})}">
-        <input th:if="${unclassifiedOnly}" type="hidden" name="unresolved" value="true">
+        <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+        <input type="hidden" name="unresolved" th:value="${unclassifiedOnly}">
         <div class="col-12 col-sm-6 col-lg-3">
           <label class="form-label" for="bank-filter-from">From</label>
           <input id="bank-filter-from" class="form-control" type="date" name="from" th:value="${filter.from}">
@@ -55,7 +93,7 @@
           <label class="form-label" for="bank-filter-account">Account</label>
           <select id="bank-filter-account" class="form-select" name="accountId">
             <option value="">All accounts</option>
-            <option th:each="account : ${accounts}" th:value="${account.id}" th:selected="${account.id == filter.accountId}" th:text="|Account ${account.id} (${account.currency})|"></option>
+            <option th:each="account : ${accounts}" th:value="${account.id}" th:selected="${account.id == filter.accountId}" th:text="|${account.displayName ?: 'Account ' + account.id} (${account.currency})|"></option>
           </select>
         </div>
         <div class="col-12 col-sm-6 col-lg-3" th:unless="${unclassifiedOnly}">
@@ -75,7 +113,7 @@
         </div>
         <div class="col-12 col-lg-auto d-flex flex-wrap align-items-end gap-2">
           <button class="btn btn-outline-primary" type="submit">Filter transactions</button>
-          <a class="btn btn-link" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year})}">Clear filters</a>
+          <a class="btn btn-link" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId})}">Clear filters</a>
         </div>
       </form>
       <p class="text-secondary mb-0" th:if="${!bankRows.isEmpty()}" th:text="|Showing ${bankRows.size()} of ${bookedCount} booked transactions this year.|"></p>
@@ -89,18 +127,33 @@
     </div>
     <form id="bank-bulk-actions" method="post" class="card-body border-top"
           th:if="${bankCanWrite and !bankRows.isEmpty()}"
+          th:attr="data-filtered=${#strings.listJoin(filteredRowKeys, ',')}"
           th:action="@{/portfolios/{id}/annual-bank-review/{y}/decisions(id=${profileId},y=${year})}">
       <h4 class="h3 mb-1">Bulk actions</h4>
+      <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+      <input type="hidden" name="from" th:value="${filter.from}"><input type="hidden" name="through" th:value="${filter.through}">
+      <input type="hidden" name="accountId" th:value="${filter.accountId}"><input type="hidden" name="kind" th:value="${filter.kind}">
+      <input type="hidden" name="counterparty" th:value="${filter.counterparty}"><input type="hidden" name="description" th:value="${filter.description}">
+      <input type="hidden" name="unresolved" th:value="${unclassifiedOnly}">
+      <div id="bank-off-page-selection"></div>
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <span id="bank-selection-count" role="status">0 selected</span>
+        <button id="bank-select-filtered" type="button" class="btn btn-sm btn-outline-secondary" disabled th:text="|Select all ${#lists.size(filteredRowKeys)} filtered|"></button>
+        <button id="bank-clear-selection" type="button" class="btn btn-sm btn-link" disabled>Clear selection</button>
+      </div>
       <p class="text-secondary mb-3">Select rows in the table below, then choose an action.</p>
       <div class="row g-3">
         <fieldset class="col-12 col-lg-6">
           <legend class="h4">Classify selected rows</legend>
           <label class="form-label" for="bank-bulk-classification">Classification</label>
           <select class="form-select mb-2" id="bank-bulk-classification" name="classification">
+            <option value="">Choose classification</option>
             <option value="INCOME">Income</option>
             <option value="SPENDING">Spending</option>
             <option value="ESTIMATED_ALLOCATION">Estimate: allocation to an uncovered owned account</option>
             <option value="TAX">Tax payment or refund</option>
+            <option value="INVESTMENT_FUNDING">Investment funding</option>
+            <option value="FX_EXCHANGE">Currency exchange</option>
             <option value="EXCEPTIONAL">Exceptional cash (not ordinary income or spending)</option>
             <option value="REFUND">Refund</option>
             <option value="REIMBURSEMENT">Reimbursement</option>
@@ -108,9 +161,29 @@
             <option value="REVIEW">Needs review</option>
             <option value="RESET">Reset to automatic</option>
           </select>
-          <label class="form-label" for="bank-related-row">Original row (refund, reimbursement or reversal only)</label>
-          <input class="form-control mb-2" id="bank-related-row" name="related" placeholder="Statement:row">
+          <label class="form-label" for="bank-original-search">Original booking (adjustments only)</label>
+          <input type="search" class="form-control mb-2" id="bank-original-search" list="bank-originals" placeholder="Search by date, amount or title">
+          <input type="hidden" id="bank-related-row" name="related">
+          <datalist id="bank-originals">
+            <option th:each="original : ${adjustmentOriginals}" th:value="|${original.label} [${original.key}]|" th:attr="data-key=${original.key}"></option>
+          </datalist>
           <button class="btn btn-primary" type="submit">Apply to selected rows</button>
+        </fieldset>
+        <fieldset class="col-12 col-lg-6">
+          <legend class="h4">Link selected spending rows</legend>
+          <p class="text-secondary">Only rows classified as Spending can be linked. Saving replaces both values; choose both to include the rows in the comparison.</p>
+          <label class="form-label" for="bank-spending-category">Spending category</label>
+          <select class="form-select mb-2" id="bank-spending-category" name="categoryId">
+            <option value="">No category</option>
+            <option th:each="category : ${spendingCategories}" th:value="${category.id}" th:text="${category.name}"></option>
+          </select>
+          <label class="form-label" for="bank-spending-treatment">Budget treatment</label>
+          <select class="form-select mb-2" id="bank-spending-treatment" name="treatment">
+            <option value="">Not set</option>
+            <option th:each="treatment : ${spendingTreatments}" th:value="${treatment.name()}" th:text="${treatment.label()}"></option>
+          </select>
+          <button class="btn btn-outline-primary" type="submit"
+                  th:attr="formaction=@{/portfolios/{id}/annual-bank-review/{y}/spending-assignments(id=${profileId},y=${year})}">Save spending link</button>
         </fieldset>
         <fieldset class="col-12 col-lg-6">
           <legend class="h4">Adjust normalized totals</legend>
@@ -125,13 +198,23 @@
         </fieldset>
       </div>
     </form>
+    <div class="alert alert-danger mx-3" role="alert" th:if="${bankReviewError != null}" th:text="${bankReviewError}"></div>
+    <details th:if="${bankCanWrite and !reviewGroups.isEmpty()}" class="px-3 py-2 border-top">
+      <summary>Unresolved groups by account, operation and counterparty</summary>
+      <ul class="list-unstyled mb-0">
+        <li th:each="group : ${reviewGroups}" class="d-flex flex-wrap gap-2 align-items-center py-1">
+          <span th:text="|Account ${group.key.accountId} · ${group.key.operation} · ${group.key.counterparty ?: 'Unknown counterparty'}|"></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" th:attr="data-bank-group=${#strings.listJoin(group.value, ',')}" th:text="|Select ${#lists.size(group.value)}|"></button>
+        </li>
+      </ul>
+    </details>
     <div th:unless="${bankRows.isEmpty()}" class="table-responsive" role="region" aria-label="Booked transactions table" tabindex="0">
       <table class="table table-vcenter table-hover mb-0">
         <thead>
         <tr>
           <th th:if="${bankCanWrite}" scope="col">Select</th>
           <th scope="col">Booking</th><th scope="col">Description / title</th><th scope="col">Counterparty</th>
-          <th scope="col" class="text-end">Amount</th><th scope="col">Classification</th><th scope="col">Normalized review</th>
+          <th scope="col" class="text-end">Amount</th><th scope="col">Classification</th><th scope="col">Spending link</th><th scope="col">Normalized review</th>
         </tr>
         </thead>
         <tbody>
@@ -147,23 +230,132 @@
           </td>
           <td>
             <div th:text="${row.counterpartyName}"></div>
-            <small class="text-secondary d-block" th:text="${row.rawCounterpartyAccount ?: row.counterpartyAccount}"></small>
+            <details th:if="${row.rawCounterpartyAccount != null or row.counterpartyAccount != null}">
+              <summary class="small">Transaction details</summary>
+              <small class="text-secondary d-block text-break" th:text="${row.rawCounterpartyAccount ?: row.counterpartyAccount}"></small>
+            </details>
           </td>
           <td class="text-end text-nowrap" th:text="${row.amount + ' ' + row.currency}"></td>
-          <td><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span></td>
+          <td><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span>
+            <th:block th:if="${bankCanWrite}">
+              <div th:each="suggestion : ${suggestions.get(row.key)}" class="small mt-1">
+                <div th:text="${suggestion.label}"></div>
+                <button th:if="${suggestion.related != null}" type="button" class="btn btn-sm btn-outline-secondary"
+                        th:attr="data-bank-original=|${suggestion.related.statementId}:${suggestion.related.sourceOrdinal}|,data-bank-booking=${row.key}">Preview original</button>
+              </div>
+            </th:block>
+          </td>
+          <td th:with="assignment=${spendingAssignments.get(row.key)}">
+            <div th:if="${row.kind.name() == 'SPENDING' or (row.kind.name() == 'REVIEW' and assignment != null and assignment.ruleId != null)}">
+              <div th:text="${assignment != null and assignment.categoryId != null ? spendingCategoryNames.get(assignment.categoryId) : 'No category'}"></div>
+              <small class="text-secondary d-block" th:text="${assignment != null and assignment.treatment != null ? assignment.treatment.label() : 'Treatment not set'}"></small>
+              <small class="text-secondary" th:if="${assignment != null and assignment.ruleId != null}" th:text="|Import rule #${assignment.ruleId}|"></small>
+            </div>
+          </td>
           <td th:text="${row.exclusion == null ? 'Included' : 'Excluded: ' + (row.exclusion.reason ?: 'No reason supplied')}"></td>
         </tr>
         </tbody>
       </table>
+    </div>
+    <nav th:if="${reviewPageCount > 1}" class="d-flex flex-wrap gap-3 align-items-center px-3 py-2" aria-label="Transaction pages">
+      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},unresolved=${filter.unresolved},page=${reviewPage - 1})}">Previous page</a>
+      <span th:text="|Page ${reviewPage} of ${reviewPageCount}|"></span>
+      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},unresolved=${filter.unresolved},page=${reviewPage + 1})}">Next page</a>
+    </nav>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="bank-budget-title">
+    <div class="card-body">
+      <h3 id="bank-budget-title" class="h2">Linked actuals vs. budget</h3>
+      <a th:href="@{/portfolios/{id}/simulation/annual-costs(id=${profileId},year=${year},planId=${comparisonPlanId})}" th:if="${year >= 1900 and year <= 2200}">Open Annual Costs to select a budget</a>
+      <p th:if="${comparisonPlanId != null and spendingComparison == null}" class="mb-0">No saved Annual Costs breakdown for this plan and year.</p>
+      <div th:if="${spendingComparison != null}" class="mt-2">
+        <p th:text="|${spendingComparison.planName} · ${comparisonCurrency}|"></p>
+        <p th:unless="${comparisonCoverageComplete}" class="alert alert-warning">Statement coverage is incomplete. Observed amounts are partial and are not annualized.</p>
+        <p th:if="${comparisonCoverageComplete}" class="text-secondary">Full-year statements for registered accounts. This does not establish that all spending accounts are registered.</p>
+        <p class="text-secondary">Observed actuals are net booked spending and valid adjustments in the budget currency. They use confirmed spending links, ignore normalization exclusions, and do not change the plan or approvals.</p>
+        <div class="table-responsive">
+          <table class="table table-vcenter mb-2">
+            <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Observed linked actual</th><th scope="col" class="text-end">Annual budget</th></tr></thead>
+            <tbody>
+              <tr th:each="row : ${spendingComparison.rows}">
+                <th scope="row"><div th:text="${row.label}"></div>
+                  <small class="text-secondary" th:if="${row.label != row.category}" th:text="|Category: ${row.category}|"></small>
+                </th>
+                <td class="text-end" th:text="${row.actual == null ? 'No linked bookings' : row.actual.toPlainString()}"></td>
+                <td class="text-end" th:text="${row.budget == null ? 'No budget group' : row.budget.toPlainString()}"></td>
+              </tr>
+              <tr>
+                <th scope="row">Annual extras (all linked categories)</th>
+                <td class="text-end" th:text="${spendingComparison.extraActual == null ? 'No linked bookings' : spendingComparison.extraActual.toPlainString()}"></td>
+                <td class="text-end" th:text="${format.money(spendingComparison.extraBudget)}"></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="mb-0" th:text="|${spendingComparison.actuals.unmappedCount} spending or adjustment bookings missing a category or treatment (net ${spendingComparison.actuals.unmappedAmount.toPlainString()} ${comparisonCurrency}); ${spendingComparison.actuals.otherCurrencyCount} in other currencies excluded; ${unresolvedCount} bookings still need classification.|"></p>
+      </div>
+    </div>
+  </section>
+
+  <section th:if="${bankCanWrite}" class="card mb-3" aria-labelledby="bank-spending-rules-title">
+    <div class="card-body">
+      <h3 id="bank-spending-rules-title" class="h2">Spending categories and import rules</h3>
+      <p class="text-secondary">Add a shared category here or in Annual Costs. Rules only link new outgoing bookings, never classify them. Owned transfers and conflicting rules are skipped. Old bookings are not backfilled.</p>
+      <form class="d-flex flex-wrap align-items-end gap-2 mb-3" method="post"
+            th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-categories(id=${profileId},y=${year})}">
+        <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+        <div><label class="form-label" for="new-spending-category">New spending category</label>
+          <input class="form-control" id="new-spending-category" name="name" maxlength="120" required></div>
+        <button class="btn btn-outline-primary" type="submit">Add category</button>
+      </form>
+      <form th:unless="${spendingCategories.isEmpty()}" class="row g-2 align-items-end" method="post"
+            th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules(id=${profileId},y=${year})}">
+        <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+        <div class="col-md-4"><label class="form-label" for="spending-rule-category">Category</label>
+          <select class="form-select" id="spending-rule-category" name="categoryId" required>
+            <option value="">Select category</option>
+            <option th:each="category : ${spendingCategories}" th:value="${category.id}" th:text="${category.name}"></option>
+          </select></div>
+        <div class="col-md-4"><label class="form-label" for="spending-rule-account">Counterparty account</label>
+          <input class="form-control" id="spending-rule-account" name="account" maxlength="100"></div>
+        <div class="col-md-4"><label class="form-label" for="spending-rule-title">Exact title</label>
+          <input class="form-control" id="spending-rule-title" name="title" maxlength="500"></div>
+        <div class="col-md-4"><label class="form-label" for="spending-rule-treatment">Budget treatment (optional)</label>
+          <select class="form-select" id="spending-rule-treatment" name="treatment">
+            <option value="">Leave treatment unset</option>
+            <option th:each="treatment : ${spendingTreatments}" th:value="${treatment.name()}" th:text="${treatment.label()}"></option>
+          </select></div>
+        <div class="col-md-4"><label class="form-label" for="spending-rule-minimum" th:text="|Minimum outflow (${comparisonCurrency})|"></label>
+          <input class="form-control" id="spending-rule-minimum" name="minimum" type="number" min="0.01" step="0.01"></div>
+        <div class="col-md-4"><button class="btn btn-outline-primary" type="submit">Add import rule</button></div>
+        <small class="text-secondary">Enter an account, an exact title, or both. A treatment requires both; annual extras also require a minimum outflow.</small>
+      </form>
+      <ul th:unless="${spendingRules.isEmpty()}" class="list-group mt-3">
+        <li th:each="rule : ${spendingRules}" class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
+          <div>
+            <strong th:text="|#${rule.id} · ${spendingCategoryNames.get(rule.categoryId)}|"></strong>
+            <span th:if="${rule.title != null}" th:text="|Title: ${rule.title}|"></span>
+            <span th:if="${rule.treatment != null}" th:text="${rule.treatment.label()}"></span>
+            <span th:if="${rule.minimum != null}" th:text="|Minimum: ${format.moneyInput(rule.minimum)} ${rule.currency}|"></span>
+            <details th:if="${rule.account != null}"><summary>Counterparty account</summary><span th:text="${rule.account}"></span></details>
+          </div>
+          <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/{ruleId}/disable(id=${profileId},y=${year},ruleId=${rule.id})}">
+            <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Disable</button>
+          </form>
+        </li>
+      </ul>
     </div>
   </section>
 
   <section class="card mb-3" aria-labelledby="bank-summary-title">
     <div class="card-body">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-        <h3 id="bank-summary-title" class="h2 mb-0">Annual bank summary</h3>
+        <h3 id="bank-summary-title" class="h2 mb-0">Cash-flow details</h3>
         <div class="d-flex flex-wrap gap-2">
           <a class="btn btn-outline-secondary" th:href="@{/portfolios/{id}/annual-bank-review/{y}/totals.csv(id=${profileId},y=${year})}">Export totals CSV</a>
+          <a class="btn btn-outline-secondary" th:href="@{/portfolios/{id}/annual-bank-review/{y}/monthly.csv(id=${profileId},y=${year})}">Export monthly CSV</a>
           <a class="btn btn-outline-secondary" th:if="${normalized.totals != null}" th:href="@{/portfolios/{id}/annual-bank-review/{y}/normalized.csv(id=${profileId},y=${year})}">Export normalized CSV</a>
         </div>
       </div>
@@ -172,19 +364,26 @@
     </div>
     <div th:unless="${bankFlows.isEmpty()}" class="table-responsive" role="region" aria-label="Factual bank flows table" tabindex="0">
     <table class="table table-vcenter mb-0">
-      <thead><tr><th>Period</th><th>Currency</th><th>Income</th><th>Actual spending before refunds</th><th>Estimated allocations</th><th>Refunds and reimbursements</th><th>Tax cash flow</th><th>Net owned transfers</th><th>Exceptional cash</th><th>Net booked cash</th></tr></thead>
+      <thead><tr><th>Period</th><th>Currency</th><th>Income</th><th>Actual spending before refunds</th><th>Estimated allocations</th><th>Spending adjustments</th><th>Net spending cash</th><th>Tax cash flow</th><th>Net owned transfers</th><th>Investment funding</th><th>Currency exchanges</th><th>Exceptional cash</th><th>Unclassified net</th><th>Unclassified credits</th><th>Unclassified debits</th><th>Unclassified count</th><th>Net booked cash</th></tr></thead>
       <tbody>
       <tr th:each="row : ${bankFlows}" th:with="flow=${row.flows}">
         <th scope="row" th:text="${row.period}"></th>
         <td th:text="${row.currency}"></td>
-        <td th:text="${flow.income().toPlainString()}"></td>
-        <td th:text="${flow.spendingCash().toPlainString()}"></td>
-        <td th:text="${flow.estimatedAllocationCash().toPlainString()}"></td>
-        <td th:text="${flow.refunds().toPlainString()}"></td>
-        <td th:text="${flow.taxCash().toPlainString()}"></td>
-        <td th:text="${flow.transfers().toPlainString()}"></td>
-        <td th:text="${flow.exceptional().toPlainString()}"></td>
-        <td th:text="${flow.cashChange.toPlainString()}"></td>
+        <td th:text="${format.moneyInput(flow.income())}"></td>
+        <td th:text="${format.moneyInput(flow.spendingCash())}"></td>
+        <td th:text="${format.moneyInput(flow.estimatedAllocationCash())}"></td>
+        <td th:text="${format.moneyInput(flow.refunds())}"></td>
+        <td th:text="${format.moneyInput(flow.spendingCash().add(flow.refunds()))}"></td>
+        <td th:text="${format.moneyInput(flow.taxCash())}"></td>
+        <td th:text="${format.moneyInput(flow.transfers())}"></td>
+        <td th:text="${format.moneyInput(flow.investmentFunding())}"></td>
+        <td th:text="${format.moneyInput(flow.fxExchange())}"></td>
+        <td th:text="${format.moneyInput(flow.exceptional())}"></td>
+        <td th:text="${format.moneyInput(flow.unclassifiedCash())}"></td>
+        <td th:text="${format.moneyInput(flow.unclassifiedCredits())}"></td>
+        <td th:text="${format.moneyInput(flow.unclassifiedDebits())}"></td>
+        <td th:text="${row.period == 'Annual / 12' ? '-' : flow.unclassifiedCount()}"></td>
+        <td th:text="${format.moneyInput(flow.cashChange)}"></td>
       </tr>
       </tbody>
     </table>
@@ -193,27 +392,31 @@
       <h4>Normalized totals</h4>
       <p class="text-secondary mb-2" th:text="|${normalizedIncludedCount} bookings included; ${normalizedExcludedCount} excluded by review. Exclusions never change factual cash or Planning staging.|"></p>
       <p class="mb-0" th:if="${normalized.unavailable != null}" th:text="${'Unavailable: ' + normalized.unavailable}"></p>
+      <p th:if="${normalizedRecurring.missing > 0}" class="text-secondary" th:text="|${normalizedRecurring.missing} included spending or adjustment bookings still lack a category or treatment. The recurring figure is partial.|"></p>
+      <p th:if="${normalizedRecurring.unavailable != null}" th:text="${'Recurring spending unavailable: ' + normalizedRecurring.unavailable}"></p>
+      <p th:if="${baseEquivalent != null and baseEquivalent.totals != null}" th:text="|Portfolio currency equivalent (booking-date FX): net reviewed cash ${format.moneyInput(baseEquivalent.totals.cashChange)}, net classified spending ${format.moneyInput(baseEquivalent.totals.spending)} ${baseEquivalent.currency}|"></p>
+      <p th:if="${baseEquivalent != null and baseEquivalent.unavailable != null}" th:text="${'Portfolio currency equivalent unavailable: ' + baseEquivalent.unavailable}"></p>
       <dl class="row g-2 mb-0" th:if="${normalized.totals != null}">
         <div class="col-12 col-sm-6 col-xl">
           <dt>Net reviewed cash</dt>
-          <dd class="mb-0" th:text="${normalized.totals.cashChange.toPlainString() + ' ' + normalized.currency}"></dd>
+          <dd class="mb-0" th:text="|${format.moneyInput(normalized.totals.cashChange)} ${normalized.currency}|"></dd>
         </div>
         <div class="col-12 col-sm-6 col-xl">
           <dt>Classified income</dt>
-          <dd class="mb-0" th:text="${normalized.totals.income.toPlainString() + ' ' + normalized.currency}"></dd>
+          <dd class="mb-0" th:text="|${format.moneyInput(normalized.totals.income)} ${normalized.currency}|"></dd>
         </div>
         <div class="col-12 col-sm-6 col-xl">
           <dt>Net classified spending</dt>
-          <dd class="mb-0" th:text="${normalized.totals.spending.toPlainString() + ' ' + normalized.currency}"></dd>
+          <dd class="mb-0" th:text="|${format.moneyInput(normalized.totals.spending)} ${normalized.currency}|"></dd>
         </div>
         <div class="col-12 col-sm-6 col-xl">
           <dt>Estimated spending</dt>
-          <dd class="mb-0" th:text="${normalized.totals.estimatedSpending.toPlainString() + ' ' + normalized.currency}"></dd>
+          <dd class="mb-0" th:text="|${format.moneyInput(normalized.totals.estimatedSpending)} ${normalized.currency}|"></dd>
           <dd class="text-secondary small mb-0">Not included in classified spending</dd>
         </div>
         <div class="col-12 col-sm-6 col-xl">
           <dt>Net tax paid</dt>
-          <dd class="mb-0" th:text="${normalized.totals.tax.toPlainString() + ' ' + normalized.currency}"></dd>
+          <dd class="mb-0" th:text="|${format.moneyInput(normalized.totals.tax)} ${normalized.currency}|"></dd>
         </div>
       </dl>
     </div>
@@ -221,13 +424,14 @@
 
   <section class="card mb-3" id="bank-coverage" aria-labelledby="bank-coverage-title">
     <div class="card-body">
-      <h3 id="bank-coverage-title" class="h2">Statement coverage</h3>
+      <h3 id="bank-coverage-title" class="h2">Accounts and imports</h3>
       <p class="text-secondary">Coverage counts file-declared statement periods for registered accounts only. Older uploads with manually entered dates do not count as verified coverage.</p>
       <p class="mb-0" th:if="${accounts.isEmpty()}">No registered accounts.</p>
       <ul class="list-unstyled mb-0" th:unless="${accounts.isEmpty()}">
         <li class="d-flex flex-wrap gap-2 py-1" th:each="account : ${accounts}">
-          <strong th:text="|Account ${account.id} (${account.currency})|"></strong>
-          <span class="badge bg-secondary-lt" th:text="|${coveredDaysByAccount[account.id]} of ${daysInReviewYear} days|"></span>
+          <strong th:text="|${account.displayName ?: 'Account ' + account.id} (${account.currency})|"></strong>
+          <span class="badge bg-secondary-lt" th:if="${account.expectsStatements}" th:text="|${coveredDaysByAccount[account.id]} of ${daysInReviewYear} days|"></span>
+          <span class="badge bg-secondary-lt" th:unless="${account.expectsStatements}">No statements expected</span>
         </li>
       </ul>
       <details class="mt-2" th:unless="${bankCoverageWindows.isEmpty()}">
@@ -239,9 +443,31 @@
       </details>
     </div>
     <div th:if="${bankCanWrite}" class="card-body border-top">
+      <div th:if="${bankAccountError != null}" class="alert alert-danger" role="alert" th:text="${bankAccountError}"></div>
+      <details th:unless="${accounts.isEmpty()}" class="mb-3">
+        <summary>Configure account roles and statement expectations</summary>
+        <form th:each="account : ${accounts}" method="post" class="row g-2 align-items-end mb-3"
+              th:action="@{/portfolios/{id}/annual-bank-review/{y}/accounts/{accountId}/settings(id=${profileId},y=${year},accountId=${account.id})}">
+          <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+          <div class="col-sm-4"><label class="form-label">
+            <span th:text="|Account ${account.id} name|"></span>
+            <input class="form-control" name="displayName" maxlength="120" th:value="${account.displayName}">
+          </label></div>
+          <div class="col-sm-4"><label class="form-label">Role
+            <select class="form-select" name="role">
+              <option value="">Not set</option>
+              <option th:each="role : ${bankAccountRoles}" th:value="${role.name()}" th:selected="${account.role == role}" th:text="${#strings.replace(role.name(), '_', ' ')}"></option>
+            </select>
+          </label></div>
+          <div class="col-sm-4">
+            <label class="form-check"><input class="form-check-input" type="checkbox" name="expectsStatements" value="true" th:checked="${account.expectsStatements}"> Expect statements</label>
+            <button class="btn btn-sm btn-outline-primary" type="submit">Save account settings</button>
+          </div>
+        </form>
+      </details>
       <div class="row g-3">
     <section class="col-lg-6">
-      <h4>Register an owned account</h4>
+      <h4>Register an account or transfer destination</h4>
       <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/accounts(id=${profileId},y=${year})}">
         <label class="form-label">Bank account identifier
           <input class="form-control" name="account" maxlength="128" required>
@@ -258,7 +484,7 @@
         <label class="form-label">Account
           <select class="form-select" name="accountId" required>
             <option value="">Select account</option>
-            <option th:each="account : ${accounts}" th:value="${account.id}" th:text="${'Account ' + account.id + ' (' + account.currency + ')'}"></option>
+            <option th:each="account : ${accounts}" th:value="${account.id}" th:text="|${account.displayName ?: 'Account ' + account.id} (${account.currency})|"></option>
           </select>
         </label>
         <p class="text-secondary">The file must declare the selected account, its currency, and the inclusive statement dates.</p>
@@ -270,10 +496,13 @@
     </div>
   </section>
 
-  <section th:if="${bankCanWrite}" class="card mb-3" aria-labelledby="bank-planning-title">
+  <section class="card mb-3" aria-labelledby="bank-planning-title">
     <div class="card-body">
-    <h3 id="bank-planning-title" class="h2">Planning Timeline</h3>
-    <p class="text-secondary mb-0" th:if="${planningBlocker != null}" th:text="${planningBlocker}"></p>
+    <h3 id="bank-planning-title" class="h2">Financial year closing</h3>
+    <p class="text-secondary mb-0" th:unless="${bankCanWrite}">Only the portfolio owner can stage or approve a year.</p>
+    <ul th:if="${bankCanWrite and !planningBlockers.isEmpty()}" class="mb-2">
+      <li th:each="blocker : ${planningBlockers}" th:text="${blocker}"></li>
+    </ul>
     <form th:if="${planningSpending != null}" method="post"
           th:action="@{/portfolios/{id}/annual-bank-review/{y}/planning-draft(id=${profileId},y=${year})}">
       <p th:text="${'Total to split: ' + planningSpending.toPlainString() + ' ' + planningCurrency}"></p>
@@ -296,11 +525,19 @@
     </form>
     </div>
   </section>
-  <section class="card mb-3" id="incomplete-approvals" aria-labelledby="bank-approvals-title" th:if="${canApproveIncomplete or incompleteApprovalNeedsDraft or !incompleteApprovals.isEmpty()}">
+  <section class="card mb-3" id="incomplete-approvals" aria-labelledby="bank-approvals-title" th:if="${canApproveComplete or completeApprovalNeedsDraft or canApproveIncomplete or incompleteApprovalNeedsDraft or !incompleteApprovals.isEmpty()}">
     <div class="card-body">
-    <h3 id="bank-approvals-title" class="h2">Incomplete approvals</h3>
-    <p>These revisions preserve provisional bank evidence. They do not finalize Planning, change actuals, or update a Retirement plan.</p>
-    <p th:if="${incompleteApprovalNeedsDraft}">Open or reopen the historical draft from <a th:href="@{/portfolios/{profileId}/simulation(profileId=${profileId})}">Planning</a> before approving incomplete coverage.</p>
+    <h3 id="bank-approvals-title" class="h2">Annual bank approvals</h3>
+    <p>Approval freezes evidence for review. It does not finalize Planning, change actuals, or update Retirement assumptions.</p>
+    <p th:if="${incompleteApprovalNeedsDraft or completeApprovalNeedsDraft}">Open or reopen the historical draft from <a th:href="@{/portfolios/{profileId}/simulation(profileId=${profileId})}">Planning</a> before approving the bank review.</p>
+    <form method="post" th:if="${canApproveComplete}"
+        th:action="@{/portfolios/{profileId}/annual-bank-review/{year}/approve-complete(profileId=${profileId},year=${year})}">
+      <label class="form-label" for="bank-complete-reason">Approval notes</label>
+      <input class="form-control mb-2" id="bank-complete-reason" name="reason" maxlength="500" required>
+      <label class="form-check"><input class="form-check-input" type="checkbox" name="allAccountsConfirmed" value="true" required> I confirm all relevant statement accounts are included.</label>
+      <label class="form-check" th:if="${canApproveRecurringBaseline}"><input class="form-check-input" type="checkbox" name="approveBaseline" value="true"> Also approve normalized recurring spending as a reference baseline for Retirement.</label>
+      <button type="submit" class="btn btn-primary">Approve complete review</button>
+    </form>
     <form method="post" th:if="${canApproveIncomplete}"
         th:action="@{/portfolios/{profileId}/annual-bank-review/{year}/approve-incomplete(profileId=${profileId},year=${year})}">
       <label class="form-label" for="bank-incomplete-reason">What coverage is missing?</label>
@@ -308,9 +545,10 @@
       <button type="submit" class="btn btn-outline-primary">Approve as incomplete</button>
     </form>
     <details class="my-2" th:each="approval : ${incompleteApprovals}" th:attr="open=${approvalStat.first ? 'open' : null}">
-      <summary th:text="${'Approved incomplete - revision ' + approval.revision}"></summary>
+      <summary th:text="|Approved ${approval.complete ? 'complete' : 'incomplete'} - revision ${approval.revision}|"></summary>
       <p th:text="${approval.reason}"></p>
       <p th:text="${'Approved by ' + approval.approvedBy + ' at ' + approval.approvedAt}"></p>
+      <p th:if="${approval.evidence.approvedRecurringBaseline != null}" th:text="|Approved Retirement reference baseline: ${format.moneyInput(approval.evidence.approvedRecurringBaseline)} ${approval.evidence.normalizedCurrency}|"></p>
       <ul>
         <li th:each="coverageEntry : ${approval.evidence.coverage}" th:text="${'Account ' + coverageEntry.key + ': ' + coverageEntry.value + ' of ' + daysInReviewYear + ' days covered'}"></li>
       </ul>
@@ -323,8 +561,11 @@
       <p th:text="${'Booking statement IDs: ' + approval.evidence.bookingStatementIds}"></p>
       <ul><li th:each="classification : ${approval.evidence.classifications}" th:text="${classification.key + ': ' + classification.value}"></li></ul>
       <ul th:unless="${approval.evidence.normalizationExclusions.isEmpty()}">
-        <li th:each="excluded : ${approval.evidence.normalizationExclusions}"
-            th:text="|Normalized exclusion ${excluded.id.statementId}:${excluded.id.sourceOrdinal}: ${excluded.reason ?: 'No reason supplied'}|"></li>
+        <li th:each="excluded : ${approval.evidence.normalizationExclusions}">
+          <span th:text="|Normalized exclusion ${excluded.id.statementId}:${excluded.id.sourceOrdinal}: ${excluded.reason ?: 'No reason supplied'}|"></span>
+          <ul th:unless="${excluded.sources.isEmpty()}"><li th:each="source : ${excluded.sources}"
+              th:text="|Linked selection ${source.id.statementId}:${source.id.sourceOrdinal}: ${source.reason ?: 'No reason supplied'}|"></li></ul>
+        </li>
       </ul>
       <ul>
         <li th:each="total : ${approval.evidence.bookedTotals}"
@@ -339,5 +580,6 @@
   </section>
 
 </main>
+<script src="/js/annual-bank-review.js" defer></script>
 </body>
 </html>

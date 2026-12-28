@@ -319,7 +319,7 @@ public final class MBankStatementParser {
     return normalized.matches("[0-9]{26}") ? normalized : null;
   }
 
-  private static String counterpartyAccount(String value) {
+  public static String counterpartyAccount(String value) {
     if (value == null) {
       return null;
     }
@@ -332,7 +332,13 @@ public final class MBankStatementParser {
   }
 
   private static String compactAccount(String value) {
-    return value.replaceAll("[\\s\\u00a0\\u202f]+", "").toUpperCase(Locale.ROOT);
+    String compact = value.replaceAll("[\\s\\u00a0\\u202f]+", "").toUpperCase(Locale.ROOT);
+    if (compact.startsWith("'")) {
+      return compact.substring(
+          1,
+          compact.length() > 1 && compact.endsWith("'") ? compact.length() - 1 : compact.length());
+    }
+    return compact;
   }
 
   private static List<String> required(Map<String, List<String>> metadata, String field, int size) {

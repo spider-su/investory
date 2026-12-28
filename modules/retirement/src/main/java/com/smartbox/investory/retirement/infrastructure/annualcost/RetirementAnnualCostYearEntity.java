@@ -28,6 +28,9 @@ public class RetirementAnnualCostYearEntity {
   @Column(name = "plan_id", nullable = false)
   private Long planId;
 
+  @Column(name = "portfolio_id", nullable = false)
+  private Long portfolioId;
+
   @Column(name = "year", nullable = false)
   private int year;
 

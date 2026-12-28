@@ -30,8 +30,31 @@ public class BankStatementLedger {
         || !currency.matches("[A-Z]{3}")) {
       throw new IllegalArgumentException("Bank account identifier and currency are required");
     }
-    String normalized = MBankStatementParser.normalizePolishAccount(externalAccountId);
-    String account = normalized == null ? externalAccountId.strip() : normalized;
+    String account = MBankStatementParser.counterpartyAccount(externalAccountId);
+    var existing =
+        jdbc
+            .query(
+                """
+                SELECT id, external_account_id, currency FROM investory.bank_ledger_account
+                WHERE profile_id = ?
+                """,
+                (rs, index) ->
+                    new Account(
+                        rs.getLong("id"),
+                        rs.getString("external_account_id"),
+                        rs.getString("currency")),
+                profileId)
+            .stream()
+            .filter(candidate -> account.equals(candidate.externalAccountId()))
+            .toList();
+    if (existing.size() > 1) {
+      throw new IllegalArgumentException(
+          "Multiple registered bank accounts match this identifier for profile");
+    }
+    if (!existing.isEmpty()) {
+      return registeredAccountId(
+          existing.getFirst().id(), existing.getFirst().currency(), currency);
+    }
     jdbc.update(
         """
         INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
@@ -45,29 +68,70 @@ public class BankStatementLedger {
             SELECT id, currency FROM investory.bank_ledger_account
             WHERE profile_id = ? AND external_account_id = ?
             """,
-            (rs, index) -> {
-              if (!currency.equals(rs.getString("currency"))) {
-                throw new IllegalArgumentException(
-                    "Bank account is registered with another currency");
-              }
-              return rs.getLong("id");
-            },
+            (rs, index) ->
+                registeredAccountId(rs.getLong("id"), rs.getString("currency"), currency),
             profileId,
             account)
         .getFirst();
+  }
+
+  private static long registeredAccountId(long id, String storedCurrency, String currency) {
+    if (!currency.equals(storedCurrency)) {
+      throw new IllegalArgumentException("Bank account is registered with another currency");
+    }
+    return id;
   }
 
   @Transactional(readOnly = true)
   public List<Account> accounts(long profileId) {
     return jdbc.query(
         """
-        SELECT id, external_account_id, currency FROM investory.bank_ledger_account
-        WHERE profile_id = ? ORDER BY id
+        SELECT a.id, a.external_account_id, a.currency, r.display_name, r.role,
+               COALESCE(r.expects_statements, true) AS expects_statements
+        FROM investory.bank_ledger_account a
+        LEFT JOIN investory.bank_ledger_account_review r ON r.account_id = a.id
+        WHERE a.profile_id = ? ORDER BY a.id
         """,
-        (rs, index) ->
-            new Account(
-                rs.getLong("id"), rs.getString("external_account_id"), rs.getString("currency")),
+        (rs, index) -> {
+          String role = rs.getString("role");
+          return new Account(
+              rs.getLong("id"),
+              rs.getString("external_account_id"),
+              rs.getString("currency"),
+              rs.getString("display_name"),
+              role == null ? null : AccountRole.valueOf(role),
+              rs.getBoolean("expects_statements"));
+        },
         profileId);
+  }
+
+  @Transactional
+  public void configureAccount(
+      long profileId,
+      long accountId,
+      String displayName,
+      AccountRole role,
+      boolean expectsStatements) {
+    int updated =
+        jdbc.update(
+            """
+            INSERT INTO investory.bank_ledger_account_review
+                (account_id, display_name, role, expects_statements)
+            SELECT id, ?, ?, ? FROM investory.bank_ledger_account
+            WHERE profile_id = ? AND id = ?
+            ON CONFLICT (account_id) DO UPDATE SET
+                display_name = EXCLUDED.display_name,
+                role = EXCLUDED.role,
+                expects_statements = EXCLUDED.expects_statements
+            """,
+            displayName == null || displayName.isBlank() ? null : displayName.strip(),
+            role == null ? null : role.name(),
+            expectsStatements,
+            profileId,
+            accountId);
+    if (updated == 0) {
+      throw new IllegalArgumentException("Unknown bank account for profile");
+    }
   }
 
   @Transactional(readOnly = true)
@@ -138,7 +202,7 @@ public class BankStatementLedger {
           var transaction =
               new ExternalBankTransaction(
                   BankDataProvider.CSV,
-                  rs.getString("external_account_id"),
+                  MBankStatementParser.counterpartyAccount(rs.getString("external_account_id")),
                   statementId + ":" + ordinal,
                   rs.getObject("booking_date", LocalDate.class),
                   rs.getObject("operation_date", LocalDate.class),
@@ -146,7 +210,7 @@ public class BankStatementLedger {
                   rs.getBigDecimal("signed_amount"),
                   rs.getString("currency"),
                   rs.getString("counterparty_name"),
-                  rs.getString("counterparty_account"),
+                  MBankStatementParser.counterpartyAccount(rs.getString("counterparty_account")),
                   rs.getString("description"),
                   null,
                   rs.getString("source_sha256"));
@@ -166,6 +230,11 @@ public class BankStatementLedger {
 
   @Transactional
   public long importStatement(long profileId, long accountId, byte[] source) {
+    return importWithStatus(profileId, accountId, source).statementId();
+  }
+
+  @Transactional
+  public ImportResult importWithStatus(long profileId, long accountId, byte[] source) {
     // Serialize imports for this account, including overlap and adjacent balance checks.
     Account account =
         jdbc
@@ -218,7 +287,7 @@ public class BankStatementLedger {
         if (!stored.from().equals(from) || !stored.through().equals(through)) {
           throw new IllegalArgumentException("This file was already imported with another period");
         }
-        return stored.id();
+        return new ImportResult(stored.id(), false);
       }
       if (!stored.from().isAfter(through) && !stored.through().isBefore(from)) {
         throw new IllegalArgumentException("Statement overlaps an existing import");
@@ -275,10 +344,35 @@ public class BankStatementLedger {
             ps.setString(11, transaction.rawCounterpartyAccount());
           });
     }
-    return id;
+    return new ImportResult(id, true);
   }
 
-  public record Account(long id, String externalAccountId, String currency) {}
+  public record ImportResult(long statementId, boolean newlyImported) {}
+
+  public enum AccountRole {
+    MAIN,
+    EVERYDAY_SPENDING,
+    SAVINGS,
+    INVESTMENT,
+    FAMILY,
+    EXTERNAL
+  }
+
+  public record Account(
+      long id,
+      String externalAccountId,
+      String currency,
+      String displayName,
+      AccountRole role,
+      boolean expectsStatements) {
+    public Account {
+      externalAccountId = MBankStatementParser.counterpartyAccount(externalAccountId);
+    }
+
+    public Account(long id, String externalAccountId, String currency) {
+      this(id, externalAccountId, currency, null, null, true);
+    }
+  }
 
   public record CoverageWindow(
       long accountId, long statementId, LocalDate from, LocalDate through) {}

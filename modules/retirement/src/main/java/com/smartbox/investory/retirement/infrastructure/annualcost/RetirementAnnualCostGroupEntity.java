@@ -29,6 +29,12 @@ public class RetirementAnnualCostGroupEntity {
   @Column(name = "year_id", nullable = false)
   private Long yearId;
 
+  @Column(name = "portfolio_id", nullable = false)
+  private Long portfolioId;
+
+  @Column(name = "category_id", nullable = false)
+  private Long categoryId;
+
   @Column(nullable = false, length = 120)
   private String name;
 

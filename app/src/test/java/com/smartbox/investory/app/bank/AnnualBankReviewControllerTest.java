@@ -11,6 +11,7 @@ import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewRow;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import java.time.LocalDate;
@@ -51,12 +52,20 @@ class AnnualBankReviewControllerTest {
     var fx = mock(CurrencyConversion.class);
     var planning = mock(BankReviewPlanningBridge.class);
     var approvals = mock(IncompleteBankReviewApprovals.class);
+    var annualCosts = mock(RetirementAnnualCostsApi.class);
     var controller =
         new AnnualBankReviewController(
-            ledger, jdbc, mock(AuthorizationService.class), portfolios, fx, planning, approvals);
+            ledger,
+            jdbc,
+            mock(AuthorizationService.class),
+            portfolios,
+            fx,
+            planning,
+            approvals,
+            annualCosts);
     var file = new MockMultipartFile("file", new byte[0]);
 
-    assertThatThrownBy(() -> controller.review(71, 2025, null, null, new ConcurrentModel()))
+    assertThatThrownBy(() -> controller.review(71, 2025, null, 3L, 1, null, new ConcurrentModel()))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.upload(71, 2025, 33, file, null))
@@ -68,9 +77,16 @@ class AnnualBankReviewControllerTest {
     assertThatThrownBy(() -> controller.stagePlanningDraft(71, 2025, null, null, true, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
-    assertThatThrownBy(() -> controller.decideNormalization(71, 2025, null, true, null, null))
+    assertThatThrownBy(() -> controller.decideNormalization(71, 2025, null, true, null, null, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
-    verifyNoInteractions(ledger, jdbc, portfolios, fx, planning, approvals);
+    assertThatThrownBy(() -> controller.assignSpending(71, 2025, null, null, null, null, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    assertThatThrownBy(
+            () -> controller.createSpendingRule(71, 2025, 1, null, null, null, null, null, null))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("403");
+    verifyNoInteractions(ledger, jdbc, portfolios, fx, planning, approvals, annualCosts);
   }
 }

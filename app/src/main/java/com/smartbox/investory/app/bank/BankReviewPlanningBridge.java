@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Year;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -32,16 +33,22 @@ public class BankReviewPlanningBridge {
   }
 
   String blocker(int year, Map<Long, Integer> coverage, int unresolved, BigDecimal netSpending) {
-    if (year >= Year.now(clock).getValue()) return "Only historical years can be staged";
+    return blockers(year, coverage, unresolved, netSpending).stream().findFirst().orElse(null);
+  }
+
+  List<String> blockers(
+      int year, Map<Long, Integer> coverage, int unresolved, BigDecimal netSpending) {
+    var blockers = new ArrayList<String>();
+    if (year >= Year.now(clock).getValue()) blockers.add("Only historical years can be staged");
     if (coverage.isEmpty()
         || coverage.values().stream().anyMatch(days -> days != Year.of(year).length())) {
-      return "Incomplete statement coverage";
+      blockers.add("Incomplete statement coverage");
     }
-    if (unresolved != 0) return "Resolve all unclassified bank bookings first";
+    if (unresolved != 0) blockers.add("Resolve all unclassified bank bookings first");
     if (netSpending == null || netSpending.signum() < 0) {
-      return "Non-negative normalized spending is required";
+      blockers.add("Factual net spending is unavailable or negative");
     }
-    return null;
+    return List.copyOf(blockers);
   }
 
   @Transactional
