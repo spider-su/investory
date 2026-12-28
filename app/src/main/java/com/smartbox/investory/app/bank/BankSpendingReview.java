@@ -135,9 +135,13 @@ public final class BankSpendingReview {
       BigDecimal minimum,
       String currency) {
     var draft = draftRule(portfolioId, categoryId, account, title, treatment, minimum, currency);
-    if (activeRules(portfolioId).stream().noneMatch(rule -> sameRule(rule, draft))) {
-      insertRule(portfolioId, draft, true);
+    var active = activeRules(portfolioId);
+    if (active.stream().anyMatch(rule -> sameRule(rule, draft))) return;
+    if (hasRuleConflict(active, draft)) {
+      throw new IllegalArgumentException(
+          "This rule overlaps an active import rule. Disable it or narrow this rule before saving.");
     }
+    insertRule(portfolioId, draft, true);
   }
 
   Rule draftRule(
@@ -217,20 +221,7 @@ public final class BankSpendingReview {
     var matches = new ArrayList<EntryId>();
     var totals = new TreeMap<String, BigDecimal>();
     int conflicts = 0;
-    boolean futureConflict =
-        active.stream()
-            .anyMatch(
-                rule ->
-                    !sameRule(rule, draft)
-                        && (rule.account() == null
-                            || draft.account() == null
-                            || rule.account().equals(draft.account()))
-                        && (rule.title() == null
-                            || draft.title() == null
-                            || rule.title().equals(draft.title()))
-                        && (rule.currency() == null
-                            || draft.currency() == null
-                            || rule.currency().equals(draft.currency())));
+    boolean futureConflict = hasRuleConflict(active, draft);
     for (var row : rows) {
       var tx = row.transaction();
       if (tx.bookingDate().getYear() != year
@@ -342,6 +333,22 @@ public final class BankSpendingReview {
         && (left.minimum() == null
             ? right.minimum() == null
             : right.minimum() != null && left.minimum().compareTo(right.minimum()) == 0);
+  }
+
+  private static boolean hasRuleConflict(List<Rule> active, Rule draft) {
+    return active.stream()
+        .anyMatch(
+            rule ->
+                !sameRule(rule, draft)
+                    && (rule.account() == null
+                        || draft.account() == null
+                        || rule.account().equals(draft.account()))
+                    && (rule.title() == null
+                        || draft.title() == null
+                        || rule.title().equals(draft.title()))
+                    && (rule.currency() == null
+                        || draft.currency() == null
+                        || rule.currency().equals(draft.currency())));
   }
 
   boolean disableRule(long portfolioId, long ruleId) {
@@ -522,10 +529,7 @@ public final class BankSpendingReview {
                         "RECURRING",
                         null));
       }
-      boolean isComparable =
-          includeAnnualExtras
-              || assignment == null
-              || assignment.treatment() != Treatment.ANNUAL_EXTRA;
+      boolean isComparable = includeAnnualExtras || bucket != extras;
       bucket.bookings++;
       all.bookings++;
       try {

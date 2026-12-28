@@ -1,6 +1,7 @@
 package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.Group;
@@ -65,7 +66,8 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                       ledger.transactions(
                           portfolioId,
                           LocalDate.of(1, 1, 1),
-                          yearBounds.atDay(yearBounds.length()).plusDays(3)),
+                          AnnualBankCashFlows.transferEvidenceThrough(
+                              yearBounds.atDay(yearBounds.length()))),
                       decisions,
                       accounts,
                       yearCoverage);

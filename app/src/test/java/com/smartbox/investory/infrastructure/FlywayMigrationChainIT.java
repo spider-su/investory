@@ -327,6 +327,11 @@ class FlywayMigrationChainIT {
             null,
             null,
             null);
+        assertThrows(
+            ResponseStatusException.class,
+            () ->
+                review.createSpendingRule(
+                    1, 2026, utilitiesId, null, "Receipt", null, null, null, null));
         jdbc.update(
             """
             INSERT INTO investory.bank_spending_rule (portfolio_id, category_id, title_match)
@@ -455,11 +460,18 @@ class FlywayMigrationChainIT {
                 "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ? AND rule_id IS NOT NULL",
                 Integer.class,
                 statement));
+        review.classify(1, 2023, List.of(imported + ":2"), "REVERSAL", imported + ":1", null, null);
         var originals =
             review.searchAdjustmentOriginals(1, 2026, statement + ":2", "receipt", null, null);
-        assertTrue(
+        assertFalse(
             originals.getBody().stream()
                 .anyMatch(original -> original.key().equals(imported + ":1")));
+        assertTrue(
+            originals.getBody().stream()
+                .anyMatch(original -> original.key().equals(imported + ":3")));
+        assertTrue(
+            originals.getBody().stream()
+                .anyMatch(original -> original.key().equals(statement + ":1")));
         assertThrows(
             ResponseStatusException.class,
             () ->
@@ -587,8 +599,43 @@ class FlywayMigrationChainIT {
         review.classify(1, 2026, purchases, "RESET", null, null, null);
         assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,0,0,true"));
         long secondary = ledger.registerAccount(1, "00000000000000000000000001", "PLN");
-        review.classify(
-            1, 2026, List.of(statement + ":3"), "ESTIMATED_ALLOCATION", null, null, null);
+        ledger.configureAccount(
+            1,
+            secondary,
+            "Synthetic destination",
+            BankStatementLedger.AccountRole.EVERYDAY_SPENDING,
+            true);
+        long groceries =
+            jdbc.queryForObject(
+                "SELECT investory.ensure_spending_category(1, 'Grocery and restaurants')",
+                Long.class);
+        var allocation = new RedirectAttributesModelMap();
+        review.saveReview(
+            1,
+            2026,
+            List.of(statement + ":3"),
+            "ESTIMATED_ALLOCATION",
+            null,
+            true,
+            groceries,
+            Treatment.RECURRING,
+            false,
+            null,
+            77L,
+            unfiltered,
+            null,
+            allocation);
+        assertEquals("Review saved", allocation.getFlashAttributes().get("bankReviewNotice"));
+        var estimated =
+            comparisonReader.load(1, 77, CurrencyType.PLN, comparisonPeriod).orElseThrow();
+        var groceryRow =
+            estimated.rows().stream()
+                .filter(row -> Long.valueOf(groceries).equals(row.categoryId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("Grocery and restaurants", groceryRow.label());
+        assertEquals(new BigDecimal("5.00"), groceryRow.estimated());
+        assertEquals(0, groceryRow.actual().signum());
         review.classify(1, 2026, List.of(statement + ":2"), "TAX", null, null, null);
         assertTrue(
             review
@@ -833,7 +880,16 @@ class FlywayMigrationChainIT {
         var provisional = yearEnd.history(2, 2026, owner).getFirst();
         assertFalse(provisional.complete());
         assertEquals(Map.of(missingAccount, 0), provisional.evidence().coverage());
-        review.createSpendingRule(1, 2022, utilitiesId, null, "Receipt", null, null, null, null);
+        review.createSpendingRule(
+            1,
+            2022,
+            utilitiesId,
+            "mt00 aaaa 0000 0000 0000 0000 0000 000",
+            "Receipt",
+            null,
+            null,
+            null,
+            null);
         ledger.registerAccount(1, "mt00 aaaa 0000 0000 0000 0000 0000 000", "PLN");
         byte[] ownedTransferFile =
             csv.replace("2026-", "2022-")

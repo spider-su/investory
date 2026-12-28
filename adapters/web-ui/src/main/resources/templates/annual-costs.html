@@ -71,8 +71,9 @@
               </div>
             </div>
           </div>
-          <div class="table-responsive">
-            <table class="table table-vcenter">
+          <p class="small text-secondary d-md-none mb-1">Scroll the table for more columns.</p>
+          <div class="table-responsive" role="region" aria-label="Spending comparison table" tabindex="0">
+            <table class="table table-vcenter iv-annual-costs__comparison-table">
               <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Planned</th><th scope="col" class="text-end">Actual</th><th scope="col" class="text-end">Estimated</th><th scope="col" class="text-end">Variance</th><th scope="col" class="text-end">Utilization</th></tr></thead>
               <tbody><tr th:each="row : ${comparison.rows}"><th:block th:replace="~{:: spendingComparisonCells(${row})}"></th:block></tr></tbody>
               <tfoot><tr class="fw-bold"><th:block th:replace="~{:: spendingComparisonCells(${total})}"></th:block></tr></tfoot>

@@ -182,8 +182,9 @@ spaces. New groups reuse a category with the same name. Renaming or copying an A
 group preserves its category ID; the group label and monthly amount remain budget data.
 
 Use **Apply to selected rows** to save applicable classification, category and treatment
-together. An owner can create a category without adding a budget group. Valid adjustments
-inherit their original booking's link; the original picker searches the portfolio on demand.
+together. An owner can create a category without adding a budget group. Each valid adjustment
+links to one original booking and inherits its spending link. The original picker searches the
+portfolio on demand and excludes purchases without enough remaining refundable amount.
 Spending links do not change source evidence, normalization exclusions or Planning approvals.
 
 From Annual Costs, open **Planned vs. actual**. The comparison reads the saved Annual Costs
@@ -198,14 +199,18 @@ booking-date FX into the plan's display currency and marks affected totals unava
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified
 outflows as actual spending, apply normalization exclusions, or modify plans and approvals.
 Only owner-confirmed allocations to uncovered owned accounts can contribute to estimates.
+Register the destination with its booking currency and an owned role such as **Everyday
+spending**. Mark **Expect statements** if that account should count toward coverage completeness.
+Select only the confirmed outflows, choose the estimate classification, then check **Save spending
+link** and select a category and treatment to save both decisions together.
 Verified reciprocal transfers are excluded; unresolved allocation decisions remain in review.
 
 Owners can set up **import rules** using a counterparty account, an exact title (case and
 whitespace normalized), or both. A rule can set treatment only with both fields. An annual-extra
 rule also needs a positive minimum outflow in the currency shown when saving it. Only one
-matching rule can link a new outgoing booking. Conflicts and known owned counterparties are
-left alone; positive bookings are never linked by a rule. The rule number is shown on linked
-bookings. Rules do not set the accounting classification or run again for reimports. Owners can
+matching rule can link a new outgoing booking. New rules cannot overlap active ones. Conflicts and
+known owned counterparties are left alone; positive bookings are never linked by a rule. The rule
+number is shown on linked bookings. Rules do not set the accounting classification or run again for reimports. Owners can
 preview a treatment rule for an explicit historical year, see eligible counts and exact outflow
 totals by booking currency, and apply it to matching classified spending without overwriting
 existing links or explicit owner clears. Changes to the preview require reconfirmation. The applied rule is recorded

@@ -691,6 +691,7 @@
 .iv-annual-costs-page > section.card { width: min(100%, 1080px); margin-inline: auto; }
 .iv-annual-costs-page > section.card > .card-body { padding: clamp(16px, 2.2vw, 26px); }
 .iv-annual-costs-page .iv-annual-costs__table { width: 100%; min-width: 0; table-layout: fixed; }
+.iv-annual-costs-page .iv-annual-costs__comparison-table { min-width: 36rem; }
 .iv-annual-costs-page .iv-annual-costs__table th:first-child { width: 48%; }
 .iv-annual-costs-page .iv-annual-costs__table th:nth-child(2) { width: 25%; }
 .iv-annual-costs-page .iv-annual-costs__table th:nth-child(3) { width: 27%; }

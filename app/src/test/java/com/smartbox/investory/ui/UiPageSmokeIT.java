@@ -124,6 +124,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(
               page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
+      page.locator("#bank-planning-title").click();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("#bank-transaction-review tbody");
       assertThat(booked.textContent())
@@ -216,6 +217,19 @@ class UiPageSmokeIT extends FastDatabaseTest {
               .isVisible();
           assertThat(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
               .isEqualTo(true);
+          if (viewport[0] == 390) {
+            var table =
+                page.getByRole(
+                    AriaRole.REGION,
+                    new Page.GetByRoleOptions().setName("Spending comparison table"));
+            assertThat(
+                    table.evaluate(
+                        "region => region.querySelector('th:nth-child(2)').getBoundingClientRect().left"
+                            + " < region.getBoundingClientRect().right"))
+                .isEqualTo(true);
+            table.focus();
+            PlaywrightAssertions.assertThat(table).isFocused();
+          }
           page.screenshot(
               new Page.ScreenshotOptions()
                   .setFullPage(true)

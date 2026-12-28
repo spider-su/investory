@@ -1,7 +1,12 @@
 package com.smartbox.investory.app.bank;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -9,20 +14,33 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
+import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
+import com.smartbox.investory.retirement.api.RetirementPresentationApi;
+import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.testsupport.FastDatabase;
 import com.smartbox.investory.testsupport.WorkerDatabase;
+import com.smartbox.investory.ui.retirement.simulation.SpendingComparisonReader.Period;
+import java.math.BigDecimal;
 import java.nio.charset.Charset;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.MOCK,
+    properties = "app.security.csrf-protection-required=true")
 @AutoConfigureMockMvc
 @ActiveProfiles("test-fast")
 class AnnualBankReviewHistoricalFxIT {
@@ -43,6 +61,66 @@ class AnnualBankReviewHistoricalFxIT {
 
   @Autowired private BankStatementLedger ledger;
   @Autowired private MockMvc mvc;
+  @Autowired private JdbcTemplate jdbc;
+
+  @Test
+  void keepsYearEndTransferUnclassifiedWhenItsJanuaryCreditHasTwoMatches() {
+    var dec31 = LocalDate.of(2026, 12, 31);
+    var rows =
+        List.of(
+            transfer(1, "sender", "recipient", dec31, "-25"),
+            transfer(2, "recipient", "sender", dec31.plusDays(3), "25"),
+            transfer(3, "sender", "recipient", dec31.plusDays(6), "-25"));
+    var source = mock(BankStatementLedger.class);
+    when(source.transactions(eq(1L), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              LocalDate through = invocation.getArgument(2);
+              return rows.stream()
+                  .filter(row -> !row.transaction().bookingDate().isAfter(through))
+                  .toList();
+            });
+    var costs = mock(RetirementAnnualCostsApi.class);
+    when(costs.findSpendingBudget(1L, 77L, 2026))
+        .thenReturn(
+            Optional.of(
+                new RetirementAnnualCostsApi.SpendingBudget(
+                    "Synthetic", List.of(), BigDecimal.ZERO, BigDecimal.ZERO)));
+    var presentation = mock(RetirementPresentationApi.class);
+    when(presentation.toDisplay(BigDecimal.ZERO, CurrencyType.PLN)).thenReturn(BigDecimal.ZERO);
+    var comparison =
+        new AnnualCostsSpendingComparison(
+                source, jdbc, costs, (amount, target, from, date) -> amount, presentation)
+            .load(1, 77, CurrencyType.PLN, new Period(dec31.withDayOfYear(1), dec31, 12, true))
+            .orElseThrow();
+    assertThat(comparison.unclassifiedCount()).isEqualTo(1);
+    assertThat(comparison.unclassifiedOutflow()).isEqualByComparingTo("25");
+  }
+
+  private static LedgerTransaction transfer(
+      int row, String from, String to, LocalDate date, String amount) {
+    return new LedgerTransaction(
+        9000L,
+        row,
+        1L,
+        new ExternalBankTransaction(
+            null,
+            from,
+            null,
+            date,
+            date,
+            null,
+            new BigDecimal(amount),
+            "PLN",
+            null,
+            to,
+            null,
+            null,
+            null),
+        null,
+        to,
+        null);
+  }
 
   @Test
   void rendersHistoricalPlnBookingsWhenUsdEquivalentIsUnavailable() throws Exception {

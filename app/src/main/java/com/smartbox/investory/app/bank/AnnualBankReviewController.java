@@ -337,7 +337,7 @@ public class AnnualBankReviewController {
         jdbc.query(
             """
         WITH target AS (
-          SELECT t.booking_date, a.currency, t.signed_amount
+          SELECT t.statement_id, t.source_ordinal, t.booking_date, a.currency, t.signed_amount
           FROM investory.bank_ledger_transaction t
           JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
           JOIN investory.bank_ledger_account a ON a.id = s.account_id
@@ -355,6 +355,15 @@ public class AnnualBankReviewController {
           AND CASE WHEN ?::bigint IS NOT NULL THEN t.statement_id = ? AND t.source_ordinal = ?
                    ELSE strpos(lower(concat_ws(' ', t.booking_date::text, t.signed_amount::text,
                                               t.title, t.description)), ?) > 0 END
+          AND -t.signed_amount >= x.signed_amount + coalesce((
+            SELECT sum(adjustment.signed_amount)
+            FROM investory.bank_review_decision linked
+            JOIN investory.bank_ledger_transaction adjustment USING (statement_id, source_ordinal)
+            WHERE linked.related_statement_id = t.statement_id
+              AND linked.related_source_ordinal = t.source_ordinal
+              AND linked.kind IN ('REFUND', 'REIMBURSEMENT', 'REVERSAL')
+              AND (linked.statement_id, linked.source_ordinal) <> (x.statement_id, x.source_ordinal)
+          ), 0)
         ORDER BY t.booking_date DESC, t.statement_id DESC, t.source_ordinal DESC
         LIMIT 20
         """,
@@ -710,6 +719,7 @@ public class AnnualBankReviewController {
   }
 
   @PostMapping("/spending-rules")
+  @Transactional(isolation = Isolation.SERIALIZABLE)
   public String createSpendingRule(
       @PathVariable long profileId,
       @PathVariable int year,

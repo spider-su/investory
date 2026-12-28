@@ -141,6 +141,8 @@ class BankSpendingReviewTest {
             Map.of(
                 purchase.id(),
                 new Assignment(10L, RECURRING, null),
+                unassigned.id(),
+                new Assignment(null, ANNUAL_EXTRA, null),
                 extra.id(),
                 new Assignment(10L, ANNUAL_EXTRA, null),
                 other.id(),
@@ -177,6 +179,54 @@ class BankSpendingReviewTest {
   }
 
   @Test
+  void fullYearCountsTheAnnualExtrasBudgetAndBookedExtrasOnce() {
+    var insurance = entry(1, "PLN", "-1000");
+    var dental = entry(2, "PLN", "-500");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(insurance, dental),
+            Map.of(
+                insurance.id(), new Decision(Kind.SPENDING, null),
+                dental.id(), new Decision(Kind.SPENDING, null)));
+    var comparison =
+        BankSpendingReview.monitor(
+            new SpendingBudget(
+                "Base",
+                List.of(
+                    new Group(
+                        1L, "Living expenses", new BigDecimal("16000"), 0, 10L, "Living expenses")),
+                new BigDecimal("60000"),
+                BigDecimal.ZERO),
+            report,
+            Map.of(
+                insurance.id(), new Assignment(11L, ANNUAL_EXTRA, null),
+                dental.id(), new Assignment(12L, ANNUAL_EXTRA, null)),
+            Map.of(10L, "Living expenses", 11L, "Insurance", 12L, "Dental"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 12, 31),
+            12,
+            true,
+            true,
+            Entry::amount);
+
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Living expenses"))
+        .singleElement()
+        .satisfies(row -> assertThat(row.planned()).isEqualByComparingTo("192000"));
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Annual extras"))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.planned()).isEqualByComparingTo("60000");
+              assertThat(row.actual()).isEqualByComparingTo("1500");
+            });
+    assertThat(comparison.total().planned()).isEqualByComparingTo("252000");
+    assertThat(comparison.total().actual()).isEqualByComparingTo("1500");
+  }
+
+  @Test
   void missingBookingFxMakesOnlyTheAffectedAmountsUnavailable() {
     var local = entry(1, "PLN", "-100");
     var foreign = entry(2, "USD", "-10");
@@ -193,12 +243,14 @@ class BankSpendingReviewTest {
         BankSpendingReview.monitor(
             new SpendingBudget("Plan", List.of(), BigDecimal.ZERO, BigDecimal.ZERO),
             report,
-            Map.of(local.id(), new Assignment(10L, RECURRING, null)),
+            Map.of(
+                local.id(), new Assignment(10L, RECURRING, null),
+                foreign.id(), new Assignment(null, ANNUAL_EXTRA, null)),
             Map.of(10L, "Utilities"),
             LocalDate.of(2030, 1, 1),
-            LocalDate.of(2030, 12, 31),
-            12,
-            true,
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
             true,
             entry -> {
               if (entry.currency().equals("USD")) {
