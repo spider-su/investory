@@ -73,6 +73,7 @@ public class CurrencyRateService implements CurrencyConversion {
   }
 
   @Override
+  @Transactional(readOnly = true, noRollbackFor = FxRateUnavailableException.class)
   public BigDecimal convertToBaseCurrency(
       BigDecimal amount,
       CurrencyType baseCurrency,
