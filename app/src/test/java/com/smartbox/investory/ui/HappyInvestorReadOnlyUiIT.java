@@ -425,6 +425,16 @@ class HappyInvestorReadOnlyUiIT extends FastDatabaseTest {
       assertThat(page.evaluate("window.investoryCapabilities.canEdit")).isEqualTo(false);
       assertThat(page.evaluate("window.investoryCapabilities.canImport")).isEqualTo(false);
       assertThat(page.locator("form[method='post'] button:enabled").count()).isZero();
+
+      var bankReviewUrl =
+          baseUrl()
+              + "/portfolios/"
+              + HappyInvestorTestData.PORTFOLIO_ID
+              + "/annual-bank-review/2025";
+      assertThat(page.navigate(bankReviewUrl).status()).isEqualTo(200);
+      page.getByText("Unclassified 0", new Page.GetByTextOptions().setExact(true)).click();
+      assertThat(page.url()).contains("unresolved=true");
+      assertThat(page.locator("form[method='post'], input[name='selected']").count()).isZero();
       assertThat(failures).isEmpty();
     }
   }

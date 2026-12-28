@@ -47,6 +47,9 @@ every owned account was registered. The review shows signed factual annual and m
 in their original currencies, plus annual totals divided by twelve. This average does not forecast missing
 months. Exceptional cash is separate from ordinary income and spending; all rows still affect
 net booked cash. Booking filters affect the displayed selection, not the annual totals or matching.
+The review opens on All transactions. Use Unclassified to see only bookings that still need
+review. Both counts reflect the date, account, counterparty, and description filters, before any
+classification filter.
 
 Normalized review totals use the portfolio base currency and canonical neutral FX at each
 included booking date. An owner can exclude or restore selected rows with an optional reason.

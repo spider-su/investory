@@ -75,6 +75,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
     try (BrowserContext context = authenticatedContext()) {
       Page page = context.newPage();
       assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
+      PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
+          .isVisible();
       page.locator("input[name='account']").fill("00000000000000000000000000");
       page.getByText("Register", new Page.GetByTextOptions().setExact(true)).click();
       assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
@@ -116,13 +118,46 @@ class UiPageSmokeIT extends FastDatabaseTest {
               page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
-      var booked = page.locator("form[action$='/decisions'] tbody");
+      var booked = page.locator("#bank-transaction-review tbody");
       assertThat(booked.textContent())
           .contains("Synthetic purchase", "Needs review", "MT00 AAAA 0000 0000 0000 0000 0000 000");
+      var scopes =
+          page.getByRole(
+              AriaRole.NAVIGATION, new Page.GetByRoleOptions().setName("Transaction scope"));
+      PlaywrightAssertions.assertThat(scopes.getByText("All 1"))
+          .hasAttribute("aria-current", "true");
+      page.locator("input[name='description']").fill("synthetic");
+      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
+          .click();
+      scopes.getByText("Unclassified 1").click();
+      PlaywrightAssertions.assertThat(scopes.getByText("Unclassified 1"))
+          .hasAttribute("aria-current", "true");
+      PlaywrightAssertions.assertThat(page.locator("input[name='description']"))
+          .hasValue("synthetic");
+      PlaywrightAssertions.assertThat(booked.locator("tr")).hasCount(1);
+      assertThat(page.navigate(reviewUrl + "?unresolved=true&kind=SPENDING").status())
+          .isEqualTo(200);
+      PlaywrightAssertions.assertThat(booked).containsText("Synthetic purchase");
+      scopes.getByText("All 1").click();
       page.locator("input[name='selected']").check();
       page.locator("select[name='classification']").selectOption("SPENDING");
       page.getByText("Apply to selected rows", new Page.GetByTextOptions().setExact(true)).click();
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+
+      page.setViewportSize(390, 844);
+      scopes.getByText("Unclassified 0").click();
+      PlaywrightAssertions.assertThat(
+              page.getByText("No unclassified transactions for these filters."))
+          .isVisible();
+      PlaywrightAssertions.assertThat(
+              page.getByRole(
+                  AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Apply to selected rows")))
+          .hasCount(0);
+      scopes.getByText("All 1").click();
+      assertThat(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+          .isEqualTo(true);
+      PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+      page.setViewportSize(1440, 1000);
 
       var export = page.waitForDownload(() -> page.getByText("Export totals CSV").click());
       assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,0,0,true");
@@ -134,6 +169,9 @@ class UiPageSmokeIT extends FastDatabaseTest {
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
           .click();
       PlaywrightAssertions.assertThat(booked.locator("tr")).hasCount(0);
+      PlaywrightAssertions.assertThat(scopes.getByText("All 0")).isVisible();
+      PlaywrightAssertions.assertThat(page.getByText("No transactions match these filters."))
+          .isVisible();
       page.locator("input[name='description']").fill("synthetic");
       page.locator("select[name='kind']").selectOption("SPENDING");
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
