@@ -2,6 +2,7 @@ package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.Group;
@@ -14,6 +15,8 @@ import java.time.LocalDate;
 import java.time.Year;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -60,17 +63,14 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                   ledger.statementCoverage(
                       portfolioId, yearBounds.atDay(1), yearBounds.atDay(yearBounds.length()));
               var decisions = BankReviewEvidence.decisions(portfolioId, jdbc);
+              var ledgerRows =
+                  ledger.transactions(
+                      portfolioId,
+                      LocalDate.of(1, 1, 1),
+                      AnnualBankCashFlows.transferEvidenceThrough(
+                          yearBounds.atDay(yearBounds.length())));
               var report =
-                  BankReviewEvidence.report(
-                      year,
-                      ledger.transactions(
-                          portfolioId,
-                          LocalDate.of(1, 1, 1),
-                          AnnualBankCashFlows.transferEvidenceThrough(
-                              yearBounds.atDay(yearBounds.length()))),
-                      decisions,
-                      accounts,
-                      yearCoverage);
+                  BankReviewEvidence.report(year, ledgerRows, decisions, accounts, yearCoverage);
               var coverage = ledger.statementCoverage(portfolioId, period.from(), period.through());
               var expected = BankReviewEvidence.expectedCoverage(accounts, coverage);
               var windows =
@@ -80,11 +80,12 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                       .collect(
                           Collectors.toMap(
                               BankSpendingReview.Category::id, BankSpendingReview.Category::name));
+              var assignments = spending.assignments(portfolioId);
               var result =
                   BankSpendingReview.monitor(
                       displayBudget(budget, currency),
                       report,
-                      spending.assignments(portfolioId),
+                      assignments,
                       categoryNames,
                       period.from(),
                       period.through(),
@@ -110,6 +111,24 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                                     && decision.kind() == Kind.ESTIMATED_ALLOCATION;
                               })
                           .count();
+              List<CommitmentMatch> commitmentMatches = List.of();
+              var schedule = budget.commitmentSchedule();
+              if (schedule.commitments().stream().anyMatch(c -> c.bookingTitle() != null)) {
+                var titles = new HashMap<EntryId, String>();
+                for (var row : ledgerRows) {
+                  if (row.title() != null && row.transaction().bookingDate().getYear() == year)
+                    titles.put(new EntryId(row.statementId(), row.sourceOrdinal()), row.title());
+                }
+                commitmentMatches =
+                    AnnualCostBookingMatcher.match(
+                            year, currency, schedule, report.bookings(), titles, assignments)
+                        .stream()
+                        .filter(
+                            match ->
+                                !match.bookingDate().isBefore(period.from())
+                                    && !match.bookingDate().isAfter(period.through()))
+                        .toList();
+              }
               return new Comparison(
                   result.planName(),
                   result.rows(),
@@ -132,7 +151,8 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                       .orElse(null),
                   expected.size(),
                   complete,
-                  result.hasObservations());
+                  result.hasObservations(),
+                  commitmentMatches);
             });
   }
 

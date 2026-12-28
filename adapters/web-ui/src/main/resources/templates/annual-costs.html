@@ -124,6 +124,16 @@
             </div>
             <p class="mt-3 mb-1" th:text="|Selected month: ${format.money(tracking.scheduled)} scheduled, ${format.money(tracking.manual)} manual, ${format.money(tracking.externalEstimate)} external estimate.|"></p>
             <p class="text-secondary" th:text="|Monthly averages: ${format.money(tracking.averageScheduled)} scheduled, ${format.money(tracking.averageCommitted)} committed, ${format.money(tracking.flexible)} flexible.|"></p>
+            <div class="mb-3">
+              <h4 class="h5">Commitment occurrences matched to bookings</h4>
+              <p class="text-secondary mb-1">Only commitments with an exact statement title configured can match. Matches do not change booked totals. External estimates never match.</p>
+              <p class="mb-1" th:if="${tracking.commitmentMatches.isEmpty()}">No unambiguous matches for this month.</p>
+              <ul class="mb-1" th:unless="${tracking.commitmentMatches.isEmpty()}">
+                <li th:each="match : ${tracking.commitmentMatches}">
+                  <a th:text="|${match.label} — booked ${match.bookingDate}|" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${match.bookingDate},through=${match.bookingDate},spendingBucket='RECURRING',linkedCategoryId=${match.categoryId})}"></a>
+                </li>
+              </ul>
+            </div>
             <div class="table-responsive" role="region" aria-label="Recurring budget tracking table" tabindex="0">
               <table class="table table-vcenter iv-annual-costs__comparison-table">
                 <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Planned monthly</th><th scope="col" class="text-end">Committed month</th><th scope="col" class="text-end">Actual month</th><th scope="col" class="text-end">Actual YTD</th><th scope="col" class="text-end">Planned YTD</th><th scope="col" class="text-end">Variance YTD</th></tr></thead>

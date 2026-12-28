@@ -1,11 +1,14 @@
 package com.smartbox.investory.retirement.api.model;
 
+import com.smartbox.investory.shared.currency.CurrencyType;
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.Month;
 import java.time.YearMonth;
 import java.time.temporal.TemporalAdjusters;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** Commitments are planning data, not bank evidence or verified actual spending. */
 public record AnnualCostSchedule(List<Commitment> commitments) {
@@ -28,15 +31,10 @@ public record AnnualCostSchedule(List<Commitment> commitments) {
     BigDecimal external = BigDecimal.ZERO;
     for (var commitment : commitments) {
       switch (commitment.frequency()) {
-        case MONTHLY -> {
-          if (commitment.day() <= period.lengthOfMonth())
-            scheduled = scheduled.add(commitment.amount());
-        }
-        case WEEKLY -> {
-          var first =
-              period.atDay(1).with(TemporalAdjusters.nextOrSame(DayOfWeek.of(commitment.day())));
-          int count = 1 + (period.lengthOfMonth() - first.getDayOfMonth()) / 7;
-          scheduled = scheduled.add(commitment.amount().multiply(BigDecimal.valueOf(count)));
+        case MONTHLY, WEEKLY -> {
+          int count = commitment.scheduledDates(period).size();
+          if (count > 0)
+            scheduled = scheduled.add(commitment.amount().multiply(BigDecimal.valueOf(count)));
         }
         case MANUAL_MONTHLY -> manual = manual.add(commitment.amount());
         case EXTERNAL_MONTHLY -> external = external.add(commitment.amount());
@@ -65,6 +63,12 @@ public record AnnualCostSchedule(List<Commitment> commitments) {
     EXTERNAL_MONTHLY
   }
 
+  /**
+   * Supply {@code bookingTitle} in the year schedule to opt in to matching. It must equal the
+   * imported statement title exactly. Only recurring spending in the same category, booked for the
+   * exact amount and scheduled day (or manual month), can match. Optional booking currency and
+   * amount describe native statement evidence without converting the booking or plan.
+   */
   public record Commitment(
       Long categoryId,
       String label,
@@ -72,7 +76,43 @@ public record AnnualCostSchedule(List<Commitment> commitments) {
       Integer day,
       BigDecimal amount,
       BigDecimal lowEstimate,
-      BigDecimal highEstimate) {
+      BigDecimal highEstimate,
+      String bookingTitle,
+      CurrencyType bookingCurrency,
+      BigDecimal bookingAmount) {
+    public Commitment(
+        Long categoryId,
+        String label,
+        Frequency frequency,
+        Integer day,
+        BigDecimal amount,
+        BigDecimal lowEstimate,
+        BigDecimal highEstimate,
+        String bookingTitle) {
+      this(
+          categoryId,
+          label,
+          frequency,
+          day,
+          amount,
+          lowEstimate,
+          highEstimate,
+          bookingTitle,
+          null,
+          null);
+    }
+
+    public Commitment(
+        Long categoryId,
+        String label,
+        Frequency frequency,
+        Integer day,
+        BigDecimal amount,
+        BigDecimal lowEstimate,
+        BigDecimal highEstimate) {
+      this(categoryId, label, frequency, day, amount, lowEstimate, highEstimate, null);
+    }
+
     public Commitment {
       if (categoryId == null
           || categoryId <= 0
@@ -98,6 +138,33 @@ public record AnnualCostSchedule(List<Commitment> commitments) {
       } else if (lowEstimate != null || highEstimate != null) {
         throw new IllegalArgumentException("Only external estimates can specify bounds");
       }
+      if (bookingTitle != null
+          && (bookingTitle.isBlank()
+              || frequency == Frequency.EXTERNAL_MONTHLY
+              || amount.signum() == 0))
+        throw new IllegalArgumentException(
+            "Exact booking titles require a positive scheduled or manual commitment");
+      if ((bookingCurrency == null) != (bookingAmount == null)
+          || (bookingAmount != null
+              && (bookingTitle == null
+                  || !validAmount(bookingAmount)
+                  || bookingAmount.signum() <= 0)))
+        throw new IllegalArgumentException(
+            "Native booking amount and currency require an exact title");
+    }
+
+    public List<LocalDate> scheduledDates(YearMonth period) {
+      return switch (frequency) {
+        case MONTHLY -> day <= period.lengthOfMonth() ? List.of(period.atDay(day)) : List.of();
+        case WEEKLY -> {
+          int first =
+              period.atDay(1).with(TemporalAdjusters.nextOrSame(DayOfWeek.of(day))).getDayOfMonth();
+          yield IntStream.iterate(first, date -> date <= period.lengthOfMonth(), date -> date + 7)
+              .mapToObj(period::atDay)
+              .toList();
+        }
+        case MANUAL_MONTHLY, EXTERNAL_MONTHLY -> List.of();
+      };
     }
 
     private static boolean validAmount(BigDecimal value) {

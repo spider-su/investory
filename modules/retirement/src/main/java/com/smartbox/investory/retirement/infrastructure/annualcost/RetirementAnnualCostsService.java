@@ -70,7 +70,8 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
                   costs.planName(),
                   costs.groups(),
                   costs.annualExtras(),
-                  costs.otherMonthlyCosts());
+                  costs.otherMonthlyCosts(),
+                  costs.commitmentSchedule());
             });
   }
 

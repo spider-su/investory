@@ -11,6 +11,7 @@ import java.time.DayOfWeek;
 import java.time.Month;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 class AnnualCostScheduleTest {
   @Test
@@ -72,5 +73,48 @@ class AnnualCostScheduleTest {
                     BigDecimal.ONE,
                     BigDecimal.ONE))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void externalEstimatesCannotOptIntoBookingMatching() {
+    assertThatThrownBy(
+            () ->
+                new Commitment(
+                    3L,
+                    "External estimate",
+                    Frequency.EXTERNAL_MONTHLY,
+                    null,
+                    BigDecimal.TEN,
+                    BigDecimal.ONE,
+                    BigDecimal.TEN,
+                    "SYNTHETIC PAYMENT"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void savedSchedulesRoundTripOptInWithoutOptingOldRowsIn() {
+    var mapper = new ObjectMapper();
+    var legacy =
+        mapper.readValue(
+            """
+            {"commitments":[{"categoryId":3,"label":"Legacy","frequency":"MONTHLY","day":8,"amount":10}]}
+            """,
+            AnnualCostSchedule.class);
+    assertThat(legacy.commitments().getFirst().bookingTitle()).isNull();
+
+    var optedIn =
+        new AnnualCostSchedule(
+            List.of(
+                new Commitment(
+                    3L,
+                    "Scheduled",
+                    Frequency.MONTHLY,
+                    8,
+                    BigDecimal.TEN,
+                    null,
+                    null,
+                    "SYNTHETIC PAYMENT")));
+    assertThat(mapper.readValue(mapper.writeValueAsString(optedIn), AnnualCostSchedule.class))
+        .isEqualTo(optedIn);
   }
 }

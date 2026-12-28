@@ -180,8 +180,8 @@ public class AnnualCostsController {
     var monthPeriod = period(costs.year(), month, SpendingComparisonReader.Window.MONTH, today);
     var ytdPeriod =
         period(costs.year(), month, SpendingComparisonReader.Window.YEAR_TO_DATE, today);
-    var monthly =
-        recurringRows(comparison.load(portfolioId, costs.planId(), currency, monthPeriod));
+    var monthComparison = comparison.load(portfolioId, costs.planId(), currency, monthPeriod);
+    var monthly = recurringRows(monthComparison);
     var ytd =
         ytdPeriod.plannedMonths() == 0
             ? Map.<Long, SpendingComparisonReader.Row>of()
@@ -225,6 +225,9 @@ public class AnnualCostsController {
         rows,
         monthPeriod,
         ytdPeriod,
+        monthComparison
+            .map(SpendingComparisonReader.Comparison::commitmentMatches)
+            .orElse(List.of()),
         display(monthTotals.scheduled(), currency),
         display(monthTotals.manual(), currency),
         display(monthTotals.externalEstimate(), currency),
@@ -245,6 +248,7 @@ public class AnnualCostsController {
       List<TrackingRow> rows,
       SpendingComparisonReader.Period monthPeriod,
       SpendingComparisonReader.Period ytdPeriod,
+      List<SpendingComparisonReader.CommitmentMatch> commitmentMatches,
       BigDecimal scheduled,
       BigDecimal manual,
       BigDecimal externalEstimate,

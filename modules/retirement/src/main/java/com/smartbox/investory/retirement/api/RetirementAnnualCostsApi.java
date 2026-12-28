@@ -79,5 +79,17 @@ public interface RetirementAnnualCostsApi {
       String categoryName) {}
 
   record SpendingBudget(
-      String planName, List<Group> groups, BigDecimal annualExtras, BigDecimal otherMonthlyCosts) {}
+      String planName,
+      List<Group> groups,
+      BigDecimal annualExtras,
+      BigDecimal otherMonthlyCosts,
+      AnnualCostSchedule commitmentSchedule) {
+    public SpendingBudget(
+        String planName,
+        List<Group> groups,
+        BigDecimal annualExtras,
+        BigDecimal otherMonthlyCosts) {
+      this(planName, groups, annualExtras, otherMonthlyCosts, AnnualCostSchedule.EMPTY);
+    }
+  }
 }

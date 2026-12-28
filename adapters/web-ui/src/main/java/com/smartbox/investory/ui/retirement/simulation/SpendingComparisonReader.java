@@ -37,6 +37,8 @@ public interface SpendingComparisonReader {
     }
   }
 
+  record CommitmentMatch(long categoryId, String label, LocalDate bookingDate) {}
+
   record Comparison(
       String planName,
       List<Row> rows,
@@ -53,5 +55,43 @@ public interface SpendingComparisonReader {
       LocalDate verifiedThrough,
       int expectedAccounts,
       int fullyCoveredAccounts,
-      boolean hasObservations) {}
+      boolean hasObservations,
+      List<CommitmentMatch> commitmentMatches) {
+    public Comparison(
+        String planName,
+        List<Row> rows,
+        Row total,
+        BigDecimal grossActual,
+        int missingFxCount,
+        int unassignedCount,
+        BigDecimal unassignedAmount,
+        int unclassifiedCount,
+        BigDecimal unclassifiedOutflow,
+        int estimatedCount,
+        int uncertainEstimateCount,
+        LocalDate verifiedFrom,
+        LocalDate verifiedThrough,
+        int expectedAccounts,
+        int fullyCoveredAccounts,
+        boolean hasObservations) {
+      this(
+          planName,
+          rows,
+          total,
+          grossActual,
+          missingFxCount,
+          unassignedCount,
+          unassignedAmount,
+          unclassifiedCount,
+          unclassifiedOutflow,
+          estimatedCount,
+          uncertainEstimateCount,
+          verifiedFrom,
+          verifiedThrough,
+          expectedAccounts,
+          fullyCoveredAccounts,
+          hasObservations,
+          List.of());
+    }
+  }
 }
