@@ -2,8 +2,11 @@ package com.smartbox.investory.profile.application;
 
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.ESTIMATED_ALLOCATION;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.EXCEPTIONAL;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.FX_EXCHANGE;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.INCOME;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.INVESTMENT_FUNDING;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REFUND;
+import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.REIMBURSEMENT;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.SPENDING;
 import static com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind.TAX;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,8 +61,129 @@ class AnnualBankCashFlowsTest {
     assertThat(january.flows().taxCash()).isEqualByComparingTo("-15");
     assertThat(january.flows().transfers()).isEqualByComparingTo("30");
     assertThat(january.flows().exceptional()).isEqualByComparingTo("-40");
+    assertThat(january.flows().byKind().values().stream().reduce(BigDecimal.ZERO, BigDecimal::add))
+        .isEqualByComparingTo(january.flows().cashChange());
     assertThat(report.needsReview()).isEmpty();
     assertThat(report.averageMonthlyBreakdowns().get("PLN").income()).isEqualByComparingTo("10");
+  }
+
+  @Test
+  void reportsGrossUnclassifiedBookingsEvenWhenTheirSignedCashCancels() {
+    var credit = entry(1, "main", null, "2026-01-02", "12");
+    var debit = entry(2, "main", null, "2026-01-03", "-12");
+    var zero = entry(3, "main", null, "2026-02-02", "0");
+    var income = entry(4, "main", null, "2026-02-03", "120");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(credit, debit, zero, income),
+            Map.of(income.id(), new Decision(INCOME, null)));
+
+    var total = report.totals().get("PLN");
+    assertThat(total.unclassifiedCash()).isZero();
+    assertThat(total.unclassifiedCredits()).isEqualByComparingTo("12");
+    assertThat(total.unclassifiedDebits()).isEqualByComparingTo("12");
+    assertThat(total.unclassifiedCount()).isEqualTo(3);
+    assertThat(total.income().add(total.unclassifiedCash()))
+        .isEqualByComparingTo(total.cashChange());
+    var january = report.monthlyBreakdowns().getFirst().flows();
+    assertThat(january.unclassifiedCash()).isZero();
+    assertThat(january.unclassifiedCredits()).isEqualByComparingTo("12");
+    assertThat(january.unclassifiedDebits()).isEqualByComparingTo("12");
+    assertThat(january.unclassifiedCount()).isEqualTo(2);
+    assertThat(report.annualBreakdowns().get("PLN").unclassifiedCount()).isEqualTo(3);
+    var average = report.averageMonthlyBreakdowns().get("PLN");
+    assertThat(average.unclassifiedCredits()).isEqualByComparingTo("1");
+    assertThat(average.unclassifiedDebits()).isEqualByComparingTo("1");
+    assertThat(average.unclassifiedCount()).isZero();
+  }
+
+  @Test
+  void expandsExclusionsAcrossYearsOnlyForValidLinkedAdjustments() {
+    var purchase = entry(1, "main", null, "2025-12-31", "-50");
+    var refund = entry(2, "main", null, "2026-01-02", "20");
+    var reimbursement = entry(3, "main", null, "2026-02-03", "30");
+    var overRefund = entry(4, "main", null, "2026-02-04", "10");
+    var entries = List.of(purchase, refund, reimbursement, overRefund);
+    var decisions =
+        Map.of(
+            purchase.id(), new Decision(SPENDING, null),
+            refund.id(), new Decision(REFUND, purchase.id()),
+            reimbursement.id(), new Decision(REIMBURSEMENT, purchase.id()),
+            overRefund.id(), new Decision(REFUND, purchase.id()));
+    var before = AnnualBankCashFlows.review(2025, entries, decisions);
+    var after = AnnualBankCashFlows.review(2026, entries, decisions);
+
+    assertThat(before.effectiveExclusions(Set.of(refund.id()))).containsExactly(purchase.id());
+    assertThat(after.effectiveExclusions(Set.of(purchase.id())))
+        .containsExactlyInAnyOrder(refund.id(), reimbursement.id());
+    assertThat(after.effectiveExclusions(Set.of(overRefund.id()))).containsExactly(overRefund.id());
+    var normalized = after.normalizedTotals(Entry::amount, Set.of(refund.id()));
+    assertThat(normalized.cashChange()).isEqualByComparingTo("10");
+    assertThat(normalized.spending()).isZero();
+    assertThat(normalized.unclassifiedCash()).isEqualByComparingTo("10");
+    assertThat(after.normalizedTotals(Entry::amount).cashChange()).isEqualByComparingTo("60");
+  }
+
+  @Test
+  void recognizesInvestmentDestinationsButPreservesReciprocalOwnedTransfers() {
+    var funding = entry(1, "main", "broker", "2026-01-02", "-20");
+    var estimate = entry(2, "main", "broker", "2026-01-02", "-15");
+    var purchase = entry(3, "main", "broker", "2026-01-02", "-10");
+    var transfer = entry(4, "main", "broker", "2026-01-02", "-30");
+    var reciprocal = entry(5, "broker", "main", "2026-01-03", "30");
+    var familyDebit = entry(6, "main", "family", "2026-01-02", "-50");
+    var familyCredit = entry(7, "family", "main", "2026-01-03", "50");
+    var manualFunding = entry(8, "broker", "main", "2026-01-04", "5");
+    var exchange = entry(9, "main", null, "2026-01-04", "10");
+    var zeroExchange = entry(10, "main", null, "2026-01-04", "0");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(
+                funding,
+                estimate,
+                purchase,
+                transfer,
+                reciprocal,
+                familyDebit,
+                familyCredit,
+                manualFunding,
+                exchange,
+                zeroExchange),
+            Map.of(
+                estimate.id(), new Decision(ESTIMATED_ALLOCATION, null),
+                purchase.id(), new Decision(SPENDING, null),
+                manualFunding.id(), new Decision(INVESTMENT_FUNDING, null),
+                exchange.id(), new Decision(FX_EXCHANGE, null),
+                zeroExchange.id(), new Decision(FX_EXCHANGE, null)),
+            Set.of("broker", "family"),
+            Set.of("family"),
+            Set.of("broker"));
+
+    assertThat(report.needsReview())
+        .containsExactly(familyDebit.id(), familyCredit.id(), zeroExchange.id());
+    var january = report.monthlyBreakdowns().getFirst().flows();
+    assertThat(january.investmentFunding()).isEqualByComparingTo("-30");
+    assertThat(january.fxExchange()).isEqualByComparingTo("10");
+    assertThat(january.estimatedAllocationCash()).isZero();
+    assertThat(january.spendingCash()).isEqualByComparingTo("-10");
+    assertThat(january.byKind()).containsKey(AnnualBankCashFlows.Kind.OWNED_TRANSFER);
+    var total = report.totals().get("PLN");
+    assertThat(total.investmentFunding()).isEqualByComparingTo("-30");
+    assertThat(total.fxExchange()).isEqualByComparingTo("10");
+    assertThat(total.cashChange())
+        .isEqualByComparingTo(
+            total
+                .income()
+                .subtract(total.spending())
+                .subtract(total.estimatedSpending())
+                .subtract(total.tax())
+                .add(total.transfers())
+                .add(total.exceptional())
+                .add(total.investmentFunding())
+                .add(total.fxExchange())
+                .add(total.unclassifiedCash()));
   }
 
   @Test

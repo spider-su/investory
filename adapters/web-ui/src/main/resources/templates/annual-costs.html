@@ -31,6 +31,10 @@
       <div th:if="${noSavedPlan}" class="alert alert-info mb-0">Save a simulation plan before adding cost groups. <a th:href="@{/portfolios/{portfolioId}/simulation/plan/edit(portfolioId=${portfolioId},planningDisplayCurrency=${planningDisplayCurrency},selectedScenario=${selectedScenario})}">Create a plan</a>.</div>
 
       <div th:unless="${noSavedPlan}">
+        <p class="d-flex flex-wrap gap-3">
+          <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId})} + '#bank-budget-title'">Compare with linked bank spending</a>
+          <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId})} + '#bank-planning-title'">Review the bank spending baseline</a>
+        </p>
         <section class="iv-annual-costs__distribution" aria-label="Monthly cost distribution">
           <div class="iv-annual-costs__donut" role="img" th:attr="aria-label=${'Monthly costs distribution, total ' + format.compactMoney(distributionTotal)}" th:style="'background: ' + ${distributionGradient}">
             <div class="iv-annual-costs__donut-center"><span>Monthly total</span><strong th:text="${format.compactMoney(distributionTotal)}">16,000</strong></div>
@@ -48,7 +52,9 @@
             <thead><tr><th>Cost group</th><th class="text-end">Monthly amount</th><th class="text-end">Actions</th></tr></thead>
             <tbody>
               <tr th:each="group : ${costGroups}">
-                <td><form th:id="${'save-cost-group-' + group.id}" method="post" th:action="@{/portfolios/{portfolioId}/simulation/annual-costs/groups(portfolioId=${portfolioId})}"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="year" th:value="${selectedYear}"><input type="hidden" name="groupId" th:value="${group.id}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"></form><input class="form-control" th:attr="form=${'save-cost-group-' + group.id}" name="name" maxlength="120" required th:value="${group.name}" th:aria-label="${'Cost group name ' + group.name}"></td>
+                <td><form th:id="${'save-cost-group-' + group.id}" method="post" th:action="@{/portfolios/{portfolioId}/simulation/annual-costs/groups(portfolioId=${portfolioId})}"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="year" th:value="${selectedYear}"><input type="hidden" name="groupId" th:value="${group.id}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"></form><input class="form-control" th:attr="form=${'save-cost-group-' + group.id}" name="name" maxlength="120" required th:value="${group.name}" th:aria-label="${'Cost group name ' + group.name}">
+                  <small class="text-secondary" th:if="${group.name != group.categoryName}" th:text="|Category: ${group.categoryName}|"></small>
+                </td>
                 <td class="text-end"><input class="form-control text-end" th:attr="form=${'save-cost-group-' + group.id}" name="monthlyAmount" type="number" min="0" step="0.01" required th:value="${format.moneyInput(group.monthlyAmount)}" th:aria-label="${'Monthly amount ' + group.name}"></td>
                 <td class="text-end text-nowrap"><button class="btn btn-sm btn-outline-primary" th:attr="form=${'save-cost-group-' + group.id}" type="submit">Save</button><form class="d-inline" method="post" th:action="@{/portfolios/{portfolioId}/simulation/annual-costs/groups/{groupId}/delete(portfolioId=${portfolioId},groupId=${group.id})}"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="year" th:value="${selectedYear}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"><button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form></td>
               </tr>

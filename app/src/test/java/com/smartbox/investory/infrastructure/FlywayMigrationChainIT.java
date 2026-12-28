@@ -11,9 +11,13 @@ import static org.mockito.Mockito.when;
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
 import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
+import com.smartbox.investory.app.bank.BankSpendingReview.Comparison;
+import com.smartbox.investory.app.bank.BankSpendingReview.Treatment;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
 import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.portfolio.PortfolioContext;
@@ -37,6 +41,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.ui.ExtendedModelMap;
 import org.springframework.web.server.ResponseStatusException;
@@ -56,6 +61,66 @@ class FlywayMigrationChainIT {
   @AfterAll
   static void closeDatabase() {
     DATABASE.close();
+  }
+
+  @Test
+  void migrationLinksExistingGroupsAcrossYearsButNotAcrossPortfolios() throws Exception {
+    try (var database = MigrationTestDatabase.open("spending_category_upgrade")) {
+      MigrationTestDatabase.migrateTo(database, "01.025");
+      try (var connection = MigrationTestDatabase.connection(database);
+          var sql = connection.createStatement()) {
+        sql.executeUpdate(
+            """
+            INSERT INTO investory.retirement_plans
+              (id, portfolio_id, name, effective_year, end_age, annual_living_expenses,
+               annual_discretionary_expenses, inflation_rate, rental_income_growth_rate,
+               spending_growth_rate, fixed_income_return_rate, equity_return_rate,
+               pension_start_age, annual_pension, capital_gain_tax_rate)
+            VALUES (70001, 1, 'Synthetic A', 2030, 90, 1200, 200, 0, 0, 0, 0, 0, 65, 0, 0),
+                   (70002, 2, 'Synthetic B', 2030, 90, 1200, 200, 0, 0, 0, 0, 0, 65, 0, 0)
+            """);
+        sql.executeUpdate(
+            """
+            INSERT INTO investory.retirement_annual_cost_years (id, plan_id, year)
+            VALUES (70001, 70001, 2030), (70002, 70001, 2031), (70003, 70002, 2030)
+            """);
+        sql.executeUpdate(
+            """
+            INSERT INTO investory.retirement_annual_cost_groups (year_id, name, monthly_amount, sort_order)
+            VALUES (70001, 'Property utilities', 12.34, 0),
+                   (70002, 'PROPERTY UTILITIES', 23.45, 1),
+                   (70003, 'Property utilities', 34.56, 0)
+            """);
+        MigrationTestDatabase.flyway(database).migrate();
+        try (var rows =
+            sql.executeQuery(
+                """
+                SELECT g.name, g.monthly_amount, g.category_id
+                FROM investory.retirement_annual_cost_groups g
+                WHERE g.year_id BETWEEN 70001 AND 70003 ORDER BY g.year_id
+                """)) {
+          assertTrue(rows.next());
+          assertEquals("Property utilities", rows.getString(1));
+          assertEquals(new BigDecimal("12.34"), rows.getBigDecimal(2));
+          long category = rows.getLong(3);
+          assertTrue(category > 0);
+          assertTrue(rows.next());
+          assertEquals("PROPERTY UTILITIES", rows.getString(1));
+          assertEquals(new BigDecimal("23.45"), rows.getBigDecimal(2));
+          assertEquals(category, rows.getLong(3));
+          assertTrue(rows.next());
+          assertFalse(category == rows.getLong(3));
+          assertFalse(rows.next());
+          assertThrows(
+              SQLException.class,
+              () ->
+                  sql.executeUpdate(
+                      "UPDATE investory.retirement_annual_cost_groups SET category_id = "
+                          + category
+                          + " WHERE year_id = 70003"));
+        }
+      }
+    }
   }
 
   @Test
@@ -201,6 +266,7 @@ class FlywayMigrationChainIT {
             id -> Optional.of(new PortfolioContext(id, CurrencyType.PLN, CurrencyType.PLN));
         var planning = mock(BankReviewPlanningBridge.class);
         var unusedApprovals = mock(IncompleteBankReviewApprovals.class);
+        var annualCosts = mock(RetirementAnnualCostsApi.class);
         var review =
             new AnnualBankReviewController(
                 ledger,
@@ -209,35 +275,168 @@ class FlywayMigrationChainIT {
                 portfolios,
                 (amount, target, source, date) -> amount,
                 planning,
-                unusedApprovals);
+                unusedApprovals,
+                annualCosts);
         var reviewModel = new ExtendedModelMap();
         var unfiltered = new ReviewFilter(null, null, null, null, null, null, null);
-        review.review(1, 2026, unfiltered, null, reviewModel);
+        review.review(1, 2026, unfiltered, null, 1, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
         assertEquals(365, reviewModel.getAttribute("daysInReviewYear"));
         var priorYear = new ExtendedModelMap();
-        review.review(1, 2024, unfiltered, null, priorYear);
+        review.review(1, 2024, unfiltered, null, 1, null, priorYear);
         assertEquals(Map.of(account, 0), priorYear.getAttribute("coveredDaysByAccount"));
         assertEquals(366, priorYear.getAttribute("daysInReviewYear"));
         var purchases = List.of(statement + ":1", statement + ":3");
-        review.classify(1, 2026, purchases, "SPENDING", null, null);
-        review.classify(1, 2026, List.of(statement + ":2"), "REVERSAL", statement + ":1", null);
+        review.createSpendingCategory(1, 2026, "Property utilities", null, null);
+        long utilitiesId =
+            jdbc.queryForObject(
+                "SELECT id FROM investory.spending_category WHERE portfolio_id = 1 AND name_key = 'property utilities'",
+                Long.class);
+        long foreignCategory =
+            jdbc.queryForObject(
+                "SELECT investory.ensure_spending_category(2, 'Synthetic foreign category')",
+                Long.class);
+        assertThrows(
+            ResponseStatusException.class,
+            () ->
+                review.createSpendingRule(
+                    1, 2026, foreignCategory, null, "Receipt", null, null, null, null));
+        assertThrows(
+            ResponseStatusException.class,
+            () ->
+                review.createSpendingRule(
+                    1,
+                    2026,
+                    utilitiesId,
+                    null,
+                    "Receipt",
+                    Treatment.ANNUAL_EXTRA,
+                    new BigDecimal("10"),
+                    null,
+                    null));
+        review.createSpendingRule(
+            1,
+            2026,
+            utilitiesId,
+            "pl00 0000 0000 0000 0000 0000 0001",
+            " RECEIPT ",
+            Treatment.RECURRING,
+            null,
+            null,
+            null);
+        jdbc.update(
+            """
+            INSERT INTO investory.bank_spending_rule (portfolio_id, category_id, title_match)
+            VALUES (2, ?, 'receipt')
+            """,
+            foreignCategory);
+        var priorFile =
+            new MockMultipartFile("file", csv.replace("2026-", "2023-").getBytes(cp1250));
+        review.upload(1, 2023, account, priorFile, null);
+        long imported =
+            ledger.transactions(1, start.minusYears(3), end.minusYears(3)).getFirst().statementId();
+        assertEquals(
+            List.of(1, 3),
+            jdbc.queryForList(
+                """
+                SELECT source_ordinal FROM investory.bank_spending_assignment
+                WHERE statement_id = ? AND portfolio_id = 1 AND category_id = ?
+                    AND treatment = 'RECURRING' AND rule_id IS NOT NULL
+                ORDER BY source_ordinal
+                """,
+                Integer.class,
+                imported,
+                utilitiesId));
+        assertTrue(review.export(1, 2023, null).getBody().contains("2023,PLN,-5.00,0,0,0,0,true"));
+        assertEquals(
+            0,
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ?",
+                Integer.class,
+                statement));
+        var importedFirst = List.of(imported + ":1");
+        review.classify(1, 2023, importedFirst, "SPENDING", null, null, null);
+        review.assignSpending(
+            1, 2023, importedFirst, utilitiesId, Treatment.ANNUAL_EXTRA, null, null);
+        review.upload(1, 2023, account, priorFile, null);
+        assertEquals(
+            "ANNUAL_EXTRA",
+            jdbc.queryForObject(
+                """
+                SELECT treatment FROM investory.bank_spending_assignment
+                WHERE statement_id = ? AND source_ordinal = 1 AND rule_id IS NULL
+                """,
+                String.class,
+                imported));
+        var importedThird = List.of(imported + ":3");
+        review.classify(1, 2023, importedThird, "SPENDING", null, null, null);
+        review.assignSpending(1, 2023, importedThird, null, null, null, null);
+        review.upload(1, 2023, account, priorFile, null);
+        assertEquals(
+            1,
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ?",
+                Integer.class,
+                imported));
+
+        assertEquals(
+            "redirect:/portfolios/1/annual-bank-review/2026?planId=77",
+            review.classify(1, 2026, purchases, "SPENDING", null, 77L, null));
+        review.classify(
+            1, 2026, List.of(statement + ":2"), "REVERSAL", statement + ":1", null, null);
+        assertThrows(
+            ResponseStatusException.class,
+            () ->
+                review.assignSpending(
+                    1, 2026, purchases, foreignCategory, Treatment.RECURRING, null, null));
+        review.assignSpending(1, 2026, purchases, utilitiesId, Treatment.RECURRING, null, null);
+        when(annualCosts.findSpendingBudget(1L, 77L, 2026))
+            .thenReturn(
+                Optional.of(
+                    new RetirementAnnualCostsApi.SpendingBudget(
+                        "Synthetic plan",
+                        List.of(
+                            new RetirementAnnualCostsApi.Group(
+                                12L,
+                                "Utility budget",
+                                new BigDecimal("3"),
+                                0,
+                                utilitiesId,
+                                "Property utilities")),
+                        new BigDecimal("20"))));
+        var comparisonModel = new ExtendedModelMap();
+        review.review(1, 2026, unfiltered, 77L, 1, null, comparisonModel);
+        var comparison = (Comparison) comparisonModel.getAttribute("spendingComparison");
+        assertEquals("Utility budget", comparison.rows().getFirst().label());
+        assertEquals("Property utilities", comparison.rows().getFirst().category());
+        assertEquals(new BigDecimal("5.00"), comparison.rows().getFirst().actual());
+        assertEquals(new BigDecimal("36"), comparison.rows().getFirst().budget());
+        assertEquals(false, comparisonModel.getAttribute("comparisonCoverageComplete"));
         String totals =
-            "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional\r\n"
-                + "2026,PLN,-5.00,0,5.00,0,0,true\r\n";
+            "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional,"
+                + "owned_transfer_cash,exceptional_cash,investment_funding_cash,fx_exchange_cash,"
+                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count\r\n"
+                + "2026,PLN,-5.00,0,5.00,0,0,true,0,0,0,0,0,0,0,0\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
         String normalizedTotals = totals.replace("net_booked_cash", "net_reviewed_cash");
         assertEquals(normalizedTotals, review.exportNormalized(1, 2026, null).getBody());
         assertThrows(
             ResponseStatusException.class,
-            () -> review.decideNormalization(1, 2025, purchases, true, null, null));
-        review.decideNormalization(1, 2026, purchases, true, null, null);
+            () -> review.decideNormalization(1, 2025, purchases, true, null, null, null));
+        assertEquals(
+            "redirect:/portfolios/1/annual-bank-review/2026?planId=77",
+            review.decideNormalization(1, 2026, purchases, true, null, 77L, null));
         assertEquals(totals, review.export(1, 2026, null).getBody());
         assertTrue(
             review
                 .exportNormalized(1, 2026, null)
                 .getBody()
-                .contains("2026,PLN,5.00,0,-5.00,0,0,true"));
+                .contains("2026,PLN,0,0,0,0,0,true,0,0,0,0,0,0,0,0\r\n"));
+        assertTrue(
+            review
+                .exportMonthly(1, 2026, null)
+                .getBody()
+                .contains("2026-01,PLN,-5.00,0,-10.00,5.00,0,0,0,0,0,0,0,0,0,0,true"));
         var localCurrencyReview =
             new AnnualBankReviewController(
                 ledger,
@@ -247,7 +446,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) ->
                     target == CurrencyType.USD ? amount.multiply(new BigDecimal("0.25")) : amount,
                 planning,
-                unusedApprovals);
+                unusedApprovals,
+                annualCosts);
         var core = new BigDecimal("1.00");
         var discretionary = new BigDecimal("0.25");
         localCurrencyReview.stagePlanningDraft(1, 2026, core, discretionary, true, null);
@@ -261,7 +461,7 @@ class FlywayMigrationChainIT {
                 core,
                 discretionary,
                 List.of(new BankStatementLedger.CoverageWindow(account, statement, start, end)));
-        review.decideNormalization(1, 2026, purchases, false, null, null);
+        review.decideNormalization(1, 2026, purchases, false, null, null, null);
         assertEquals(
             normalizedTotals, localCurrencyReview.exportNormalized(1, 2026, null).getBody());
         var missingFx =
@@ -274,17 +474,20 @@ class FlywayMigrationChainIT {
                   throw new CurrencyConversionUnavailableException("Missing booking rate");
                 },
                 planning,
-                unusedApprovals);
+                unusedApprovals,
+                annualCosts);
         var unavailable =
             assertThrows(
                 ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));
         assertEquals(422, unavailable.getStatusCode().value());
         assertEquals(totals, missingFx.export(1, 2026, null).getBody());
-        review.classify(1, 2026, purchases, "RESET", null, null);
+        review.classify(1, 2026, List.of(statement + ":2"), "RESET", null, null, null);
+        review.classify(1, 2026, purchases, "RESET", null, null, null);
         assertTrue(review.export(1, 2026, null).getBody().contains("2026,PLN,-5.00,0,0,0,0,true"));
         long secondary = ledger.registerAccount(1, "00000000000000000000000001", "PLN");
-        review.classify(1, 2026, List.of(statement + ":3"), "ESTIMATED_ALLOCATION", null, null);
-        review.classify(1, 2026, List.of(statement + ":2"), "TAX", null, null);
+        review.classify(
+            1, 2026, List.of(statement + ":3"), "ESTIMATED_ALLOCATION", null, null, null);
+        review.classify(1, 2026, List.of(statement + ":2"), "TAX", null, null, null);
         assertTrue(
             review
                 .exportNormalized(1, 2026, null)
@@ -307,7 +510,8 @@ class FlywayMigrationChainIT {
                 portfolios,
                 (amount, target, source, date) -> amount,
                 planning,
-                approvals);
+                approvals,
+                annualCosts);
         long bookedStatement =
             ledger.importStatement(1, account, csv.replace("2026-", "2025-").getBytes(cp1250));
         long emptyStatement =
@@ -388,8 +592,177 @@ class FlywayMigrationChainIT {
                 .getStatusCode()
                 .value());
         assertEquals(2, approvals.history(1, 2025, owner).size());
+        var yearEnd =
+            new IncompleteBankReviewApprovals(
+                jdbc,
+                new ObjectMapper(),
+                authorization,
+                Clock.fixed(Instant.parse("2027-01-03T00:00:00Z"), ZoneOffset.UTC));
+        var yearEndReview =
+            new AnnualBankReviewController(
+                ledger,
+                jdbc,
+                authorization,
+                portfolios,
+                (amount, target, source, date) -> amount,
+                planning,
+                yearEnd,
+                annualCosts);
+        ledger.configureAccount(
+            1, secondary, "Savings destination", BankStatementLedger.AccountRole.SAVINGS, false);
+        jdbc.update(
+            """
+            INSERT INTO investory.retirement_planning_years (portfolio_id, planning_year, status, state)
+            VALUES (1, 2026, 'DRAFT', '{}')
+            """);
+        assertThrows(
+            ResponseStatusException.class,
+            () -> yearEndReview.approveComplete(1, 2026, "Closing", true, false, owner));
+        String continuation =
+            """
+            #Za okres;2026-02-01;2026-12-27
+            #Na rachunku;00000000000000000000000000
+            #Waluta;PLN
+            #Saldo pocz\u0105tkowe;45,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+            #Liczba operacji;0
+            #Suma uzna\u0144;0,00
+            #Suma obci\u0105\u017ce\u0144;0,00
+            #Saldo ko\u0144cowe;45,00
+            """;
+        ledger.importStatement(
+            1, account, continuation.replace("2026-02-01", "2026-03-01").getBytes(cp1250));
+        ledger.importStatement(
+            1,
+            account,
+            continuation
+                .replace("2026-02-01", "2026-12-28")
+                .replace("2026-12-27", "2027-01-02")
+                .getBytes(cp1250));
+        assertEquals(
+            337, ledger.statementCoverage(1, start, start.plusYears(1).minusDays(1)).get(account));
+        assertEquals(
+            2,
+            ledger
+                .statementCoverage(1, start.plusYears(1), start.plusYears(1).plusDays(364))
+                .get(account));
+        assertThrows(
+            ResponseStatusException.class,
+            () -> yearEndReview.approveComplete(1, 2026, "Legacy gap remains", true, false, owner));
+        when(authorization.canReadScoped(2L, owner)).thenReturn(true);
+        when(authorization.canWriteScoped(2L, owner)).thenReturn(true);
+        long otherAccount = ledger.registerAccount(2, "00000000000000000000000000", "PLN");
+        long otherStatement = ledger.importStatement(2, otherAccount, bytes);
+        ledger.importStatement(2, otherAccount, continuation.getBytes(cp1250));
+        jdbc.update(
+            """
+            INSERT INTO investory.retirement_planning_years (portfolio_id, planning_year, status, state)
+            VALUES (2, 2026, 'DRAFT', '{}')
+            """);
+        var otherPurchases = List.of(otherStatement + ":1", otherStatement + ":3");
+        yearEndReview.classify(2, 2026, otherPurchases, Kind.SPENDING.name(), null, null, owner);
+        yearEndReview.classify(
+            2,
+            2026,
+            List.of(otherStatement + ":2"),
+            Kind.REVERSAL.name(),
+            otherStatement + ":1",
+            null,
+            owner);
+        yearEndReview.assignSpending(
+            2, 2026, otherPurchases, foreignCategory, Treatment.RECURRING, null, owner);
+        assertThrows(
+            ResponseStatusException.class,
+            () -> yearEndReview.approveComplete(2, 2026, "Missing final days", true, true, owner));
+        ledger.importStatement(
+            2,
+            otherAccount,
+            continuation
+                .replace("2026-02-01", "2026-12-28")
+                .replace("2026-12-27", "2027-01-02")
+                .getBytes(cp1250));
+        yearEndReview.approveComplete(2, 2026, "Full year reviewed", true, true, owner);
+        var complete = yearEnd.history(2, 2026, owner).getFirst();
+        assertTrue(complete.complete());
+        assertEquals(365, complete.evidence().coverage().get(otherAccount));
+        assertEquals(3, complete.evidence().bookingClassifications().size());
+        assertEquals(new BigDecimal("5.00"), complete.evidence().approvedRecurringBaseline());
+        yearEndReview.decideNormalization(
+            2, 2026, otherPurchases, true, "Later review", null, owner);
+        assertEquals(complete, yearEnd.history(2, 2026, owner).getFirst());
+        yearEndReview.decideNormalization(2, 2026, otherPurchases, false, null, null, owner);
+        long januaryCredit =
+            ledger.importStatement(
+                2,
+                otherAccount,
+                """
+            #Za okres;2027-01-03;2027-01-03
+            #Na rachunku;00000000000000000000000000
+            #Waluta;PLN
+            #Saldo pocz\u0105tkowe;45,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+            2027-01-03;2027-01-03;Synthetic refund;5,00;50,00
+            #Liczba operacji;1
+            #Suma uzna\u0144;5,00
+            #Suma obci\u0105\u017ce\u0144;0,00
+            #Saldo ko\u0144cowe;50,00
+            """
+                    .getBytes(cp1250));
+        var januarySelection = List.of(januaryCredit + ":1");
+        yearEndReview.classify(
+            2, 2027, januarySelection, Kind.REFUND.name(), otherStatement + ":3", null, owner);
+        yearEndReview.decideNormalization(
+            2, 2027, januarySelection, true, "Synthetic one-off", null, owner);
+        yearEndReview.approveComplete(2, 2026, "Updated normalization", true, false, owner);
+        var linkedExclusion =
+            yearEnd
+                .history(2, 2026, owner)
+                .getFirst()
+                .evidence()
+                .normalizationExclusions()
+                .getFirst();
+        assertEquals(otherStatement, linkedExclusion.id().statementId());
+        assertEquals(januaryCredit, linkedExclusion.sources().getFirst().id().statementId());
+        assertEquals("Synthetic one-off", linkedExclusion.sources().getFirst().reason());
+        ledger.configureAccount(
+            2, otherAccount, "Optional account", BankStatementLedger.AccountRole.SAVINGS, false);
+        long missingAccount = ledger.registerAccount(2, "00000000000000000000000002", "PLN");
+        yearEndReview.approveIncomplete(2, 2026, "Expected account missing", owner);
+        var provisional = yearEnd.history(2, 2026, owner).getFirst();
+        assertFalse(provisional.complete());
+        assertEquals(Map.of(missingAccount, 0), provisional.evidence().coverage());
+        review.createSpendingRule(1, 2022, utilitiesId, null, "Receipt", null, null, null, null);
+        ledger.registerAccount(1, "mt00 aaaa 0000 0000 0000 0000 0000 000", "PLN");
+        byte[] ownedTransferFile =
+            csv.replace("2026-", "2022-")
+                .replace(
+                    "00000000000000000000000001;Receipt",
+                    "MT00 AAAA 0000 0000 0000 0000 0000 000;Receipt")
+                .getBytes(cp1250);
+        review.upload(1, 2022, account, new MockMultipartFile("file", ownedTransferFile), null);
+        long transferStatement =
+            ledger.transactions(1, start.minusYears(4), end.minusYears(4)).getFirst().statementId();
+        assertEquals(
+            0,
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ?",
+                Integer.class,
+                transferStatement));
         try (Statement sql = connection.createStatement()) {
           var savepoint = connection.setSavepoint();
+          var wrongScope =
+              assertThrows(
+                  SQLException.class,
+                  () ->
+                      sql.executeUpdate(
+                          """
+                          INSERT INTO investory.bank_spending_assignment
+                              (statement_id, source_ordinal, portfolio_id, category_id)
+                          VALUES (%d, 2, 2, %d)
+                          """
+                              .formatted(imported, foreignCategory)));
+          assertEquals("23503", wrongScope.getSQLState());
+          connection.rollback(savepoint);
           assertThrows(
               SQLException.class,
               () ->

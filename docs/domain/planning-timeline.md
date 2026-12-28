@@ -129,15 +129,35 @@ The Annual Bank Review can stage core and discretionary spending in a historical
 owner confirms account scope and supplies a split that sums to booked spending in Planning's
 canonical local currency, converted at each booking date. Normalized review exclusions do not
 remove spending from that staging basis. Staging requires verified full statement coverage for
-registered accounts, no unresolved bookings and usable FX.
+accounts marked as expected statement sources, no unresolved bookings or estimated consumption,
+and usable FX.
 Staging does not close the year or rebaseline a retirement plan; review and closure still use the
 normal Planning Timeline completeness rules. The staged spending notes identify the verified
 statement windows so the closed revision retains the spending source.
 
+In **Accounts and imports**, name accounts, declare their roles and mark which accounts should
+provide statements. A known destination is not a missing statement. Family and external roles
+do not establish ownership; a descriptive name never establishes it. Canonical mBank account
+matching accepts apostrophe-wrapped identifiers from older uploads without modifying raw evidence.
+Verified windows that cross December and January contribute only their days in each review year.
+
+In **Transaction review**, start with the unclassified queue. Suggestions are previews; confirm the
+kind and original booking before saving. An owned transfer needs uniquely reciprocal bookings.
+An outgoing movement to a declared investment account is capital funding unless paired as an
+owned transfer. An estimate requires an explicit decision and an owned destination without
+coverage or bookings for the year. Do not infer consumption or refunds from the counterparty name.
+Verified adjustments reduce spending using the adjustment booking date. Excluding either side from
+normalized totals excludes the entire linked purchase/adjustment family without changing factual cash.
+
+In **Overview**, factual amounts reconcile to net booked cash by original currency. Unclassified
+signed cash, gross credits, gross debits and count appear separately in annual and monthly exports.
+Owned transfers may net to zero despite activity; estimates and capital movements are not household
+spending. Normalized amounts use PLN and booking-date FX; the portfolio-base equivalent is optional.
+
 When historical statement coverage is incomplete and at least one statement is present, the
 owner can approve a provisional bank revision with a reason. The revision freezes
 registered-account coverage and the contributing statement date ranges, booked and normalized totals
-(or why normalization was unavailable), classification evidence, and the normalized exclusions in
+(or why normalization was unavailable), per-booking classification and spending links, and the normalized exclusions in
 effect at approval. It is linked to an
 existing open historical Planning year and visible there, but does not create a year, stage spending, close Planning,
 or feed historical actuals or Retirement. Later imports and approvals do not rewrite it.
@@ -147,6 +167,40 @@ year's approved core and discretionary amounts. The command captures the current
 baseline and applies those two amounts as-is, without an inflation adjustment. Reopened years
 cannot supply approved spending; drafts, page navigation, and scenario previews never change the
 saved plan.
+
+### Shared spending categories
+
+With full historical statement coverage, resolved bookings and available normalized totals, the owner
+can approve a complete snapshot against an open Planning draft. The owner may separately opt in to
+preserving normalized recurring spending as a reference baseline for Retirement when all included
+spending and adjustments have a category and treatment. Annual extras and estimated consumption do
+not contribute to that figure. The approved reference does not overwrite actuals or plan assumptions.
+
+Annual Costs and Annual Bank Review share portfolio-scoped spending categories. Existing
+Annual Costs group names are matched within the portfolio, ignoring case and surrounding
+spaces. New groups reuse a category with the same name. Renaming or copying an Annual Costs
+group preserves its category ID; the group label and monthly amount remain budget data.
+
+For previously imported bookings, classify the row as Spending, then use **Link selected
+spending rows** to save its category and treatment. Recurring and annual-extra treatment does
+not change the bank classification, source evidence, normalization exclusions, or Planning
+approvals. An owner can also create a category without adding a budget group.
+
+From Annual Costs, open **Compare with linked bank spending**. Recurring spending is compared
+with the matching group's monthly budget times 12; annual extras are compared with the saved
+plan's annual extras amount. Valid refunds, reimbursements and reversals follow their original
+spending link and count on the adjustment's booking date. The comparison includes only booked
+spending in the portfolio's local currency. It reports missing links, other-currency bookings and
+incomplete statement coverage separately. It does not annualize partial data, equate missing links
+with zero, or write budget amounts or Retirement assumptions.
+
+Owners can set up **import rules** using a counterparty account, an exact title (case and
+whitespace normalized), or both. A rule can set treatment only with both fields. An annual-extra
+rule also needs a positive minimum outflow in the currency shown when saving it. Only one
+matching rule can link a new outgoing booking. Conflicts and known owned counterparties are
+left alone; positive bookings are never linked by a rule. The rule number is shown on linked
+bookings. Rules do not set the accounting classification or run again for reimports, and owners
+can override links manually or disable rules for future imports.
 
 ## Forward simulation boundary
 

@@ -54,6 +54,31 @@ class MBankStatementParserTest {
   }
 
   @Test
+  void canonicalizesApostropheWrappedAccountsWithoutChangingCounterpartyEvidence() {
+    var rawCounterparty = " 'pl00 0000 0000 0000 0000 0000 0001' ";
+    var source =
+        STRUCTURED
+            .replace("PL00 0000 0000 0000 0000 0000 0000", "'PL00 0000 0000 0000 0000 0000 0000'")
+            .replace("PL00 0000 0000 0000 0000 0000 0001", rawCounterparty);
+
+    var statement = new MBankStatementParser().parse(cp1250(source));
+
+    assertThat(statement.account()).isEqualTo("00000000000000000000000000");
+    assertThat(statement.transactions().getFirst().counterpartyAccount())
+        .isEqualTo("00000000000000000000000001");
+    assertThat(statement.transactions().getFirst().rawCounterpartyAccount())
+        .isEqualTo(rawCounterparty);
+  }
+
+  @Test
+  void canonicalizesSpreadsheetPrefixedAccountsButKeepsNonAccountText() {
+    assertThat(MBankStatementParser.counterpartyAccount("'DE00 0000 0000 0000 0000 00"))
+        .isEqualTo("DE00000000000000000000");
+    assertThat(MBankStatementParser.counterpartyAccount("  'not'an account'  "))
+        .isEqualTo("'not'an account'");
+  }
+
+  @Test
   void rejectsBookingOutsideDeclaredPeriodEvenWhenBalancesReconcile() {
     assertThatThrownBy(
             () ->

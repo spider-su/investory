@@ -1,11 +1,14 @@
 package com.smartbox.investory.retirement.rest;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.hasItem;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartbox.investory.retirement.api.RetirementPlanApi;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostGroupEntity;
 import com.smartbox.investory.retirement.infrastructure.annualcost.RetirementAnnualCostGroupRepository;
@@ -23,6 +26,7 @@ import com.smartbox.investory.retirement.infrastructure.planningyear.RetirementP
 import com.smartbox.investory.retirement.infrastructure.planningyear.RetirementPlanningYearStateCodec;
 import com.smartbox.investory.testsupport.FastDatabaseTest;
 import com.smartbox.investory.testsupport.happyinvestor.HappyInvestorPlanFacts;
+import java.math.BigDecimal;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +40,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.annotation.Transactional;
 
 /** HTTP contracts for the canonical persisted HappyInvestor retirement plan. */
 @SpringBootTest(classes = HappyInvestorRetirementPlanRestIT.TestApplication.class)
@@ -44,6 +49,7 @@ class HappyInvestorRetirementPlanRestIT extends FastDatabaseTest {
   private static final String BASE = "/api/v1/portfolios/2/retirement/plans";
 
   @Autowired private MockMvc mvc;
+  @Autowired private RetirementAnnualCostsService annualCosts;
 
   @Test
   void selectionReturnsCanonicalPersistedPlanId() throws Exception {
@@ -92,6 +98,47 @@ class HappyInvestorRetirementPlanRestIT extends FastDatabaseTest {
         .andExpect(
             jsonPath("$.annualExtras")
                 .value(HappyInvestorPlanFacts.ANNUAL_DISCRETIONARY_EXPENSES.doubleValue()));
+  }
+
+  @Test
+  @Transactional
+  void newAndCopiedGroupsKeepSharedIdentityWhenDisplayLabelChanges() {
+    long portfolio = 2L;
+    long plan = HappyInvestorPlanFacts.SEED_PLAN_ID;
+    int firstYear = 2110;
+    assertThat(annualCosts.findSpendingBudget(portfolio, plan, firstYear)).isEmpty();
+    var saved =
+        annualCosts.saveGroup(
+            portfolio, plan, firstYear, null, "Synthetic utility", new BigDecimal("17.11"));
+    var original =
+        saved.groups().stream()
+            .filter(row -> row.name().equals("Synthetic utility"))
+            .findFirst()
+            .orElseThrow();
+    annualCosts.saveGroup(
+        portfolio, plan, firstYear, original.id(), "Renamed utility", original.monthlyAmount());
+    assertThat(annualCosts.findSpendingBudget(portfolio, plan, firstYear + 1)).isEmpty();
+    assertThat(annualCosts.load(portfolio, plan, firstYear + 1).groups())
+        .filteredOn(row -> row.name().equals("Renamed utility"))
+        .singleElement()
+        .satisfies(
+            copy -> {
+              assertThat(copy.id()).isNotEqualTo(original.id());
+              assertThat(copy.categoryId()).isEqualTo(original.categoryId());
+              assertThat(copy.categoryName()).isEqualTo("Synthetic utility");
+              assertThat(copy.monthlyAmount()).isEqualByComparingTo("17.11");
+            });
+    annualCosts.deleteGroup(portfolio, plan, firstYear, original.id());
+    assertThat(
+            annualCosts
+                .saveGroup(
+                    portfolio, plan, firstYear, null, "SYNTHETIC UTILITY", new BigDecimal("16.00"))
+                .groups())
+        .filteredOn(row -> row.name().equals("SYNTHETIC UTILITY"))
+        .singleElement()
+        .satisfies(reused -> assertThat(reused.categoryId()).isEqualTo(original.categoryId()));
+    assertThatThrownBy(() -> annualCosts.findSpendingBudget(1L, plan, firstYear))
+        .isInstanceOf(RetirementPlanApi.PlanNotFoundException.class);
   }
 
   @SpringBootConfiguration

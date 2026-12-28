@@ -147,6 +147,41 @@ $$;
 
 
 --
+-- Name: check_bank_spending_assignment_scope(); Type: FUNCTION; Schema: investory; Owner: -
+--
+
+CREATE FUNCTION investory.check_bank_spending_assignment_scope() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM investory.bank_ledger_statement s
+        JOIN investory.bank_ledger_account a ON a.id = s.account_id
+        WHERE s.id = NEW.statement_id AND a.profile_id = NEW.portfolio_id
+    ) THEN
+        RAISE EXCEPTION 'Bank spending assignment must belong to its statement portfolio'
+            USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: ensure_spending_category(bigint, character varying); Type: FUNCTION; Schema: investory; Owner: -
+--
+
+CREATE FUNCTION investory.ensure_spending_category(scope_id bigint, category_name character varying) RETURNS bigint
+    LANGUAGE sql
+    AS $$
+    INSERT INTO investory.spending_category (portfolio_id, name)
+    VALUES (scope_id, category_name)
+    ON CONFLICT (portfolio_id, name_key) DO UPDATE SET name = spending_category.name
+    RETURNING id;
+$$;
+
+
+--
 -- Name: fx_daily_coverage_supported(date); Type: FUNCTION; Schema: investory; Owner: -
 --
 
@@ -4293,6 +4328,20 @@ ALTER TABLE investory.bank_ledger_account ALTER COLUMN id ADD GENERATED ALWAYS A
 
 
 --
+-- Name: bank_ledger_account_review; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_ledger_account_review (
+    account_id bigint NOT NULL,
+    display_name text,
+    role text,
+    expects_statements boolean DEFAULT true NOT NULL,
+    CONSTRAINT bank_ledger_account_review_display_name_check CHECK ((btrim(display_name) <> ''::text)),
+    CONSTRAINT bank_ledger_account_review_role_check CHECK ((role = ANY (ARRAY['MAIN'::text, 'EVERYDAY_SPENDING'::text, 'SAVINGS'::text, 'INVESTMENT'::text, 'FAMILY'::text, 'EXTERNAL'::text])))
+);
+
+
+--
 -- Name: bank_ledger_statement; Type: TABLE; Schema: investory; Owner: -
 --
 
@@ -4357,9 +4406,10 @@ CREATE TABLE investory.bank_review_decision (
     kind character varying(20) NOT NULL,
     related_statement_id bigint,
     related_source_ordinal integer,
-    CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY ((ARRAY['REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying])::text[])) = (related_statement_id IS NOT NULL))),
-    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying])::text[])))
+    CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY (ARRAY[('REFUND'::character varying)::text, ('REIMBURSEMENT'::character varying)::text, ('REVERSAL'::character varying)::text])) = (related_statement_id IS NOT NULL))),
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying])::text[])))
 );
+
 
 --
 -- Name: bank_review_incomplete_approval; Type: TABLE; Schema: investory; Owner: -
@@ -4373,6 +4423,7 @@ CREATE TABLE investory.bank_review_incomplete_approval (
     approved_by text NOT NULL,
     reason text NOT NULL,
     evidence jsonb NOT NULL,
+    complete boolean DEFAULT false NOT NULL,
     CONSTRAINT bank_review_incomplete_approval_reason_check CHECK (((length(btrim(reason)) >= 1) AND (length(btrim(reason)) <= 500)))
 );
 
@@ -4400,6 +4451,60 @@ CREATE TABLE investory.bank_review_normalization_exclusion (
     source_ordinal integer NOT NULL,
     reason text,
     CONSTRAINT bank_review_normalization_exclusion_reason_check CHECK (((reason IS NULL) OR ((length(reason) >= 1) AND (length(reason) <= 500))))
+);
+
+
+--
+-- Name: bank_spending_assignment; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_spending_assignment (
+    statement_id bigint NOT NULL,
+    source_ordinal integer NOT NULL,
+    portfolio_id bigint NOT NULL,
+    category_id bigint,
+    treatment character varying(16),
+    rule_id bigint,
+    CONSTRAINT bank_spending_assignment_check CHECK (((category_id IS NOT NULL) OR (treatment IS NOT NULL))),
+    CONSTRAINT bank_spending_assignment_check1 CHECK (((rule_id IS NULL) OR (category_id IS NOT NULL))),
+    CONSTRAINT bank_spending_assignment_treatment_check CHECK (((treatment)::text = ANY ((ARRAY['RECURRING'::character varying, 'ANNUAL_EXTRA'::character varying])::text[])))
+);
+
+
+--
+-- Name: bank_spending_rule; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_spending_rule (
+    id bigint NOT NULL,
+    portfolio_id bigint NOT NULL,
+    category_id bigint NOT NULL,
+    account_match text,
+    title_match text,
+    treatment character varying(16),
+    minimum_amount numeric,
+    currency character varying(3),
+    active boolean DEFAULT true NOT NULL,
+    CONSTRAINT bank_spending_rule_check CHECK (((account_match IS NOT NULL) OR (title_match IS NOT NULL))),
+    CONSTRAINT bank_spending_rule_check1 CHECK (((treatment IS NULL) OR ((account_match IS NOT NULL) AND (title_match IS NOT NULL)))),
+    CONSTRAINT bank_spending_rule_check2 CHECK ((((treatment)::text IS DISTINCT FROM 'ANNUAL_EXTRA'::text) OR (minimum_amount IS NOT NULL))),
+    CONSTRAINT bank_spending_rule_check3 CHECK (((minimum_amount IS NULL) = (currency IS NULL))),
+    CONSTRAINT bank_spending_rule_minimum_amount_check CHECK ((minimum_amount > (0)::numeric)),
+    CONSTRAINT bank_spending_rule_treatment_check CHECK (((treatment)::text = ANY ((ARRAY['RECURRING'::character varying, 'ANNUAL_EXTRA'::character varying])::text[])))
+);
+
+
+--
+-- Name: bank_spending_rule_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.bank_spending_rule ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.bank_spending_rule_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
 );
 
 
@@ -9526,6 +9631,8 @@ CREATE TABLE investory.retirement_annual_cost_groups (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     year_id bigint NOT NULL,
+    portfolio_id bigint NOT NULL,
+    category_id bigint NOT NULL,
     CONSTRAINT retirement_annual_cost_groups_monthly_amount_check CHECK ((monthly_amount >= (0)::numeric))
 );
 
@@ -9552,7 +9659,8 @@ CREATE TABLE investory.retirement_annual_cost_years (
     id bigint NOT NULL,
     plan_id bigint NOT NULL,
     year integer NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    portfolio_id bigint NOT NULL
 );
 
 
@@ -9710,6 +9818,32 @@ CREATE TABLE investory.retirement_plans (
 
 ALTER TABLE investory.retirement_plans ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME investory.retirement_plans_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: spending_category; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.spending_category (
+    id bigint NOT NULL,
+    portfolio_id bigint NOT NULL,
+    name character varying(120) NOT NULL,
+    name_key text GENERATED ALWAYS AS (lower(btrim((name)::text))) STORED NOT NULL
+);
+
+
+--
+-- Name: spending_category_id_seq; Type: SEQUENCE; Schema: investory; Owner: -
+--
+
+ALTER TABLE investory.spending_category ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME investory.spending_category_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -10008,6 +10142,14 @@ COPY investory.bank_ledger_account (id, profile_id, external_account_id, currenc
 
 
 --
+-- Data for Name: bank_ledger_account_review; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_ledger_account_review (account_id, display_name, role, expects_statements) FROM stdin;
+\.
+
+
+--
 -- Data for Name: bank_ledger_statement; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
@@ -10035,7 +10177,7 @@ COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related
 -- Data for Name: bank_review_incomplete_approval; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning_year, approved_at, approved_by, reason, evidence) FROM stdin;
+COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning_year, approved_at, approved_by, reason, evidence, complete) FROM stdin;
 \.
 
 
@@ -10044,6 +10186,22 @@ COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning
 --
 
 COPY investory.bank_review_normalization_exclusion (statement_id, source_ordinal, reason) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_spending_assignment; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_spending_assignment (statement_id, source_ordinal, portfolio_id, category_id, treatment, rule_id) FROM stdin;
+\.
+
+
+--
+-- Data for Name: bank_spending_rule; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_spending_rule (id, portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency, active) FROM stdin;
 \.
 
 
@@ -10647,7 +10805,7 @@ COPY investory.retirement_annual_cost_groups (id, name, monthly_amount, sort_ord
 -- Data for Name: retirement_annual_cost_years; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.retirement_annual_cost_years (id, plan_id, year, created_at) FROM stdin;
+COPY investory.retirement_annual_cost_years (id, plan_id, year, created_at, portfolio_id) FROM stdin;
 \.
 
 
@@ -10690,6 +10848,14 @@ COPY investory.retirement_planning_years (id, portfolio_id, planning_year, statu
 
 COPY investory.retirement_plans (id, portfolio_id, name, birth_date, effective_year, end_age, retirement_age, annual_employment_income, annual_pre_retirement_contribution, annual_living_expenses, annual_discretionary_expenses, inflation_rate, rental_income_growth_rate, spending_growth_rate, funding_strategy, funding_order, expense_profile, safe_reserve_years, equity_harvest_minimum_return_rate, equity_gain_harvest_rate, allow_emergency_equity_withdrawal, fixed_income_return_rate, equity_return_rate, pension_start_age, annual_pension, capital_gain_tax_rate, baseline_as_of_year, baseline_reserve, baseline_investment_capital, baseline_long_term_capital, baseline_rental_income, baseline_long_term_income, baseline_long_term_state, baseline_long_term_state_version, archived, created_at, updated_at) FROM stdin;
 9201	2	Happy Investor Plan	1984-01-01	2024	85	60	90000.000000000000	12000.000000000000	36000.000000000000	6000.000000000000	0.025000000000	0.025000000000	0.035000000000	SIMPLE_WATERFALL	CASH,BONDS,STOCKS	\N	2.000000000000	0.050000000000	0.250000000000	t	0.035000000000	0.070000000000	67	24000.000000000000	0.190000000000	2025	50000.000000000000	159307.015664000000	970000.000000000000	74400.000000000000	74400.000000000000	\N	1	f	2025-01-01 00:00:00+00	2025-01-01 00:00:00+00
+\.
+
+
+--
+-- Data for Name: spending_category; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.spending_category (id, portfolio_id, name) FROM stdin;
 \.
 
 
@@ -10778,6 +10944,13 @@ SELECT pg_catalog.setval('investory.bank_ledger_statement_id_seq', 1, false);
 --
 
 SELECT pg_catalog.setval('investory.bank_review_incomplete_approval_revision_seq', 1, false);
+
+
+--
+-- Name: bank_spending_rule_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.bank_spending_rule_id_seq', 1, false);
 
 
 --
@@ -10984,6 +11157,13 @@ SELECT pg_catalog.setval('investory.retirement_plans_id_seq', 1, false);
 
 
 --
+-- Name: spending_category_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
+--
+
+SELECT pg_catalog.setval('investory.spending_category_id_seq', 1, false);
+
+
+--
 -- Name: system_audit_issues_id_seq; Type: SEQUENCE SET; Schema: investory; Owner: -
 --
 
@@ -11087,6 +11267,14 @@ ALTER TABLE ONLY investory.bank_ledger_account
 
 
 --
+-- Name: bank_ledger_account_review bank_ledger_account_review_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account_review
+    ADD CONSTRAINT bank_ledger_account_review_pkey PRIMARY KEY (account_id);
+
+
+--
 -- Name: bank_ledger_statement bank_ledger_statement_account_id_daterange_excl; Type: CONSTRAINT; Schema: investory; Owner: -
 --
 
@@ -11140,6 +11328,30 @@ ALTER TABLE ONLY investory.bank_review_incomplete_approval
 
 ALTER TABLE ONLY investory.bank_review_normalization_exclusion
     ADD CONSTRAINT bank_review_normalization_exclusion_pkey PRIMARY KEY (statement_id, source_ordinal);
+
+
+--
+-- Name: bank_spending_assignment bank_spending_assignment_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_assignment
+    ADD CONSTRAINT bank_spending_assignment_pkey PRIMARY KEY (statement_id, source_ordinal);
+
+
+--
+-- Name: bank_spending_rule bank_spending_rule_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_rule
+    ADD CONSTRAINT bank_spending_rule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_spending_rule bank_spending_rule_portfolio_id_category_id_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_rule
+    ADD CONSTRAINT bank_spending_rule_portfolio_id_category_id_id_key UNIQUE (portfolio_id, category_id, id);
 
 
 --
@@ -11551,6 +11763,14 @@ ALTER TABLE ONLY investory.retirement_annual_cost_years
 
 
 --
+-- Name: retirement_annual_cost_years retirement_annual_cost_years_portfolio_id_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_annual_cost_years
+    ADD CONSTRAINT retirement_annual_cost_years_portfolio_id_id_key UNIQUE (portfolio_id, id);
+
+
+--
 -- Name: retirement_currency_conversions retirement_currency_conversions_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
 --
 
@@ -11596,6 +11816,38 @@ ALTER TABLE ONLY investory.retirement_planning_years
 
 ALTER TABLE ONLY investory.retirement_plans
     ADD CONSTRAINT retirement_plans_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retirement_plans retirement_plans_portfolio_id_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_plans
+    ADD CONSTRAINT retirement_plans_portfolio_id_id_key UNIQUE (portfolio_id, id);
+
+
+--
+-- Name: spending_category spending_category_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.spending_category
+    ADD CONSTRAINT spending_category_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: spending_category spending_category_portfolio_id_id_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.spending_category
+    ADD CONSTRAINT spending_category_portfolio_id_id_key UNIQUE (portfolio_id, id);
+
+
+--
+-- Name: spending_category spending_category_portfolio_id_name_key_key; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.spending_category
+    ADD CONSTRAINT spending_category_portfolio_id_name_key_key UNIQUE (portfolio_id, name_key);
 
 
 --
@@ -11779,6 +12031,20 @@ ALTER TABLE ONLY investory.yahoo_export_state
 --
 
 CREATE INDEX bank_review_incomplete_approval_year_idx ON investory.bank_review_incomplete_approval USING btree (portfolio_id, planning_year, revision DESC);
+
+
+--
+-- Name: bank_spending_assignment_portfolio_id_idx; Type: INDEX; Schema: investory; Owner: -
+--
+
+CREATE INDEX bank_spending_assignment_portfolio_id_idx ON investory.bank_spending_assignment USING btree (portfolio_id);
+
+
+--
+-- Name: bank_spending_rule_portfolio_id_idx; Type: INDEX; Schema: investory; Owner: -
+--
+
+CREATE INDEX bank_spending_rule_portfolio_id_idx ON investory.bank_spending_rule USING btree (portfolio_id) WHERE active;
 
 
 --
@@ -12622,6 +12888,13 @@ CREATE TRIGGER bank_review_incomplete_approval_immutable BEFORE DELETE OR UPDATE
 
 
 --
+-- Name: bank_spending_assignment bank_spending_assignment_scope; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_spending_assignment_scope BEFORE INSERT OR UPDATE ON investory.bank_spending_assignment FOR EACH ROW EXECUTE FUNCTION investory.check_bank_spending_assignment_scope();
+
+
+--
 -- Name: asset_price_history investment_trg_asset_price_history_bind_source_mapping; Type: TRIGGER; Schema: investory; Owner: -
 --
 
@@ -12794,6 +13067,14 @@ ALTER TABLE ONLY investory.bank_ledger_account
 
 
 --
+-- Name: bank_ledger_account_review bank_ledger_account_review_account_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_ledger_account_review
+    ADD CONSTRAINT bank_ledger_account_review_account_id_fkey FOREIGN KEY (account_id) REFERENCES investory.bank_ledger_account(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: bank_ledger_statement bank_ledger_statement_account_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
 --
 
@@ -12839,6 +13120,46 @@ ALTER TABLE ONLY investory.bank_review_incomplete_approval
 
 ALTER TABLE ONLY investory.bank_review_normalization_exclusion
     ADD CONSTRAINT bank_review_normalization_excl_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
+
+
+--
+-- Name: bank_spending_assignment bank_spending_assignment_portfolio_id_category_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_assignment
+    ADD CONSTRAINT bank_spending_assignment_portfolio_id_category_id_fkey FOREIGN KEY (portfolio_id, category_id) REFERENCES investory.spending_category(portfolio_id, id);
+
+
+--
+-- Name: bank_spending_assignment bank_spending_assignment_portfolio_id_category_id_rule_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_assignment
+    ADD CONSTRAINT bank_spending_assignment_portfolio_id_category_id_rule_id_fkey FOREIGN KEY (portfolio_id, category_id, rule_id) REFERENCES investory.bank_spending_rule(portfolio_id, category_id, id);
+
+
+--
+-- Name: bank_spending_assignment bank_spending_assignment_statement_id_source_ordinal_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_assignment
+    ADD CONSTRAINT bank_spending_assignment_statement_id_source_ordinal_fkey FOREIGN KEY (statement_id, source_ordinal) REFERENCES investory.bank_ledger_transaction(statement_id, source_ordinal);
+
+
+--
+-- Name: bank_spending_rule bank_spending_rule_currency_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_rule
+    ADD CONSTRAINT bank_spending_rule_currency_fkey FOREIGN KEY (currency) REFERENCES investory.currencies(id);
+
+
+--
+-- Name: bank_spending_rule bank_spending_rule_portfolio_id_category_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_spending_rule
+    ADD CONSTRAINT bank_spending_rule_portfolio_id_category_id_fkey FOREIGN KEY (portfolio_id, category_id) REFERENCES investory.spending_category(portfolio_id, id) ON DELETE CASCADE;
 
 
 --
@@ -13274,11 +13595,35 @@ ALTER TABLE ONLY investory.rental_contract_term
 
 
 --
+-- Name: retirement_annual_cost_groups retirement_annual_cost_groups_portfolio_id_category_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_annual_cost_groups
+    ADD CONSTRAINT retirement_annual_cost_groups_portfolio_id_category_id_fkey FOREIGN KEY (portfolio_id, category_id) REFERENCES investory.spending_category(portfolio_id, id);
+
+
+--
+-- Name: retirement_annual_cost_groups retirement_annual_cost_groups_portfolio_id_year_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_annual_cost_groups
+    ADD CONSTRAINT retirement_annual_cost_groups_portfolio_id_year_id_fkey FOREIGN KEY (portfolio_id, year_id) REFERENCES investory.retirement_annual_cost_years(portfolio_id, id) ON DELETE CASCADE;
+
+
+--
 -- Name: retirement_annual_cost_years retirement_annual_cost_years_plan_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
 --
 
 ALTER TABLE ONLY investory.retirement_annual_cost_years
     ADD CONSTRAINT retirement_annual_cost_years_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES investory.retirement_plans(id) ON DELETE CASCADE;
+
+
+--
+-- Name: retirement_annual_cost_years retirement_annual_cost_years_portfolio_id_plan_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.retirement_annual_cost_years
+    ADD CONSTRAINT retirement_annual_cost_years_portfolio_id_plan_id_fkey FOREIGN KEY (portfolio_id, plan_id) REFERENCES investory.retirement_plans(portfolio_id, id) ON DELETE CASCADE;
 
 
 --
@@ -13319,6 +13664,14 @@ ALTER TABLE ONLY investory.retirement_planning_years
 
 ALTER TABLE ONLY investory.retirement_plans
     ADD CONSTRAINT retirement_plans_portfolio_id_fkey FOREIGN KEY (portfolio_id) REFERENCES investory.portfolios(id) ON DELETE CASCADE;
+
+
+--
+-- Name: spending_category spending_category_portfolio_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.spending_category
+    ADD CONSTRAINT spending_category_portfolio_id_fkey FOREIGN KEY (portfolio_id) REFERENCES investory.portfolios(id) ON DELETE CASCADE;
 
 
 --

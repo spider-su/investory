@@ -61,7 +61,8 @@ class FinancialLandscapePageAssemblerTest {
                 2026,
                 "Plan",
                 List.of(
-                    new RetirementAnnualCostsApi.Group(1L, "Housing", new BigDecimal("300"), 0)),
+                    new RetirementAnnualCostsApi.Group(
+                        1L, "Housing", new BigDecimal("300"), 0, 1L, "Housing")),
                 new BigDecimal("400"),
                 new BigDecimal("4800"),
                 new BigDecimal("1200"),
@@ -91,7 +92,8 @@ class FinancialLandscapePageAssemblerTest {
                 2026,
                 "Plan",
                 List.of(
-                    new RetirementAnnualCostsApi.Group(1L, "Housing", new BigDecimal("6000"), 0)),
+                    new RetirementAnnualCostsApi.Group(
+                        1L, "Housing", new BigDecimal("6000"), 0, 1L, "Housing")),
                 new BigDecimal("6000"),
                 new BigDecimal("72000"),
                 BigDecimal.ZERO,
@@ -144,7 +146,8 @@ class FinancialLandscapePageAssemblerTest {
                 2026,
                 "Plan",
                 List.of(
-                    new RetirementAnnualCostsApi.Group(1L, "School", new BigDecimal("4750"), 0)),
+                    new RetirementAnnualCostsApi.Group(
+                        1L, "School", new BigDecimal("4750"), 0, 1L, "School")),
                 new BigDecimal("4750"),
                 new BigDecimal("57000"),
                 new BigDecimal("60000"),

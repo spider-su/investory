@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,7 +51,21 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
   @Override
   public AnnualCosts load(Long portfolioId, Long planId, int year) {
     RetirementPlanEntity plan = getPlan(portfolioId, planId);
-    return annualCosts(plan, ensureCostYear(planId, year));
+    return annualCosts(plan, ensureCostYear(plan, year));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<SpendingBudget> findSpendingBudget(Long portfolioId, Long planId, int year) {
+    RetirementPlanEntity plan = getPlan(portfolioId, planId);
+    return costYears
+        .findByPlanIdAndYear(planId, year)
+        .map(
+            saved ->
+                new SpendingBudget(
+                    plan.getName(),
+                    costGroups(saved.getId()),
+                    plan.getAnnualDiscretionaryExpenses()));
   }
 
   @Override
@@ -62,7 +77,7 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
       String name,
       BigDecimal monthlyAmount) {
     RetirementPlanEntity plan = getPlan(portfolioId, planId);
-    RetirementAnnualCostYearEntity costYear = ensureCostYear(planId, year);
+    RetirementAnnualCostYearEntity costYear = ensureCostYear(plan, year);
     String normalizedName = normalizeName(name);
     requireNonNegative(monthlyAmount, "Monthly amount");
     boolean duplicate =
@@ -79,6 +94,14 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
                 .findByIdAndYearId(groupId, costYear.getId())
                 .orElseThrow(RetirementPlanApi.PlanNotFoundException::new);
     group.setYearId(costYear.getId());
+    if (groupId == null) {
+      Long categoryId = groups.ensureSpendingCategory(portfolioId, normalizedName);
+      if (groups.existsByYearIdAndCategoryId(costYear.getId(), categoryId)) {
+        throw new IllegalArgumentException("This spending category already has a cost group");
+      }
+      group.setPortfolioId(portfolioId);
+      group.setCategoryId(categoryId);
+    }
     group.setName(normalizedName);
     group.setMonthlyAmount(monthlyAmount);
     Instant now = Instant.now(clock);
@@ -93,7 +116,7 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
   @Override
   public AnnualCosts deleteGroup(Long portfolioId, Long planId, int year, Long groupId) {
     RetirementPlanEntity plan = getPlan(portfolioId, planId);
-    RetirementAnnualCostYearEntity costYear = ensureCostYear(planId, year);
+    RetirementAnnualCostYearEntity costYear = ensureCostYear(plan, year);
     RetirementAnnualCostGroupEntity group =
         groups
             .findByIdAndYearId(groupId, costYear.getId())
@@ -107,7 +130,7 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
   public AnnualCosts saveAnnualExtras(
       Long portfolioId, Long planId, int year, BigDecimal annualAmount) {
     RetirementPlanEntity plan = getPlan(portfolioId, planId);
-    RetirementAnnualCostYearEntity costYear = ensureCostYear(planId, year);
+    RetirementAnnualCostYearEntity costYear = ensureCostYear(plan, year);
     requireNonNegative(annualAmount, "Annual cost");
     plan.setAnnualDiscretionaryExpenses(annualAmount);
     touchPlan(plan);
@@ -116,11 +139,10 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
 
   private AnnualCosts annualCosts(
       RetirementPlanEntity plan, RetirementAnnualCostYearEntity costYear) {
-    List<RetirementAnnualCostGroupEntity> rows =
-        groups.findAllByYearIdOrderBySortOrderAscIdAsc(costYear.getId());
+    List<Group> rows = costGroups(costYear.getId());
     BigDecimal assignedMonthly =
         rows.stream()
-            .map(RetirementAnnualCostGroupEntity::getMonthlyAmount)
+            .map(Group::monthlyAmount)
             .filter(Objects::nonNull)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
     ApprovedLivingCost approved =
@@ -134,18 +156,27 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
         plan.getId(),
         costYear.getYear(),
         plan.getName(),
-        rows.stream()
-            .map(
-                row ->
-                    new Group(
-                        row.getId(), row.getName(), row.getMonthlyAmount(), row.getSortOrder()))
-            .toList(),
+        rows,
         totalMonthly,
         annualLiving,
         plan.getAnnualDiscretionaryExpenses(),
         approved == null ? null : approved.year(),
         approved == null ? null : approved.monthlyAmount(),
         otherMonthly);
+  }
+
+  private List<Group> costGroups(Long yearId) {
+    return groups.findGroupsWithCategories(yearId).stream()
+        .map(
+            row ->
+                new Group(
+                    row.getId(),
+                    row.getName(),
+                    row.getMonthlyAmount(),
+                    row.getSortOrder(),
+                    row.getCategoryId(),
+                    row.getCategoryName()))
+        .toList();
   }
 
   private ApprovedLivingCost latestApprovedLivingCost(
@@ -164,14 +195,16 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
         .orElse(null);
   }
 
-  private RetirementAnnualCostYearEntity ensureCostYear(Long planId, int year) {
+  private RetirementAnnualCostYearEntity ensureCostYear(RetirementPlanEntity plan, int year) {
     if (year < 1900 || year > 2200) throw new IllegalArgumentException("Year is out of range");
+    Long planId = plan.getId();
     return costYears
         .findByPlanIdAndYear(planId, year)
         .orElseGet(
             () -> {
               RetirementAnnualCostYearEntity created = new RetirementAnnualCostYearEntity();
               created.setPlanId(planId);
+              created.setPortfolioId(plan.getPortfolioId());
               created.setYear(year);
               created.setCreatedAt(Instant.now(clock));
               created = costYears.save(created);
@@ -187,6 +220,8 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
                                   RetirementAnnualCostGroupEntity copy =
                                       new RetirementAnnualCostGroupEntity();
                                   copy.setYearId(target.getId());
+                                  copy.setPortfolioId(previous.getPortfolioId());
+                                  copy.setCategoryId(previous.getCategoryId());
                                   copy.setName(previous.getName());
                                   copy.setMonthlyAmount(previous.getMonthlyAmount());
                                   copy.setSortOrder(previous.getSortOrder());

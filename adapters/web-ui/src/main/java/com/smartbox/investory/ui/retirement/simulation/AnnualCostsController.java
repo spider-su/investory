@@ -73,7 +73,8 @@ public class AnnualCostsController {
                       new CostGroupRow(
                           group.id(),
                           group.name(),
-                          presentation.toDisplay(group.monthlyAmount(), currency)))
+                          presentation.toDisplay(group.monthlyAmount(), currency),
+                          group.categoryName()))
               .toList();
       model.addAttribute("costGroups", groupRows);
       BigDecimal distributionTotal = sumMonthly(costs.groups()).add(costs.otherMonthlyCosts());
@@ -244,7 +245,8 @@ public class AnnualCostsController {
         + scenario;
   }
 
-  private record CostGroupRow(Long id, String name, BigDecimal monthlyAmount) {}
+  private record CostGroupRow(
+      Long id, String name, BigDecimal monthlyAmount, String categoryName) {}
 
   private record DistributionRow(
       String name, BigDecimal monthlyAmount, String color, BigDecimal canonicalAmount) {}
