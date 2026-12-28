@@ -75,7 +75,7 @@ class BankSpendingReviewTest {
             Entry::amount);
     assertThat(result.total().actual()).isEqualByComparingTo("0");
     assertThat(result.total().estimated()).isEqualByComparingTo("80");
-    assertThat(result.total().variance()).isEqualByComparingTo("30");
+    assertThat(result.total().variance()).isEqualByComparingTo("-50");
     assertThat(result.unclassifiedOutflow()).isEqualByComparingTo("40");
     var verified =
         AnnualBankCashFlows.review(

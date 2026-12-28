@@ -192,7 +192,7 @@ breakdown without creating one. Monthly budgets (including other planned monthly
 by the number of months in the selected month, year-to-date or full-year view. Annual extras have
 no monthly schedule: the month and year-to-date views show their actuals but do not include those
 linked extras in variance. Full-year variance includes the annual extras budget. Positive variance
-means overspend; the comparable spend is booked actual plus separately reported estimates.
+means overspend; only booked actual enters variance. Estimates are shown separately.
 
 Annual Costs can hold an explicit budget for one saved plan and calendar year. Set it with
 `PUT /api/v1/portfolios/{portfolioId}/retirement/plans/{planId}/annual-costs?year=...`, providing
@@ -208,6 +208,19 @@ Use `PUT .../annual-costs/schedule?year=...` to set that year's `commitments`. E
 ISO weekday numbers (Monday is 1), and `MANUAL_MONTHLY` and `EXTERNAL_MONTHLY` omit `day`.
 External estimates specify `lowEstimate` and `highEstimate`. A monthly item on a nonexistent date
 does not carry into another month. Commitments never create bank transactions or actual spending.
+
+The Annual Bank Review compensation manifest dry-run at
+`POST /api/v1/portfolios/{portfolioId}/annual-bank-review/baseline-manifests/dry-run` accepts an
+`id` and `compensations`. Each compensation has an `id`, explicit `evidence`, an optional
+`supersede` flag, and `bookings`. Identify each booking by `account`, `statementSha256`, `ordinal`,
+`bookingDate`, `signedAmount`, and `currency`. A supported group balances in one currency with
+one booking on at least one side, across any months. The report lists previous review decisions,
+spending links, normalization exclusions, and conflicts; matching never guesses from amounts.
+To apply, POST `manifest` and the returned `previewSha256` to `/apply` under the same route.
+Changed decisions require a fresh dry-run. A successful retry with the original fingerprint
+returns the saved report without rewriting decisions. Closed Planning years and groups that
+would invalidate another adjustment or automatic match are blocked. Booked evidence and cash
+totals are unchanged; confirmed compensation is reported as transfer, not household spending.
 
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates

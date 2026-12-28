@@ -1,6 +1,8 @@
 package com.smartbox.investory.ui.retirement.simulation;
 
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.AnnualCosts;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule;
 import com.smartbox.investory.retirement.api.model.SimulationScenario;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.ui.profile.ProfileClient;
@@ -13,6 +15,8 @@ import java.time.Year;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
@@ -80,13 +84,14 @@ public class AnnualCostsController {
     model.addAttribute("window", window);
     model.addAttribute("actualDonut", actualDonut);
     var today = LocalDate.now(clock);
-    int selectedMonth = month == null ? today.getMonthValue() : month;
+    int selectedMonth =
+        month == null ? (selectedYear > today.getYear() ? 1 : today.getMonthValue()) : month;
+    if (selectedYear < 1900 || selectedYear > 2200 || selectedMonth < 1 || selectedMonth > 12) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid comparison period");
+    }
     model.addAttribute("selectedMonth", selectedMonth);
     model.addAttribute("months", Month.values());
     if (compare && selectedPlanId != null) {
-      if (selectedYear < 1900 || selectedYear > 2200 || selectedMonth < 1 || selectedMonth > 12) {
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid comparison period");
-      }
       var period = period(selectedYear, selectedMonth, window, today);
       model.addAttribute("comparisonPeriod", period);
       model.addAttribute(
@@ -126,6 +131,10 @@ public class AnnualCostsController {
     if (selectedPlanId != null) {
       var costs = annualCosts.load(portfolioId, selectedPlanId, selectedYear);
       model.addAttribute("planName", costs.planName());
+      if (!costs.commitmentSchedule().commitments().isEmpty()) {
+        model.addAttribute(
+            "tracking", tracking(portfolioId, costs, currency, selectedMonth, today));
+      }
       List<CostGroupRow> groupRows =
           costs.groups().stream()
               .map(
@@ -148,11 +157,11 @@ public class AnnualCostsController {
       model.addAttribute("monthlyLivingCosts", display(costs.monthlyLivingCosts(), currency));
       model.addAttribute("annualLivingCosts", display(costs.annualLivingCosts(), currency));
       model.addAttribute("annualExtras", display(costs.annualExtras(), currency));
+      var monthlyExtras =
+          costs.annualExtras().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
+      model.addAttribute("monthlyAdditionalCosts", display(monthlyExtras, currency));
       model.addAttribute(
-          "monthlyAdditionalCosts",
-          display(
-              costs.annualExtras().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP),
-              currency));
+          "monthlyEquivalent", display(costs.monthlyLivingCosts().add(monthlyExtras), currency));
       model.addAttribute(
           "totalAnnualCosts",
           display(costs.annualLivingCosts().add(costs.annualExtras()), currency));
@@ -165,6 +174,93 @@ public class AnnualCostsController {
     }
     return "annual-costs";
   }
+
+  private Tracking tracking(
+      long portfolioId, AnnualCosts costs, CurrencyType currency, int month, LocalDate today) {
+    var monthPeriod = period(costs.year(), month, SpendingComparisonReader.Window.MONTH, today);
+    var ytdPeriod =
+        period(costs.year(), month, SpendingComparisonReader.Window.YEAR_TO_DATE, today);
+    var monthly =
+        recurringRows(comparison.load(portfolioId, costs.planId(), currency, monthPeriod));
+    var ytd =
+        ytdPeriod.plannedMonths() == 0
+            ? Map.<Long, SpendingComparisonReader.Row>of()
+            : recurringRows(comparison.load(portfolioId, costs.planId(), currency, ytdPeriod));
+    var schedule = costs.commitmentSchedule();
+    var byCategory =
+        schedule.commitments().stream()
+            .collect(Collectors.groupingBy(AnnualCostSchedule.Commitment::categoryId));
+    var rows =
+        costs.groups().stream()
+            .map(
+                group -> {
+                  var committed =
+                      new AnnualCostSchedule(byCategory.getOrDefault(group.categoryId(), List.of()))
+                          .month(costs.year(), Month.of(month))
+                          .regularCommitment();
+                  var monthSpend = monthly.get(group.categoryId());
+                  var yearSpend = ytd.get(group.categoryId());
+                  return new TrackingRow(
+                      group.categoryId(),
+                      group.name(),
+                      display(group.monthlyAmount(), currency),
+                      display(committed, currency),
+                      monthSpend == null ? null : monthSpend.actual(),
+                      yearSpend == null ? null : yearSpend.actual(),
+                      display(
+                          group
+                              .monthlyAmount()
+                              .multiply(BigDecimal.valueOf(ytdPeriod.plannedMonths())),
+                          currency),
+                      yearSpend == null ? null : yearSpend.variance());
+                })
+            .toList();
+    var yearTotals = schedule.year(costs.year());
+    var averageScheduled =
+        yearTotals.scheduled().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
+    var averageCommitted =
+        yearTotals.regularCommitment().divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
+    var monthTotals = schedule.month(costs.year(), Month.of(month));
+    return new Tracking(
+        rows,
+        monthPeriod,
+        ytdPeriod,
+        display(monthTotals.scheduled(), currency),
+        display(monthTotals.manual(), currency),
+        display(monthTotals.externalEstimate(), currency),
+        display(averageScheduled, currency),
+        display(averageCommitted, currency),
+        display(costs.monthlyLivingCosts().subtract(averageCommitted), currency));
+  }
+
+  private static Map<Long, SpendingComparisonReader.Row> recurringRows(
+      java.util.Optional<SpendingComparisonReader.Comparison> result) {
+    return result.stream()
+        .flatMap(data -> data.rows().stream())
+        .filter(row -> row.categoryId() != null && "RECURRING".equals(row.drillDownBucket()))
+        .collect(Collectors.toMap(SpendingComparisonReader.Row::categoryId, row -> row));
+  }
+
+  public record Tracking(
+      List<TrackingRow> rows,
+      SpendingComparisonReader.Period monthPeriod,
+      SpendingComparisonReader.Period ytdPeriod,
+      BigDecimal scheduled,
+      BigDecimal manual,
+      BigDecimal externalEstimate,
+      BigDecimal averageScheduled,
+      BigDecimal averageCommitted,
+      BigDecimal flexible) {}
+
+  public record TrackingRow(
+      Long categoryId,
+      String name,
+      BigDecimal planned,
+      BigDecimal committed,
+      BigDecimal actualMonth,
+      BigDecimal actualYtd,
+      BigDecimal plannedYtd,
+      BigDecimal variance) {}
 
   static SpendingComparisonReader.Period period(
       int year, int month, SpendingComparisonReader.Window window, LocalDate today) {

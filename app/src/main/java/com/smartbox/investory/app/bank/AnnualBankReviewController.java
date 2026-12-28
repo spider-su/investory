@@ -951,6 +951,13 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (ids.stream()
+        .map(savedDecisions::get)
+        .anyMatch(decision -> decision != null && decision.kind() == Kind.COMPENSATION)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Confirmed compensation groups cannot be changed one row at a time");
+    }
     if (classification.equals("RESET")) {
       checkLinkedOriginals(ids, savedDecisions);
       for (EntryId id : ids) {
@@ -969,6 +976,7 @@ public class AnnualBankReviewController {
     }
     boolean adjustment = kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL;
     if (kind == Kind.OWNED_TRANSFER
+        || kind == Kind.COMPENSATION
         || adjustment != (original != null)
         || (adjustment && ids.size() != 1)) {
       throw new ResponseStatusException(
@@ -1570,6 +1578,7 @@ public class AnnualBankReviewController {
       return switch (kind) {
         case REVIEW -> "Needs review";
         case OWNED_TRANSFER -> "Owned transfer";
+        case COMPENSATION -> "Compensating transfer";
         case ESTIMATED_ALLOCATION -> "Estimated allocation";
         default -> kind.name();
       };

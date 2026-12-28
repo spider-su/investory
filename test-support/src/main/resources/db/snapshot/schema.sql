@@ -4407,7 +4407,7 @@ CREATE TABLE investory.bank_review_decision (
     related_statement_id bigint,
     related_source_ordinal integer,
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY (ARRAY[('REFUND'::character varying)::text, ('REIMBURSEMENT'::character varying)::text, ('REVERSAL'::character varying)::text])) = (related_statement_id IS NOT NULL))),
-    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying])::text[])))
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying, 'COMPENSATION'::character varying])::text[])))
 );
 
 
@@ -4439,6 +4439,24 @@ ALTER TABLE investory.bank_review_incomplete_approval ALTER COLUMN revision ADD 
     NO MINVALUE
     NO MAXVALUE
     CACHE 1
+);
+
+
+--
+-- Name: bank_review_manifest_audit; Type: TABLE; Schema: investory; Owner: -
+--
+
+CREATE TABLE investory.bank_review_manifest_audit (
+    portfolio_id bigint NOT NULL,
+    manifest_id character varying(80) NOT NULL,
+    request_sha256 character varying(64) NOT NULL,
+    preview_sha256 character varying(64) NOT NULL,
+    applied_by text NOT NULL,
+    applied_at timestamp with time zone DEFAULT now() NOT NULL,
+    reconciliation jsonb NOT NULL,
+    CONSTRAINT bank_review_manifest_audit_applied_by_check CHECK ((btrim(applied_by) <> ''::text)),
+    CONSTRAINT bank_review_manifest_audit_preview_sha256_check CHECK (((preview_sha256)::text ~ '^[a-f0-9]{64}$'::text)),
+    CONSTRAINT bank_review_manifest_audit_request_sha256_check CHECK (((request_sha256)::text ~ '^[a-f0-9]{64}$'::text))
 );
 
 
@@ -10185,6 +10203,14 @@ COPY investory.bank_review_incomplete_approval (revision, portfolio_id, planning
 
 
 --
+-- Data for Name: bank_review_manifest_audit; Type: TABLE DATA; Schema: investory; Owner: -
+--
+
+COPY investory.bank_review_manifest_audit (portfolio_id, manifest_id, request_sha256, preview_sha256, applied_by, applied_at, reconciliation) FROM stdin;
+\.
+
+
+--
 -- Data for Name: bank_review_normalization_exclusion; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
@@ -11323,6 +11349,14 @@ ALTER TABLE ONLY investory.bank_review_decision
 
 ALTER TABLE ONLY investory.bank_review_incomplete_approval
     ADD CONSTRAINT bank_review_incomplete_approval_pkey PRIMARY KEY (revision);
+
+
+--
+-- Name: bank_review_manifest_audit bank_review_manifest_audit_pkey; Type: CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_manifest_audit
+    ADD CONSTRAINT bank_review_manifest_audit_pkey PRIMARY KEY (portfolio_id, manifest_id);
 
 
 --
@@ -12891,6 +12925,13 @@ CREATE TRIGGER bank_review_incomplete_approval_immutable BEFORE DELETE OR UPDATE
 
 
 --
+-- Name: bank_review_manifest_audit bank_review_manifest_audit_immutable; Type: TRIGGER; Schema: investory; Owner: -
+--
+
+CREATE TRIGGER bank_review_manifest_audit_immutable BEFORE DELETE OR UPDATE ON investory.bank_review_manifest_audit FOR EACH ROW EXECUTE FUNCTION investory.shared_fn_reject_import_evidence_mutation();
+
+
+--
 -- Name: bank_spending_assignment bank_spending_assignment_scope; Type: TRIGGER; Schema: investory; Owner: -
 --
 
@@ -13115,6 +13156,14 @@ ALTER TABLE ONLY investory.bank_review_decision
 
 ALTER TABLE ONLY investory.bank_review_incomplete_approval
     ADD CONSTRAINT bank_review_incomplete_approval_portfolio_id_planning_year_fkey FOREIGN KEY (portfolio_id, planning_year) REFERENCES investory.retirement_planning_years(portfolio_id, planning_year) ON DELETE RESTRICT;
+
+
+--
+-- Name: bank_review_manifest_audit bank_review_manifest_audit_portfolio_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_manifest_audit
+    ADD CONSTRAINT bank_review_manifest_audit_portfolio_id_fkey FOREIGN KEY (portfolio_id) REFERENCES investory.portfolios(id) ON DELETE RESTRICT;
 
 
 --

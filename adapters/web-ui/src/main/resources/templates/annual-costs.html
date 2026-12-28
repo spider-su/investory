@@ -79,7 +79,7 @@
               <tfoot><tr class="fw-bold"><th:block th:replace="~{:: spendingComparisonCells(${total})}"></th:block></tr></tfoot>
             </table>
           </div>
-          <p class="text-secondary">Variance = comparable actual plus estimated, minus planned. Positive means overspend. A dash means unavailable or not budgeted.</p>
+          <p class="text-secondary">Variance = comparable booked actual minus planned. Estimates are shown separately. Positive means overspend. A dash means unavailable or not budgeted.</p>
           <p th:text="|Booked before adjustments: ${comparison.grossActual == null ? 'unavailable' : format.money(comparison.grossActual)}; after adjustments: ${total.actual == null ? 'unavailable' : format.money(total.actual)}.|"></p>
           <p th:text="|${comparison.unassignedCount} bookings lack category or treatment (net ${comparison.unassignedAmount == null ? 'unavailable' : format.money(comparison.unassignedAmount)}). ${comparison.unclassifiedCount} need classification (outflows ${comparison.unclassifiedOutflow == null ? 'unavailable' : format.money(comparison.unclassifiedOutflow)}).|"></p>
           <p th:if="${comparison.estimatedCount > 0 or comparison.uncertainEstimateCount > 0}" th:text="|${comparison.estimatedCount} owner-confirmed allocations are estimated, not booked spending. ${comparison.uncertainEstimateCount} previously confirmed allocations need review and are excluded.|"></p>
@@ -102,6 +102,52 @@
             <p th:if="${#lists.isEmpty(distributionRows)}" class="text-secondary mb-0">Add monthly cost groups to see their distribution.</p>
           </div>
         </section>
+        <section th:if="${tracking != null}" class="card mb-3" aria-labelledby="commitment-tracking-title">
+          <div class="card-body">
+            <div class="d-flex flex-wrap align-items-end justify-content-between gap-2">
+              <div>
+                <h3 id="commitment-tracking-title" class="h4 mb-1">Recurring budget tracking</h3>
+                <p class="text-secondary mb-0">Commitments are expected payments, not actual bookings.</p>
+              </div>
+              <form method="get" class="d-flex align-items-end gap-2" th:action="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId})}">
+                <input type="hidden" name="planId" th:value="${selectedPlanId}">
+                <input type="hidden" name="year" th:value="${selectedYear}">
+                <input type="hidden" name="selectedScenario" th:value="${selectedScenario}">
+                <div>
+                  <label for="tracking-month" class="form-label">Tracking month</label>
+                  <select id="tracking-month" name="month" class="form-select">
+                    <option th:each="m : ${months}" th:value="${m.value}" th:selected="${m.value == selectedMonth}" th:text="${m.name()}"></option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-outline-primary">Show</button>
+              </form>
+            </div>
+            <p class="mt-3 mb-1" th:text="|Selected month: ${format.money(tracking.scheduled)} scheduled, ${format.money(tracking.manual)} manual, ${format.money(tracking.externalEstimate)} external estimate.|"></p>
+            <p class="text-secondary" th:text="|Monthly averages: ${format.money(tracking.averageScheduled)} scheduled, ${format.money(tracking.averageCommitted)} committed, ${format.money(tracking.flexible)} flexible.|"></p>
+            <div class="table-responsive" role="region" aria-label="Recurring budget tracking table" tabindex="0">
+              <table class="table table-vcenter iv-annual-costs__comparison-table">
+                <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Planned monthly</th><th scope="col" class="text-end">Committed month</th><th scope="col" class="text-end">Actual month</th><th scope="col" class="text-end">Actual YTD</th><th scope="col" class="text-end">Planned YTD</th><th scope="col" class="text-end">Variance YTD</th></tr></thead>
+                <tbody>
+                  <tr th:each="row : ${tracking.rows}">
+                    <th scope="row" th:text="${row.name}"></th>
+                    <td class="text-end" th:text="${format.money(row.planned)}"></td>
+                    <td class="text-end" th:text="${format.money(row.committed)}"></td>
+                    <td class="text-end">
+                      <a th:if="${row.actualMonth != null}" th:text="${format.money(row.actualMonth)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.monthPeriod.from},through=${tracking.monthPeriod.through},spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})}"></a>
+                      <span th:if="${row.actualMonth == null}">&mdash;</span>
+                    </td>
+                    <td class="text-end">
+                      <a th:if="${row.actualYtd != null}" th:text="${format.money(row.actualYtd)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.ytdPeriod.from},through=${tracking.ytdPeriod.through},spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})}"></a>
+                      <span th:if="${row.actualYtd == null}">&mdash;</span>
+                    </td>
+                    <td class="text-end" th:text="${format.money(row.plannedYtd)}"></td>
+                    <td class="text-end" th:text="${row.variance == null ? '—' : format.money(row.variance)}"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
         <div class="table-responsive iv-annual-costs__table-wrap">
           <table class="table table-vcenter iv-annual-costs__table">
             <thead><tr><th>Cost group</th><th class="text-end">Monthly amount</th><th class="text-end">Actions</th></tr></thead>
@@ -121,6 +167,7 @@
         <div class="iv-annual-costs__totals">
           <div><span>Monthly living costs</span><strong th:text="${format.compactMoney(monthlyLivingCosts)}">16,000</strong></div>
           <div><span>Monthly additional costs</span><strong th:text="${format.compactMoney(monthlyAdditionalCosts)}">5,000</strong></div>
+          <div><span>Combined monthly equivalent</span><strong th:text="${format.compactMoney(monthlyEquivalent)}">21,000</strong></div>
         </div>
 
         <section class="card bg-light mt-3" th:if="${otherMonthlyCosts.signum() > 0}">

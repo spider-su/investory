@@ -128,6 +128,7 @@ public final class AnnualBankCashFlows {
       case SPENDING -> current.amount().signum() < 0 ? Kind.SPENDING : Kind.REVIEW;
       case TAX, EXCEPTIONAL, INVESTMENT_FUNDING, FX_EXCHANGE ->
           current.amount().signum() != 0 ? decision.kind() : Kind.REVIEW;
+      case COMPENSATION -> current.amount().signum() != 0 ? Kind.COMPENSATION : Kind.REVIEW;
       case REFUND, REIMBURSEMENT, REVERSAL ->
           adjustment(current, decision, decisions, byId, alreadyRefunded);
       case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
@@ -202,6 +203,7 @@ public final class AnnualBankCashFlows {
     REIMBURSEMENT,
     REVERSAL,
     OWNED_TRANSFER,
+    COMPENSATION,
     REVIEW
   }
 
@@ -262,7 +264,9 @@ public final class AnnualBankCashFlows {
               ? estimatedSpending.subtract(amount)
               : estimatedSpending,
           kind == Kind.TAX ? tax.subtract(amount) : tax,
-          kind == Kind.OWNED_TRANSFER ? transfers.add(amount) : transfers,
+          kind == Kind.OWNED_TRANSFER || kind == Kind.COMPENSATION
+              ? transfers.add(amount)
+              : transfers,
           kind == Kind.EXCEPTIONAL ? exceptional.add(amount) : exceptional,
           kind == Kind.INVESTMENT_FUNDING ? investmentFunding.add(amount) : investmentFunding,
           kind == Kind.FX_EXCHANGE ? fxExchange.add(amount) : fxExchange,
@@ -426,7 +430,7 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal transfers() {
-      return amount(Kind.OWNED_TRANSFER);
+      return amount(Kind.OWNED_TRANSFER).add(amount(Kind.COMPENSATION));
     }
 
     public BigDecimal exceptional() {

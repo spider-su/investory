@@ -11,6 +11,13 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Tracing;
 import com.microsoft.playwright.options.AriaRole;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.YearBudget;
+import com.smartbox.investory.retirement.api.RetirementPlanApi;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule.Commitment;
+import com.smartbox.investory.retirement.api.model.AnnualCostSchedule.Frequency;
+import com.smartbox.investory.retirement.api.model.CreatePlanCommand;
 import com.smartbox.investory.testsupport.FastDatabaseTest;
 import com.smartbox.investory.testsupport.happyinvestor.HappyInvestorPlanFacts;
 import com.smartbox.investory.testsupport.happyinvestor.HappyInvestorTestData;
@@ -22,6 +29,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -48,6 +56,8 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
   @Autowired private Clock applicationClock;
 
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private RetirementPlanApi plans;
+  @Autowired private RetirementAnnualCostsApi costs;
 
   private Playwright playwright;
   private Browser browser;
@@ -62,6 +72,145 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
   void closeBrowser() {
     if (browser != null) browser.close();
     if (playwright != null) playwright.close();
+  }
+
+  @Test
+  void annualCostsTracksBookAndCommitmentSeparatelyOnDesktopAndMobile() throws IOException {
+    Files.createDirectories(ARTIFACT_DIRECTORY);
+    int year = Year.now(applicationClock).getValue() - 1;
+    var source = plans.details(PORTFOLIO_ID, SOURCE_PLAN_ID);
+    long plan =
+        plans.createPlan(
+            new CreatePlanCommand(
+                PORTFOLIO_ID,
+                "Synthetic household budget",
+                source.assumptions(),
+                source.baseline()));
+    var budget =
+        costs.saveGroup(
+            PORTFOLIO_ID, plan, year, null, "Synthetic utilities", new BigDecimal("500"));
+    long category = budget.groups().getFirst().categoryId();
+    costs.saveYearBudget(
+        PORTFOLIO_ID,
+        plan,
+        year,
+        new YearBudget(Map.of(category, new BigDecimal("500")), new BigDecimal("750")));
+    costs.saveSchedule(
+        PORTFOLIO_ID,
+        plan,
+        year,
+        new AnnualCostSchedule(
+            List.of(
+                new Commitment(
+                    category,
+                    "Utilities due",
+                    Frequency.MONTHLY,
+                    5,
+                    new BigDecimal("90"),
+                    null,
+                    null),
+                new Commitment(
+                    category,
+                    "External estimate",
+                    Frequency.EXTERNAL_MONTHLY,
+                    null,
+                    new BigDecimal("25"),
+                    new BigDecimal("20"),
+                    new BigDecimal("30")))));
+    addSyntheticUtilityBooking(year, category);
+
+    runScenario(
+        page -> {
+          String url =
+              baseUrl()
+                  + "/portfolios/"
+                  + PORTFOLIO_ID
+                  + "/simulation/annual-costs?planId="
+                  + plan
+                  + "&year="
+                  + year
+                  + "&month=1";
+          assertThat(page.navigate(url).status()).isEqualTo(200);
+          var region =
+              page.getByRole(
+                  AriaRole.REGION,
+                  new Page.GetByRoleOptions().setName("Recurring budget tracking table"));
+          var row =
+              region
+                  .getByRole(AriaRole.ROW)
+                  .filter(new Locator.FilterOptions().setHasText("Synthetic utilities"));
+          assertThat(row.innerText()).contains("115", "61");
+          assertThat(row.getByRole(AriaRole.LINK).first().getAttribute("href"))
+              .contains("spendingBucket=RECURRING", "linkedCategoryId=" + category);
+          page.evaluate("localStorage.setItem('investory.theme','light')");
+          page.reload();
+          assertThat(page.locator("html").getAttribute("data-theme")).isEqualTo("light");
+          page.screenshot(
+              new Page.ScreenshotOptions()
+                  .setPath(ARTIFACT_DIRECTORY.resolve("annual-budget-desktop-light.png"))
+                  .setFullPage(true));
+
+          page.setViewportSize(390, 844);
+          page.evaluate("localStorage.setItem('investory.theme','dark')");
+          page.reload();
+          assertThat(page.locator("html").getAttribute("data-theme")).isEqualTo("dark");
+          assertThat(region.evaluate("r => r.scrollWidth > r.clientWidth")).isEqualTo(true);
+          page.locator("#tracking-month").selectOption("2");
+          page.getByRole(
+                  AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Show").setExact(true))
+              .click();
+          page.waitForURL("**month=2*");
+          assertThat(row.innerText()).contains("115", "61");
+          page.screenshot(
+              new Page.ScreenshotOptions()
+                  .setPath(ARTIFACT_DIRECTORY.resolve("annual-budget-mobile-dark.png"))
+                  .setFullPage(true));
+        });
+  }
+
+  private void addSyntheticUtilityBooking(int year, long category) {
+    var date = LocalDate.of(year, 1, 5);
+    Long account =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (?, 'synthetic-tracking-account', 'PLN') RETURNING id
+        """,
+            Long.class,
+            PORTFOLIO_ID);
+    Long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 200, 139, 1) RETURNING id
+        """,
+            Long.class,
+            account,
+            "c".repeat(64),
+            date.withDayOfMonth(1),
+            date.withDayOfMonth(31));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic utility bill', -61, 139)
+        """,
+        statement,
+        date,
+        date);
+    jdbc.update(
+        "INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind) VALUES (?, 1, 'SPENDING')",
+        statement);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_spending_assignment
+          (statement_id, source_ordinal, portfolio_id, category_id, treatment)
+        VALUES (?, 1, ?, ?, 'RECURRING')
+        """,
+        statement,
+        PORTFOLIO_ID,
+        category);
   }
 
   @DisplayName("plans And Events Can Be Created Edited Simulated And Removed Through The Ui")

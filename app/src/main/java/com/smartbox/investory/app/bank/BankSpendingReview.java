@@ -610,13 +610,11 @@ public final class BankSpendingReview {
 
     Row row(boolean observed, Bucket comparable) {
       var booked = comparable.amount(observed, false);
-      var allocation = comparable.amount(observed, true);
-      var total = booked == null || allocation == null ? null : booked.add(allocation);
-      var variance = planned == null || total == null ? null : total.subtract(planned);
+      var variance = planned == null || booked == null ? null : booked.subtract(planned);
       var utilization =
           variance == null || planned.signum() <= 0
               ? null
-              : total.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
+              : booked.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
       if (drillDownBucket == null) {
         return new Row(categoryId, label, planned, null, null, null, null, 0, null);
       }

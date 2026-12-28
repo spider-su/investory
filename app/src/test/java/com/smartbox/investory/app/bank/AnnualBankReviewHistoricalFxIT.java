@@ -7,12 +7,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartbox.investory.app.bank.BankBaselineManifest.Booking;
+import com.smartbox.investory.app.bank.BankBaselineManifest.Compensation;
+import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
@@ -32,11 +37,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.MOCK,
@@ -62,6 +69,129 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private BankStatementLedger ledger;
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private ObjectMapper json;
+
+  @Test
+  void compensationManifestProtectsNewManualDecisionsAndRetriesWithoutChangingBookedCash()
+      throws Exception {
+    var january = LocalDate.of(2080, 1, 31);
+    var account = "synthetic-compensation";
+    var checksum = "b".repeat(64);
+    Long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    Long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 500, 500, 3) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            january,
+            january.plusDays(2));
+    var bookings =
+        List.of(
+            new Booking(checksum, account, 1, january, new BigDecimal("-400.00"), "PLN"),
+            new Booking(checksum, account, 2, january.plusDays(1), new BigDecimal("-9.00"), "PLN"),
+            new Booking(
+                checksum, account, 3, january.plusDays(2), new BigDecimal("409.00"), "PLN"));
+    BigDecimal balance = new BigDecimal("500");
+    for (var booking : bookings) {
+      balance = balance.add(booking.signedAmount());
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic compensation', ?, ?)
+          """,
+          statement,
+          booking.ordinal(),
+          booking.bookingDate(),
+          booking.bookingDate(),
+          booking.signedAmount(),
+          balance);
+    }
+    var manifest =
+        new Manifest(
+            "synthetic-v1",
+            List.of(
+                new Compensation("synthetic-case", "Synthetic matching evidence", true, bookings)));
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String dryRun = manifestPreview(base, manifest);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 3, 'INCOME')
+        """,
+        statement);
+    String staleApply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, dryRun));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staleApply))
+        .andExpect(status().isConflict());
+    var current = manifestPreview(base, manifest);
+    assertThat(current).isNotEqualTo(dryRun);
+    String apply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, current));
+    for (int repeat = 0; repeat < 2; repeat++) {
+      mvc.perform(
+              post(base + "apply")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(apply))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.applied").value(true))
+          .andExpect(
+              jsonPath("$.reconciliation.groups[0].before[2].current.decision.kind")
+                  .value("INCOME"));
+    }
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_review_manifest_audit WHERE manifest_id = 'synthetic-v1'",
+                Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? ORDER BY source_ordinal",
+                String.class,
+                statement))
+        .containsExactly("COMPENSATION", "COMPENSATION", "COMPENSATION");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT signed_amount FROM investory.bank_ledger_transaction WHERE statement_id = ? ORDER BY source_ordinal",
+                BigDecimal.class,
+                statement))
+        .containsExactlyElementsOf(bookings.stream().map(Booking::signedAmount).toList());
+  }
+
+  private String manifestPreview(String base, Manifest manifest) throws Exception {
+    var response =
+        mvc.perform(
+                post(base + "dry-run")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(manifest)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reconciliation.conflicts").isEmpty())
+            .andExpect(jsonPath("$.applied").value(false))
+            .andReturn()
+            .getResponse();
+    return json.readTree(response.getContentAsString()).get("previewSha256").asString();
+  }
 
   @Test
   void keepsYearEndTransferUnclassifiedWhenItsJanuaryCreditHasTwoMatches() {

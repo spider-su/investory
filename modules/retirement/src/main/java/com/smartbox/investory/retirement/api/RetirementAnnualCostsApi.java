@@ -43,6 +43,31 @@ public interface RetirementAnnualCostsApi {
     public AnnualCosts {
       groups = groups == null ? List.of() : List.copyOf(groups);
     }
+
+    public AnnualCosts(
+        Long planId,
+        int year,
+        String planName,
+        List<Group> groups,
+        BigDecimal monthlyLivingCosts,
+        BigDecimal annualLivingCosts,
+        BigDecimal annualExtras,
+        Integer approvedYear,
+        BigDecimal approvedMonthlyLivingCosts,
+        BigDecimal otherMonthlyCosts) {
+      this(
+          planId,
+          year,
+          planName,
+          groups,
+          monthlyLivingCosts,
+          annualLivingCosts,
+          annualExtras,
+          approvedYear,
+          approvedMonthlyLivingCosts,
+          otherMonthlyCosts,
+          AnnualCostSchedule.EMPTY);
+    }
   }
 
   record Group(
