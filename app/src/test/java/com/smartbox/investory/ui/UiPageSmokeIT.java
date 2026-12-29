@@ -78,6 +78,10 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
       PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
           .isVisible();
+      var upload = page.locator("#bank-import form[action$='/statements']");
+      var accountOptions = upload.locator("select[name='accountId'] option[value]:not([value=''])");
+      var existingAccounts =
+          accountOptions.all().stream().map(option -> option.getAttribute("value")).toList();
       page.getByText("Register an account or transfer destination").click();
       var registration = page.locator("form[action$='/accounts']");
       registration.locator("input[name='account']").fill("00000000000000000000000000");
@@ -86,8 +90,14 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .click();
       assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
 
-      var upload = page.locator("#bank-import form[action$='/statements']");
-      upload.locator("select[name='accountId']").selectOption(new SelectOption().setIndex(1));
+      PlaywrightAssertions.assertThat(accountOptions).hasCount(existingAccounts.size() + 1);
+      var newAccounts =
+          accountOptions.all().stream()
+              .map(option -> option.getAttribute("value"))
+              .filter(account -> !existingAccounts.contains(account))
+              .toList();
+      assertThat(newAccounts).hasSize(1);
+      upload.locator("select[name='accountId']").selectOption(newAccounts.getFirst());
       upload
           .locator("input[name='file']")
           .setInputFiles(

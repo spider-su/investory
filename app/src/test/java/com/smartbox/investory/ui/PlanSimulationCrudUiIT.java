@@ -10,6 +10,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Tracing;
+import com.microsoft.playwright.assertions.PlaywrightAssertions;
 import com.microsoft.playwright.options.AriaRole;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.YearBudget;
@@ -77,7 +78,7 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
   @Test
   void annualCostsTracksBookAndCommitmentSeparatelyOnDesktopAndMobile() throws IOException {
     Files.createDirectories(ARTIFACT_DIRECTORY);
-    int year = Year.now(applicationClock).getValue() - 1;
+    int year = 2024;
     var source = plans.details(PORTFOLIO_ID, SOURCE_PLAN_ID);
     long plan =
         plans.createPlan(
@@ -95,6 +96,11 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
         plan,
         year,
         new YearBudget(Map.of(category, new BigDecimal("500")), new BigDecimal("750")));
+    costs.saveYearBudget(
+        PORTFOLIO_ID,
+        plan,
+        year + 1,
+        new YearBudget(Map.of(category, new BigDecimal("600")), new BigDecimal("850")));
     costs.saveSchedule(
         PORTFOLIO_ID,
         plan,
@@ -165,6 +171,56 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
               new Page.ScreenshotOptions()
                   .setPath(ARTIFACT_DIRECTORY.resolve("annual-budget-mobile-dark.png"))
                   .setFullPage(true));
+
+          assertThat(
+                  page.navigate(
+                          url.replace("&year=" + year, "&year=" + (year + 1))
+                              + "&history=true&selectedScenario=OPTIMISTIC&planningDisplayCurrency=PLN")
+                      .status())
+              .isEqualTo(200);
+          var historical =
+              page.getByRole(
+                  AriaRole.REGION, new Page.GetByRoleOptions().setName(year + " spending history"));
+          var previous =
+              page.getByRole(
+                  AriaRole.REGION,
+                  new Page.GetByRoleOptions().setName((year - 1) + " spending history"));
+          assertThat(previous.innerText()).contains("No observed spending data");
+          assertThat(historical.innerText()).contains("Incomplete or unverified coverage");
+          var historicalRow =
+              historical
+                  .getByRole(AriaRole.ROW)
+                  .filter(new Locator.FilterOptions().setHasText("Synthetic utilities"));
+          assertThat(historicalRow.innerText()).contains("7", "200", "61", "-99.2%");
+          page.locator("#history-unit").selectOption("true");
+          page.getByRole(
+                  AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Show").setExact(true))
+              .click();
+          assertThat(historicalRow.innerText()).contains("600", "5.08", "-99.2%");
+          assertThat(historical.innerText()).contains("850");
+          page.screenshot(
+              new Page.ScreenshotOptions()
+                  .setPath(ARTIFACT_DIRECTORY.resolve("annual-budget-history-mobile-dark.png"))
+                  .setFullPage(true));
+          var detail = historicalRow.getByRole(AriaRole.LINK).first();
+          assertThat(detail.getAttribute("href"))
+              .contains(
+                  "/annual-bank-review/" + year,
+                  "budgetYear=" + (year + 1),
+                  "planningDisplayCurrency=PLN",
+                  "selectedScenario=OPTIMISTIC",
+                  "estimated=false",
+                  "linkedCategoryId=" + category);
+          detail.click();
+          PlaywrightAssertions.assertThat(
+                  page.getByText(
+                      "Synthetic utility bill", new Page.GetByTextOptions().setExact(true)))
+              .isVisible();
+          page.getByRole(
+                  AriaRole.LINK,
+                  new Page.GetByRoleOptions().setName("Back to historical comparison"))
+              .click();
+          assertThat(page.locator("#history-unit").inputValue()).isEqualTo("true");
         });
   }
 

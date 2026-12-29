@@ -113,7 +113,10 @@ class AnnualBankReviewControllerTest {
             mock(BankFundingReview.class));
     var file = new MockMultipartFile("file", new byte[0]);
 
-    assertThatThrownBy(() -> controller.review(71, 2025, null, 3L, 1, null, new ConcurrentModel()))
+    assertThatThrownBy(
+            () ->
+                controller.review(
+                    71, 2025, null, 3L, null, null, false, 1, null, new ConcurrentModel()))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(() -> controller.upload(71, 2025, 33, file, null))

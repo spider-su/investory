@@ -22,15 +22,19 @@
       <a class="btn btn-outline-secondary" th:if="${year < 9999}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year + 1},planId=${comparisonPlanId})}">Next year</a>
     </nav>
   </div>
-  <p class="alert alert-warning">Provisional bank-only totals. Unreviewed entries affect booked cash but not classified income or spending.</p>
+  <p class="text-secondary">Unreviewed entries affect booked cash but not classified income or spending.</p>
   <nav aria-label="Annual Bank Review sections" class="nav nav-pills flex-wrap mb-3">
-    <a class="nav-link" href="#bank-import">Import</a>
-    <a class="nav-link" href="#bank-coverage">Accounts and coverage</a>
-    <a class="nav-link" href="#bank-transaction-review">Transaction review</a>
-    <a class="nav-link" href="#bank-overview">Overview</a>
-    <a class="nav-link" href="#bank-planning-title" data-open-bank-details>Financial year closing</a>
-    <a class="nav-link" th:if="${year >= 1900 and year <= 2200}" th:href="@{/portfolios/{id}/simulation/annual-costs(id=${profileId},year=${year},planId=${comparisonPlanId},compare=true,selectedScenario=${filter.selectedScenario})}">Planned vs. actual</a>
+    <a class="nav-link" href="#bank-import">1. Import</a>
+    <a class="nav-link" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},scope='NEEDS_CLASSIFICATION')} + '#bank-transaction-review'">2. Review exceptions</a>
+    <a class="nav-link" th:if="${historyBudgetYear == null and year >= 1900 and year <= 2200}" th:href="@{/portfolios/{id}/simulation/annual-costs(id=${profileId},year=${year},planId=${comparisonPlanId},compare=true,selectedScenario=${filter.selectedScenario})}">3. Compare with budget</a>
+    <a class="nav-link" th:if="${historyBudgetYear != null}" th:href="@{/portfolios/{id}/simulation/annual-costs(id=${profileId},year=${historyBudgetYear},planId=${comparisonPlanId},history=true,selectedScenario=${filter.selectedScenario},planningDisplayCurrency=${historyCurrency},monthlyAverage=${historyMonthlyAverage})}">Back to historical comparison</a>
   </nav>
+  <div class="d-flex flex-wrap gap-3 mb-3">
+    <a href="#bank-coverage">Accounts and coverage</a>
+    <a href="#bank-overview">Overview</a>
+    <a href="#bank-summary-title" data-open-bank-details>Cash and exports</a>
+    <a href="#bank-planning-title" data-open-bank-details>Financial year closing</a>
+  </div>
 
   <section class="card mb-3" id="bank-import" aria-labelledby="bank-import-title">
     <div class="card-body">
@@ -70,7 +74,9 @@
       <dl class="row g-2">
         <div class="col-6 col-lg-3"><dt>Booked transactions</dt><dd th:text="${bookedCount}"></dd></div>
         <div class="col-6 col-lg-3"><dt>Unclassified</dt><dd><a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},scope='NEEDS_CLASSIFICATION')} + '#bank-transaction-review'" th:text="${unresolvedCount}"></a></dd></div>
-        <div class="col-6 col-lg-3"><dt>Full-year source accounts</dt><dd><a href="#bank-coverage" th:text="|${fullyCoveredAccountCount} of ${expectedAccountCount}|"></a></dd></div>
+        <div class="col-6 col-lg-3"><dt>Full-year source accounts</dt><dd><a href="#bank-coverage" th:text="|${fullyCoveredAccountCount} of ${expectedAccountCount}|"></a>
+          <span class="text-warning" th:if="${expectedAccountCount == 0 or fullyCoveredAccountCount != expectedAccountCount}">Incomplete or unverified</span>
+        </dd></div>
         <div class="col-6 col-lg-3" th:if="${plnFactual != null}"><dt>Net booked cash (PLN)</dt><dd th:text="${format.moneyInput(plnFactual.cashChange)}"></dd></div>
       </dl>
       <p class="text-secondary" th:if="${ownedTransferCount > 0}" th:text="|${ownedTransferCount} booked owned-transfer legs. Reciprocal amounts can net to zero.|"></p>
@@ -157,10 +163,15 @@
              th:text="|${scope.label()} ${scopeCounts.get(scope)}|">All 0</a>
         </nav>
       </div>
-      <p class="text-secondary mb-3">Unclassified transactions still need review. Counts reflect the filters below, except classification.</p>
+      <p class="text-secondary mb-3">Review classification and category/treatment exceptions before comparing with the budget. Rule conflicts and unclear estimates remain review items. Counts reflect the filters below, except classification.</p>
       <form method="get" class="row g-2 mb-3"
             th:action="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year})}">
         <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+        <th:block th:if="${historyBudgetYear != null}">
+          <input type="hidden" name="budgetYear" th:value="${historyBudgetYear}">
+          <input type="hidden" name="planningDisplayCurrency" th:value="${historyCurrency}">
+          <input type="hidden" name="monthlyAverage" th:value="${historyMonthlyAverage}">
+        </th:block>
         <input type="hidden" name="scope" th:value="${reviewScope}">
         <input type="hidden" name="selectedScenario" th:value="${filter.selectedScenario}">
         <input type="hidden" name="linkedCategoryId" th:value="${filter.linkedCategoryId}">
@@ -394,9 +405,9 @@
       </table>
     </div>
     <nav th:if="${reviewPageCount > 1}" class="d-flex flex-wrap gap-3 align-items-center px-3 py-2" aria-label="Transaction pages">
-      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},page=${reviewPage - 1})}">Previous page</a>
+      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},budgetYear=${historyBudgetYear},planningDisplayCurrency=${historyCurrency},monthlyAverage=${historyMonthlyAverage},page=${reviewPage - 1})}">Previous page</a>
       <span th:text="|Page ${reviewPage} of ${reviewPageCount}|"></span>
-      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},page=${reviewPage + 1})}">Next page</a>
+      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},budgetYear=${historyBudgetYear},planningDisplayCurrency=${historyCurrency},monthlyAverage=${historyMonthlyAverage},page=${reviewPage + 1})}">Next page</a>
     </nav>
   </section>
 

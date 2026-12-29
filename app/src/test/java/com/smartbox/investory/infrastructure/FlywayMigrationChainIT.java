@@ -285,11 +285,11 @@ class FlywayMigrationChainIT {
                 mock(BankFundingReview.class));
         var reviewModel = new ExtendedModelMap();
         var unfiltered = new ReviewFilter(null, null, null, null, null, null, null);
-        review.review(1, 2026, unfiltered, null, 1, null, reviewModel);
+        review.review(1, 2026, unfiltered, null, null, null, false, 1, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
         assertEquals(365, reviewModel.getAttribute("daysInReviewYear"));
         var priorYear = new ExtendedModelMap();
-        review.review(1, 2024, unfiltered, null, 1, null, priorYear);
+        review.review(1, 2024, unfiltered, null, null, null, false, 1, null, priorYear);
         assertEquals(Map.of(account, 0), priorYear.getAttribute("coveredDaysByAccount"));
         assertEquals(366, priorYear.getAttribute("daysInReviewYear"));
         var purchases = List.of(statement + ":1", statement + ":3");

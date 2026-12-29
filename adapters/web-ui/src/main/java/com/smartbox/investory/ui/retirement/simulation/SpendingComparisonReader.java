@@ -9,6 +9,9 @@ import java.util.Optional;
 public interface SpendingComparisonReader {
   Optional<Comparison> load(long portfolioId, long planId, CurrencyType currency, Period period);
 
+  Optional<Comparison> loadAgainstBudget(
+      long portfolioId, long planId, CurrencyType currency, int budgetYear, Period period);
+
   enum Window {
     FULL_YEAR,
     YEAR_TO_DATE,

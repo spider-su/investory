@@ -52,9 +52,16 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public Optional<Comparison> load(
       long portfolioId, long planId, CurrencyType currency, Period period) {
+    return loadAgainstBudget(portfolioId, planId, currency, period.from().getYear(), period);
+  }
+
+  @Override
+  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  public Optional<Comparison> loadAgainstBudget(
+      long portfolioId, long planId, CurrencyType currency, int budgetYear, Period period) {
     int year = period.from().getYear();
     return costs
-        .findSpendingBudget(portfolioId, planId, year)
+        .findSpendingBudget(portfolioId, planId, budgetYear)
         .map(
             budget -> {
               var accounts = ledger.accounts(portfolioId);
@@ -113,7 +120,8 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                           .count();
               List<CommitmentMatch> commitmentMatches = List.of();
               var schedule = budget.commitmentSchedule();
-              if (schedule.commitments().stream().anyMatch(c -> c.bookingTitle() != null)) {
+              if (year == budgetYear
+                  && schedule.commitments().stream().anyMatch(c -> c.bookingTitle() != null)) {
                 var titles = new HashMap<EntryId, String>();
                 for (var row : ledgerRows) {
                   if (row.title() != null && row.transaction().bookingDate().getYear() == year)

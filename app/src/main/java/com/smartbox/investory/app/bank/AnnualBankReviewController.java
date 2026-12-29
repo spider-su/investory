@@ -109,6 +109,9 @@ public class AnnualBankReviewController {
       @PathVariable int year,
       @ModelAttribute("filter") ReviewFilter filter,
       @RequestParam(required = false) Long planId,
+      @RequestParam(required = false) Integer budgetYear,
+      @RequestParam(required = false) CurrencyType planningDisplayCurrency,
+      @RequestParam(defaultValue = "false") boolean monthlyAverage,
       @RequestParam(defaultValue = "1") int page,
       Authentication authentication,
       Model model) {
@@ -279,6 +282,11 @@ public class AnnualBankReviewController {
       model.addAttribute("ruleModes", BankSpendingReview.MatchMode.values());
     }
     model.addAttribute("comparisonPlanId", planId);
+    model.addAttribute(
+        "historyBudgetYear",
+        budgetYear != null && budgetYear >= 1900 && budgetYear <= 2200 ? budgetYear : null);
+    model.addAttribute("historyCurrency", planningDisplayCurrency);
+    model.addAttribute("historyMonthlyAverage", monthlyAverage);
     model.addAttribute("comparisonCurrency", portfolio.localCurrency());
     RetirementAnnualCostsApi.SpendingBudget fundingBudget = null;
     if (planId != null) {

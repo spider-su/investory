@@ -70,6 +70,7 @@ class AnnualCostsSpendingComparisonTest {
             null);
     when(ledger.transactions(eq(1L), any(), any()))
         .thenReturn(List.of(new LedgerTransaction(1, 1, 1, transaction, TITLE, null, null)));
+    when(ledger.statementCoverageWindows(eq(1L), any(), any())).thenReturn(List.of());
     when(jdbc.query(
             contains("bank_review_decision"),
             ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Decision>>>any(),
@@ -102,6 +103,24 @@ class AnnualCostsSpendingComparisonTest {
         .usingRecursiveComparison()
         .ignoringFields("commitmentMatches")
         .isEqualTo(baseline);
+
+    var futureGroups =
+        List.of(new Group(1L, "Future utilities", new BigDecimal("25"), 0, 10L, "Utilities"));
+    when(costs.findSpendingBudget(1L, 1L, 2031))
+        .thenReturn(
+            Optional.of(
+                new SpendingBudget(
+                    "Future plan", futureGroups, new BigDecimal("120"), BigDecimal.ZERO)));
+    var historical = reader.loadAgainstBudget(1, 1, usd, 2031, period).orElseThrow();
+    assertThat(historical.rows())
+        .filteredOn(row -> Long.valueOf(10).equals(row.categoryId()))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.label()).isEqualTo("Future utilities");
+              assertThat(row.planned()).isEqualByComparingTo("25");
+              assertThat(row.actual()).isEqualByComparingTo("10");
+            });
   }
 
   @Test
