@@ -60,6 +60,34 @@ class AnnualBankReviewControllerTest {
   }
 
   @Test
+  void normalizedDrilldownOmitsExcludedEvidenceWithoutChangingFactualReview() {
+    var date = LocalDate.of(2025, 1, 3);
+    var row =
+        new ReviewRow(
+            "1:1",
+            33,
+            date,
+            "Purchase",
+            null,
+            "Shop",
+            null,
+            null,
+            "-5",
+            "PLN",
+            SPENDING,
+            null,
+            new IncompleteBankReviewApprovals.NormalizationExclusion(
+                new EntryId(1L, 1), "Cancelled purchase"));
+    var normalized =
+        new ReviewFilter(
+            date, date, null, null, null, null, null, null, null, null, null, null, null, null,
+            true);
+    assertThat(normalized.matchesDetails(row)).isFalse();
+    assertThat(new ReviewFilter(date, date, null, null, null, null, null).matchesDetails(row))
+        .isTrue();
+  }
+
+  @Test
   void unresolvedScopeOverridesConflictingClassificationButKeepsOtherFilters() {
     var date = LocalDate.of(2025, 1, 3);
     var unresolved = new ReviewFilter(date, date, 33L, SPENDING, "shop", "purchase", true);

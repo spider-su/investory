@@ -1,6 +1,7 @@
 package com.smartbox.investory.app.bank;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import com.smartbox.investory.app.bank.BankBaselineManifest.Booking;
 import com.smartbox.investory.app.bank.BankBaselineManifest.Compensation;
@@ -18,6 +19,55 @@ class BankBaselineManifestTest {
   private static final Booking OUT_1 = booking(1, "2031-01-31", "-400", "PLN");
   private static final Booking OUT_2 = booking(2, "2031-02-02", "-9", "PLN");
   private static final Booking IN = booking(3, "2031-02-05", "409", "PLN");
+
+  @Test
+  void categorylessAnnualExtraDoesNotRequireCreatingABudgetCategory() {
+    var assignment =
+        new BankBaselineManifest.BudgetAssignment(null, BankSpendingReview.Treatment.ANNUAL_EXTRA);
+    assertThat(assignment.categoryId()).isNull();
+    assertThatIllegalArgumentException()
+        .isThrownBy(
+            () ->
+                new BankBaselineManifest.BudgetAssignment(
+                    null, BankSpendingReview.Treatment.RECURRING));
+  }
+
+  @Test
+  void cancellationRequiresFullEarlierDebitsInTheRefundCurrency() {
+    var full =
+        List.of(
+            new BankBaselineManifest.RefundLeg(OUT_1, new BigDecimal("400")),
+            new BankBaselineManifest.RefundLeg(OUT_2, new BigDecimal("9")));
+    assertThat(
+            new BankBaselineManifest.SplitRefund(
+                    "cancel", "Synthetic correspondence", false, IN, full, "Purchase cancelled")
+                .cancellationReason())
+        .isEqualTo("Purchase cancelled");
+    assertThatIllegalArgumentException()
+        .isThrownBy(
+            () ->
+                new BankBaselineManifest.SplitRefund(
+                    "cancel",
+                    "Synthetic correspondence",
+                    false,
+                    booking(3, "2031-02-05", "408", "PLN"),
+                    List.of(
+                        full.getFirst(),
+                        new BankBaselineManifest.RefundLeg(OUT_2, new BigDecimal("8"))),
+                    "Purchase cancelled"))
+        .withMessageContaining("full");
+    assertThatIllegalArgumentException()
+        .isThrownBy(
+            () ->
+                new BankBaselineManifest.SplitRefund(
+                    "cancel",
+                    "Synthetic correspondence",
+                    false,
+                    booking(3, "2031-02-01", "409", "PLN"),
+                    full,
+                    "Purchase cancelled"))
+        .withMessageContaining("earlier");
+  }
 
   @Test
   void matchesExplicitManyToOneCompensationAcrossMonths() {

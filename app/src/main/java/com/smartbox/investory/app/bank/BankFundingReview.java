@@ -115,7 +115,7 @@ public class BankFundingReview {
         var entry = booking.entry();
         if (booking.kind() == Kind.RENTAL_RECEIPT) {
           rent = rent.add(BankReviewEvidence.convert(entry, currency, fx));
-        } else if (booking.kind() == Kind.RENTAL_COST) {
+        } else if (booking.kind() == Kind.RENTAL_COST || booking.kind() == Kind.RENTAL_REFUND) {
           rentalCosts = rentalCosts.subtract(BankReviewEvidence.convert(entry, currency, fx));
         } else if (booking.kind() == Kind.BUSINESS_FUNDING) {
           funding.merge(

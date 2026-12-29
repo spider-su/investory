@@ -1,5 +1,6 @@
 package com.smartbox.investory.app.bank;
 
+import static com.smartbox.investory.app.bank.BankSpendingReview.Treatment.ANNUAL_EXTRA;
 import static com.smartbox.investory.app.bank.BankSpendingReview.Treatment.RECURRING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -38,9 +39,213 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.RowMapper;
 
 class AnnualCostsSpendingComparisonTest {
   private static final String TITLE = "SYNTHETIC PAYMENT";
+
+  @Test
+  void cancelledLegacyBookingsEstablishObservationWithoutContributingAmounts() {
+    var ledger = mock(BankStatementLedger.class);
+    var jdbc = mock(JdbcTemplate.class);
+    var costs = mock(RetirementAnnualCostsApi.class);
+    var fx = mock(CurrencyConversion.class);
+    var presentation = mock(RetirementPresentationApi.class);
+    var currency = CurrencyType.PLN;
+    when(ledger.accounts(1L))
+        .thenReturn(List.of(new BankStatementLedger.Account(1, "synthetic", "PLN")));
+    when(ledger.transactions(eq(1L), any(), any()))
+        .thenReturn(
+            List.of(
+                ledgerBooking(1, 2027, 1, "-70"),
+                ledgerBooking(2, 2027, 2, "-20"),
+                ledgerBooking(3, 2027, 2, "90")));
+    when(jdbc.query(
+            contains("bank_review_decision"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Decision>>>any(),
+            eq(1L)))
+        .thenReturn(
+            Map.of(
+                id(1), new Decision(Kind.SPENDING, null),
+                id(2), new Decision(Kind.SPENDING, null),
+                id(3),
+                    Decision.split(
+                        Kind.REFUND,
+                        Map.of(id(1), new BigDecimal("70"), id(2), new BigDecimal("20")))));
+    when(jdbc.query(
+            contains("bank_review_normalization_exclusion"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, String>>>any(),
+            eq(1L)))
+        .thenReturn(Map.of(id(3), "Synthetic cancellation"));
+    when(jdbc.query(
+            contains("bank_spending_assignment"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Assignment>>>any(),
+            eq(1L)))
+        .thenReturn(
+            Map.of(
+                id(1),
+                new Assignment(null, ANNUAL_EXTRA, null),
+                id(2),
+                new Assignment(null, ANNUAL_EXTRA, null)));
+    when(presentation.toDisplay(any(BigDecimal.class), eq(currency)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(costs.findSpendingBudget(1L, 1L, 2027))
+        .thenReturn(
+            Optional.of(
+                new SpendingBudget("Saved", List.of(), new BigDecimal("120"), BigDecimal.ZERO)));
+    var reader = new AnnualCostsSpendingComparison(ledger, jdbc, costs, fx, presentation);
+    var february = LocalDate.of(2027, 2, 1);
+
+    var month =
+        reader
+            .load(1, 1, currency, new Period(february, february.plusDays(27), 1, false))
+            .orElseThrow();
+    assertThat(month.hasObservations()).isTrue();
+    assertThat(month.total().actual()).isZero();
+    assertThat(month.householdIncome().actual()).isZero();
+    assertThat(month.annualExtras().actual()).isZero();
+    assertThat(month.annualExtras().remaining()).isEqualByComparingTo("120");
+    assertThat(month.verifiedFrom()).isNull();
+    assertThat(month.expectedAccounts()).isEqualTo(1);
+    assertThat(month.fullyCoveredAccounts()).isZero();
+
+    var march = february.plusMonths(1);
+    var noMonthlyBookings =
+        reader.load(1, 1, currency, new Period(march, march.plusDays(30), 1, false)).orElseThrow();
+    assertThat(noMonthlyBookings.hasObservations()).isFalse();
+    assertThat(noMonthlyBookings.total().actual()).isNull();
+    assertThat(noMonthlyBookings.annualExtras().actual()).isZero();
+    assertThat(noMonthlyBookings.annualExtras().remaining()).isEqualByComparingTo("120");
+  }
+
+  @Test
+  void comparesMonthlyActualsAndAnnualExtrasCumulativeThroughTheSelectedMonth() {
+    var ledger = mock(BankStatementLedger.class);
+    var jdbc = mock(JdbcTemplate.class);
+    var costs = mock(RetirementAnnualCostsApi.class);
+    var fx = mock(CurrencyConversion.class);
+    var presentation = mock(RetirementPresentationApi.class);
+    var reader = new AnnualCostsSpendingComparison(ledger, jdbc, costs, fx, presentation);
+    var currency = CurrencyType.PLN;
+    var bookings =
+        List.of(
+            ledgerBooking(1, 2027, 1, "-70"),
+            ledgerBooking(2, 2027, 2, "-20"),
+            ledgerBooking(3, 2027, 2, "100"),
+            ledgerBooking(4, 2027, 3, "-5"),
+            ledgerBooking(5, 2027, 2, "-15"),
+            ledgerBooking(6, 2028, 2, "5"));
+    when(ledger.transactions(eq(1L), any(), any()))
+        .thenAnswer(
+            invocation ->
+                bookings.stream()
+                    .filter(
+                        row -> !row.transaction().bookingDate().isAfter(invocation.getArgument(2)))
+                    .toList());
+    when(jdbc.query(
+            contains("bank_review_decision"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Decision>>>any(),
+            eq(1L)))
+        .thenReturn(
+            Map.of(
+                id(1), new Decision(Kind.SPENDING, null),
+                id(2), new Decision(Kind.SPENDING, null),
+                id(3), new Decision(Kind.INCOME, null),
+                id(4), new Decision(Kind.SPENDING, null),
+                id(5), new Decision(Kind.SPENDING, null),
+                id(6), new Decision(Kind.REFUND, id(5))));
+    when(jdbc.query(
+            contains("bank_review_normalization_exclusion"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, String>>>any(),
+            eq(1L)))
+        .thenReturn(Map.of(id(6), "synthetic exclusion"));
+    var extra = new Assignment(null, ANNUAL_EXTRA, null);
+    when(jdbc.query(
+            contains("bank_spending_assignment"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Assignment>>>any(),
+            eq(1L)))
+        .thenReturn(Map.of(id(1), extra, id(2), extra, id(4), extra, id(5), extra));
+    when(presentation.toDisplay(any(BigDecimal.class), eq(currency)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(fx.convertToBaseCurrency(any(BigDecimal.class), eq(currency), eq(currency), any()))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(costs.findSpendingBudget(1L, 1L, 2027))
+        .thenReturn(
+            Optional.of(
+                new SpendingBudget("Saved", List.of(), new BigDecimal("120"), BigDecimal.ZERO)));
+    var travel =
+        new BankAnnualExtraEstimate.Item(2027, 2, new BigDecimal("40"), "Synthetic evidence");
+    when(jdbc.query(
+            contains("bank_review_annual_travel_estimate"),
+            ArgumentMatchers.<RowMapper<BankAnnualExtraEstimate.Item>>any(),
+            eq(1L),
+            eq(2027)))
+        .thenReturn(List.of(travel))
+        .thenReturn(
+            List.of(
+                new BankAnnualExtraEstimate.Item(
+                    2027, 1, new BigDecimal("40"), "Synthetic evidence")))
+        .thenReturn(List.of(travel));
+    var start = LocalDate.of(2027, 2, 1);
+
+    var month =
+        reader.load(1, 1, currency, new Period(start, start.plusDays(27), 1, false)).orElseThrow();
+
+    assertThat(month.total().actual()).isEqualByComparingTo("20");
+    assertThat(month.total().variance()).isEqualByComparingTo("0");
+    assertThat(month.annualExtras().actual()).isEqualByComparingTo("90");
+    assertThat(month.annualExtras().normalizedActual()).isEqualByComparingTo("90");
+    assertThat(month.annualExtras().budget()).isEqualByComparingTo("120");
+    assertThat(month.annualExtras().remaining()).isEqualByComparingTo("30");
+    assertThat(month.annualExtras().through()).isEqualTo("2027-02-28");
+    assertThat(month.householdIncome().actual()).isEqualByComparingTo("100");
+    assertThat(month.externalAnnualEstimate()).isNull();
+
+    var january = start.withDayOfYear(1);
+    var december = LocalDate.of(2027, 12, 31);
+    var ongoing =
+        reader
+            .load(1, 1, currency, new Period(january, december, 12, true, start.plusDays(9)))
+            .orElseThrow();
+    assertThat(ongoing.total().planned()).isEqualByComparingTo("120");
+    assertThat(ongoing.total().actual()).isEqualByComparingTo("90");
+    assertThat(ongoing.externalAnnualEstimate()).isNull();
+
+    var fullPeriod = new Period(january, december, 12, true);
+    var full = reader.load(1, 1, currency, fullPeriod).orElseThrow();
+    var covered = reader.load(1, 1, currency, fullPeriod).orElseThrow();
+    assertThat(full.total().actual()).isEqualByComparingTo("95");
+    assertThat(full.total().variance()).isEqualByComparingTo("-25");
+    assertThat(full.externalAnnualEstimate().amount()).isEqualByComparingTo("40");
+    assertThat(full.externalAnnualEstimate().evidence()).isEqualTo("Synthetic evidence");
+    assertThat(full.annualExtras().normalizedActual())
+        .isEqualByComparingTo(full.annualExtras().actual().add(new BigDecimal("40")));
+    assertThat(full.annualExtras().normalizedRemaining())
+        .isEqualByComparingTo(
+            full.annualExtras().budget().subtract(full.annualExtras().normalizedActual()));
+    assertThat(covered.externalAnnualEstimate()).isNull();
+    assertThat(covered.annualExtras().normalizedActual())
+        .isEqualByComparingTo(covered.annualExtras().actual());
+    assertThat(covered.total()).isEqualTo(full.total());
+
+    var usd = CurrencyType.USD;
+    when(presentation.toDisplay(any(BigDecimal.class), eq(usd)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(fx.convertToBaseCurrency(any(BigDecimal.class), eq(usd), eq(currency), any()))
+        .thenAnswer(invocation -> ((BigDecimal) invocation.getArgument(0)).divide(BigDecimal.TWO));
+    var converted = reader.load(1, 1, usd, fullPeriod).orElseThrow();
+    assertThat(converted.externalAnnualEstimate().amount()).isEqualByComparingTo("20");
+    assertThat(converted.annualExtras().normalizedActual())
+        .isEqualByComparingTo(converted.annualExtras().actual().add(new BigDecimal("20")));
+    when(fx.convertToBaseCurrency(travel.amount(), usd, currency, december))
+        .thenThrow(
+            new com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException(
+                "No year-end rate"));
+    var missingRate = reader.load(1, 1, usd, fullPeriod).orElseThrow();
+    assertThat(missingRate.externalAnnualEstimate().evidence()).isEqualTo(travel.evidence());
+    assertThat(missingRate.annualExtras().actual()).isNotNull();
+    assertThat(missingRate.annualExtras().normalizedActual()).isNull();
+  }
 
   @Test
   void exposesAMatchWithoutChangingAnyBankTotals() {
@@ -71,6 +276,11 @@ class AnnualCostsSpendingComparisonTest {
     when(ledger.transactions(eq(1L), any(), any()))
         .thenReturn(List.of(new LedgerTransaction(1, 1, 1, transaction, TITLE, null, null)));
     when(ledger.statementCoverageWindows(eq(1L), any(), any())).thenReturn(List.of());
+    when(jdbc.query(
+            contains("bank_review_normalization_exclusion"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, String>>>any(),
+            eq(1L)))
+        .thenReturn(Map.of());
     when(jdbc.query(
             contains("bank_review_decision"),
             ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Decision>>>any(),
@@ -288,5 +498,30 @@ class AnnualCostsSpendingComparisonTest {
 
   private static EntryId id(int ordinal) {
     return new EntryId(1L, ordinal);
+  }
+
+  private static LedgerTransaction ledgerBooking(int ordinal, int year, int month, String amount) {
+    var date = LocalDate.of(year, month, 8);
+    return new LedgerTransaction(
+        1,
+        ordinal,
+        1,
+        new ExternalBankTransaction(
+            BankDataProvider.CSV,
+            "synthetic",
+            "1:" + ordinal,
+            date,
+            date,
+            null,
+            new BigDecimal(amount),
+            "PLN",
+            null,
+            null,
+            null,
+            null,
+            null),
+        null,
+        null,
+        null);
   }
 }

@@ -180,29 +180,31 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
               .isEqualTo(200);
           var historical =
               page.getByRole(
-                  AriaRole.REGION, new Page.GetByRoleOptions().setName(year + " spending history"));
-          var previous =
-              page.getByRole(
                   AriaRole.REGION,
-                  new Page.GetByRoleOptions().setName((year - 1) + " spending history"));
-          assertThat(previous.innerText()).contains("No observed spending data");
-          assertThat(historical.innerText()).contains("Incomplete or unverified coverage");
+                  new Page.GetByRoleOptions().setName("Historical spending totals"));
           var historicalRow =
               historical
                   .getByRole(AriaRole.ROW)
-                  .filter(new Locator.FilterOptions().setHasText("Synthetic utilities"));
-          assertThat(historicalRow.innerText()).contains("7", "200", "61", "-99.2%");
-          page.locator("#history-unit").selectOption("true");
-          page.getByRole(
-                  AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Show").setExact(true))
+                  .filter(
+                      new Locator.FilterOptions()
+                          .setHas(
+                              page.getByText(
+                                  Integer.toString(year),
+                                  new Page.GetByTextOptions().setExact(true))));
+          assertThat(historicalRow.innerText()).contains("Incomplete evidence", "5.08");
+          page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Show annual amounts"))
               .click();
-          assertThat(historicalRow.innerText()).contains("600", "5.08", "-99.2%");
-          assertThat(historical.innerText()).contains("850");
+          assertThat(historicalRow.getByRole(AriaRole.CELL).first().innerText()).contains("61");
+          page.getByRole(
+                  AriaRole.LINK, new Page.GetByRoleOptions().setName("Show monthly averages"))
+              .click();
           page.screenshot(
               new Page.ScreenshotOptions()
                   .setPath(ARTIFACT_DIRECTORY.resolve("annual-budget-history-mobile-dark.png"))
                   .setFullPage(true));
-          var detail = historicalRow.getByRole(AriaRole.LINK).first();
+          var detail =
+              historicalRow.getByRole(
+                  AriaRole.LINK, new Locator.GetByRoleOptions().setName("Booked").setExact(true));
           assertThat(detail.getAttribute("href"))
               .contains(
                   "/annual-bank-review/" + year,
@@ -210,7 +212,7 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
                   "planningDisplayCurrency=PLN",
                   "selectedScenario=OPTIMISTIC",
                   "estimated=false",
-                  "linkedCategoryId=" + category);
+                  "spendingBucket=RECURRING");
           detail.click();
           PlaywrightAssertions.assertThat(
                   page.getByText(
@@ -220,7 +222,7 @@ class PlanSimulationCrudUiIT extends FastDatabaseTest {
                   AriaRole.LINK,
                   new Page.GetByRoleOptions().setName("Back to historical comparison"))
               .click();
-          assertThat(page.locator("#history-unit").inputValue()).isEqualTo("true");
+          assertThat(historicalRow.innerText()).contains("5.08");
         });
   }
 

@@ -141,7 +141,7 @@ public final class AnnualBankCashFlows {
               automaticKinds,
               alreadyRefunded,
               adjustmentAllocations);
-      case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
+      case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION, RENTAL_REFUND -> Kind.REVIEW;
     };
   }
 
@@ -196,19 +196,30 @@ public final class AnnualBankCashFlows {
       return Kind.REVIEW;
     }
     var accepted = new java.util.LinkedHashMap<EntryId, BigDecimal>();
+    Kind originalKind = null;
+    Long rentalAssetId = null;
     for (var allocation : allocations) {
       var original = byId.get(allocation.original());
       var originalDecision = decisions.get(allocation.original());
       var amount = allocation.amount();
       if (original == null
           || originalDecision == null
-          || originalDecision.kind() != Kind.SPENDING
+          || (originalDecision.kind() != Kind.SPENDING
+              && (originalDecision.kind() != Kind.RENTAL_COST
+                  || originalDecision.rentalAssetId() == null))
           || automaticKinds.containsKey(original.id())
           || original.amount().signum() >= 0
           || !original.currency().equals(current.currency())
           || original.bookingDate().isAfter(current.bookingDate())
           || amount.signum() <= 0
           || accepted.putIfAbsent(allocation.original(), amount) != null) {
+        return Kind.REVIEW;
+      }
+      if (originalKind == null) {
+        originalKind = originalDecision.kind();
+        rentalAssetId = originalDecision.rentalAssetId();
+      } else if (originalKind != originalDecision.kind()
+          || !java.util.Objects.equals(rentalAssetId, originalDecision.rentalAssetId())) {
         return Kind.REVIEW;
       }
       var cost = original.amount().negate();
@@ -220,7 +231,7 @@ public final class AnnualBankCashFlows {
     }
     accepted.forEach((id, amount) -> alreadyRefunded.merge(id, amount, BigDecimal::add));
     adjustmentAllocations.put(current.id(), java.util.Collections.unmodifiableMap(accepted));
-    return decision.kind();
+    return originalKind == Kind.RENTAL_COST ? Kind.RENTAL_REFUND : decision.kind();
   }
 
   public enum Kind {
@@ -232,6 +243,7 @@ public final class AnnualBankCashFlows {
     FX_EXCHANGE,
     RENTAL_RECEIPT,
     RENTAL_COST,
+    RENTAL_REFUND,
     BUSINESS_FUNDING,
     CASH_WITHDRAWAL,
     ESTIMATED_WITHDRAWAL,
@@ -402,7 +414,9 @@ public final class AnnualBankCashFlows {
               : unclassifiedDebits,
           unresolved ? unclassifiedCount + 1 : unclassifiedCount,
           kind == Kind.RENTAL_RECEIPT ? rentalReceipts.add(amount) : rentalReceipts,
-          kind == Kind.RENTAL_COST ? rentalOperatingCosts.subtract(amount) : rentalOperatingCosts,
+          kind == Kind.RENTAL_COST || kind == Kind.RENTAL_REFUND
+              ? rentalOperatingCosts.subtract(amount)
+              : rentalOperatingCosts,
           kind == Kind.BUSINESS_FUNDING ? businessFunding.add(amount) : businessFunding,
           kind == Kind.CASH_WITHDRAWAL ? cashWithdrawals.subtract(amount) : cashWithdrawals);
     }
@@ -616,7 +630,7 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal rentalCostCash() {
-      return amount(Kind.RENTAL_COST);
+      return amount(Kind.RENTAL_COST).add(amount(Kind.RENTAL_REFUND));
     }
 
     public BigDecimal businessFunding() {

@@ -1205,7 +1205,7 @@ class FlywayMigrationChainIT {
       long category, String account, String title, Treatment treatment) {
     return new RuleForm(
         category, account, title, treatment, null, null, null, null, null, null, null, false, null,
-        null, null, null, null, null);
+        null, null, null, null, null, false, null);
   }
 
   private static long insertCompletedImport(Statement statement, String checksum, String fileName)

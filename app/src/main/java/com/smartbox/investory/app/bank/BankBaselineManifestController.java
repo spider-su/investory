@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -126,14 +127,33 @@ public class BankBaselineManifestController {
         .reconciliation()
         .refunds()
         .forEach(
-            refund ->
-                BankReviewEvidence.saveDecision(
-                    jdbc, refund.refund().current().id(), refund.proposed()));
+            refund -> {
+              var current = refund.refund().current();
+              var updates = new java.util.LinkedHashMap<EntryId, Decision>();
+              refund.projectDecisions(updates);
+              updates.forEach(
+                  (id, decision) -> BankReviewEvidence.saveDecision(jdbc, id, decision));
+              if (refund.cancellationReason() != null && current.exclusion() == null) {
+                jdbc.update(
+                    """
+                    INSERT INTO investory.bank_review_normalization_exclusion
+                        (statement_id, source_ordinal, reason)
+                    VALUES (?, ?, ?)
+                    """,
+                    current.id().statementId(),
+                    current.id().sourceOrdinal(),
+                    refund.cancellationReason());
+              }
+            });
     preview.reconciliation().reviews().forEach(review -> applyReview(portfolioId, review));
     preview
         .reconciliation()
         .externalRentalCash()
         .forEach(change -> BankRentalCoverage.save(jdbc, portfolioId, change.proposed()));
+    preview.reconciliation().annualTravelEstimates().stream()
+        .filter(change -> !change.proposed().equals(change.before()))
+        .forEach(
+            change -> BankAnnualExtraEstimate.save(jdbc, portfolioId, change.proposed().item()));
     jdbc.update(
         """
         INSERT INTO investory.bank_review_manifest_audit
@@ -188,14 +208,7 @@ public class BankBaselineManifestController {
                 .orElse(null);
     var reconciliation =
         BankBaselineManifest.reconcile(manifest.compensations(), lookup, decisions);
-    var closed =
-        jdbc.queryForList(
-            """
-        SELECT planning_year FROM investory.retirement_planning_years
-        WHERE portfolio_id = ? AND status = 'CLOSED'
-        """,
-            Integer.class,
-            portfolioId);
+    var closed = BankReviewEvidence.closedYears(portfolioId, jdbc);
     var conflicts = new ArrayList<>(reconciliation.conflicts());
     manifest.compensations().stream()
         .flatMap(group -> group.bookings().stream())
@@ -216,11 +229,45 @@ public class BankBaselineManifestController {
     var external =
         reconcileExternalRentalCash(
             portfolioId, manifest, lookup, reconciliation, refunds, reviews, closed, conflicts);
+    var estimates = reconcileAnnualTravelEstimates(portfolioId, manifest, closed, conflicts);
     reconciliation =
-        new Reconciliation(reconciliation.groups(), refunds, reviews, external, conflicts);
+        new Reconciliation(
+            reconciliation.groups(), refunds, reviews, external, estimates, conflicts);
     String fingerprint =
         digest(portfolioId + ":" + requestHash + ":" + json.writeValueAsString(reconciliation));
     return new Preview(manifest.id(), fingerprint, reconciliation, false);
+  }
+
+  private List<BankAnnualExtraEstimate.Change> reconcileAnnualTravelEstimates(
+      long portfolioId, Manifest manifest, List<Integer> closed, List<String> conflicts) {
+    var changes = new ArrayList<BankAnnualExtraEstimate.Change>();
+    var years = new HashSet<Integer>();
+    for (var action : manifest.annualTravelEstimates()) {
+      var item = action.item();
+      var year = java.time.Year.of(item.year());
+      String prefix = "Annual travel estimate " + year + ": ";
+      if (!years.add(item.year())) {
+        conflicts.add(prefix + "duplicate estimate year");
+        continue;
+      }
+      if (closed.contains(item.year())) conflicts.add(prefix + "planning year is closed");
+      var from = year.atDay(1);
+      var through = year.atDay(year.length());
+      var coverage = ledger.statementCoverage(portfolioId, from, through);
+      if (!coverage.containsKey(item.sourceAccountId())) {
+        conflicts.add(prefix + "source account is not registered in this portfolio");
+        continue;
+      }
+      var rows = ledger.transactions(portfolioId, from, through);
+      var before =
+          BankAnnualExtraEstimate.read(jdbc, portfolioId, item.year(), coverage, rows).orElse(null);
+      var proposed = BankAnnualExtraEstimate.observe(item, coverage, rows);
+      if (before != null && !before.equals(proposed) && !action.supersedeManual()) {
+        conflicts.add(prefix + "existing estimate requires explicit supersession");
+      }
+      changes.add(new BankAnnualExtraEstimate.Change(before, proposed));
+    }
+    return List.copyOf(changes);
   }
 
   private List<BankRentalCoverage.Change> reconcileExternalRentalCash(
@@ -378,6 +425,9 @@ public class BankBaselineManifestController {
         refund -> {
           actionIds.add(refund.id());
           occupied.add(refund.refund().current().id());
+          if (refund.cancellationReason() != null) {
+            refund.originals().forEach(original -> occupied.add(original.current().id()));
+          }
         });
     var categories =
         spending.categories(portfolioId).stream()
@@ -393,7 +443,7 @@ public class BankBaselineManifestController {
                     .forEach(
                         leg ->
                             after.put(leg.current().id(), new Decision(Kind.COMPENSATION, null))));
-    refunds.forEach(refund -> after.put(refund.refund().current().id(), refund.proposed()));
+    refunds.forEach(refund -> refund.projectDecisions(after));
     var dates = new ArrayList<java.time.LocalDate>();
     for (var action : manifest.reviewActions()) {
       String prefix = action.id() + ": ";
@@ -569,6 +619,22 @@ public class BankBaselineManifestController {
         if (allocations.putIfAbsent(original.id(), leg.amount()) != null) {
           conflicts.add(prefix + "duplicate original");
         }
+        if (split.cancellationReason() != null && !booked.add(original.id())) {
+          conflicts.add(prefix + "cancellation original already appears as a changed leg");
+        }
+        if (split.cancellationReason() != null
+            && !split.supersede()
+            && ((original.decision() != null && original.decision().spendingRuleId() == null)
+                || (original.assignment() != null && original.assignment().ruleId() == null))) {
+          conflicts.add(
+              prefix + "cancelling a manually reviewed purchase requires explicit supersession");
+        }
+        if (split.cancellationReason() != null
+            && (original.decision() == null
+                ? original.exclusion() == null
+                : original.decision().kind() != Kind.SPENDING)) {
+          conflicts.add(prefix + "cancellation requires confirmed household purchase originals");
+        }
         originals.add(new BookingChange(leg.original(), original));
       }
       changes.add(
@@ -577,7 +643,8 @@ public class BankBaselineManifestController {
               split.evidence(),
               new BookingChange(split.refund(), refund),
               List.copyOf(originals),
-              Decision.split(Kind.REFUND, allocations)));
+              Decision.split(Kind.REFUND, allocations),
+              split.cancellationReason()));
     }
     if (!conflicts.isEmpty()) return List.copyOf(changes);
     var after = new HashMap<>(decisions);
@@ -591,7 +658,7 @@ public class BankBaselineManifestController {
                         entry ->
                             after.put(
                                 entry.current().id(), new Decision(Kind.COMPENSATION, null))));
-    changes.forEach(change -> after.put(change.refund().current().id(), change.proposed()));
+    changes.forEach(change -> change.projectDecisions(after));
     var rows =
         ledger.transactions(
             portfolioId, java.time.LocalDate.of(1, 1, 1), java.time.LocalDate.of(9999, 12, 31));
@@ -611,29 +678,35 @@ public class BankBaselineManifestController {
                     && closed.contains(row.transaction().bookingDate().getYear()))) {
       conflicts.add("A split refund changes a linked group in a closed planning year");
     }
-    var existingExclusions =
-        jdbc.queryForList(
-            """
-        SELECT e.statement_id, e.source_ordinal
-        FROM investory.bank_review_normalization_exclusion e
-        JOIN investory.bank_ledger_statement s ON s.id = e.statement_id
-        JOIN investory.bank_ledger_account a ON a.id = s.account_id
-        WHERE a.profile_id = ?
-        """,
-            portfolioId);
-    if (existingExclusions.stream()
-        .anyMatch(
-            row ->
-                linked.contains(
-                    new EntryId(
-                        (Long) row.get("statement_id"), (Integer) row.get("source_ordinal"))))) {
-      conflicts.add("A split refund would change a manually excluded normalization group");
-    }
+    var exclusions = BankReviewEvidence.normalizationExclusionIds(portfolioId, jdbc);
     for (var change : changes) {
-      if (!projected.adjustmentAllocations().containsKey(change.refund().current().id())) {
+      var refundId = change.refund().current().id();
+      var refundOnly = Set.of(refundId);
+      var previousFamily = prior.linkedBookings(refundOnly);
+      var nextFamily = projected.linkedBookings(refundOnly);
+      var family =
+          change.originals().stream()
+              .map(original -> original.current().id())
+              .collect(Collectors.toCollection(HashSet::new));
+      family.add(refundId);
+      boolean preservesExcludedFamily =
+          change.cancellationReason() != null
+              && exclusions.containsAll(family)
+              && family.stream().allMatch(id -> prior.linkedBookings(Set.of(id)).size() == 1)
+              && nextFamily.equals(family);
+      if (!preservesExcludedFamily
+          && (previousFamily.stream().anyMatch(exclusions::contains)
+              || nextFamily.stream().anyMatch(exclusions::contains)
+              || (change.cancellationReason() != null
+                  && family.stream().anyMatch(exclusions::contains)))) {
+        conflicts.add("A split refund would change a manually excluded normalization group");
+      }
+      if (!projected.adjustmentAllocations().containsKey(refundId)) {
         conflicts.add(
             change.id()
                 + ": allocations must balance, match currency and respect earlier spending and remaining caps");
+      } else if (change.cancellationReason() != null && !nextFamily.equals(family)) {
+        conflicts.add(change.id() + ": cancellation must list exactly the whole linked family");
       }
     }
     prior
@@ -660,7 +733,15 @@ public class BankBaselineManifestController {
       Map<EntryId, Decision> after,
       List<String> conflicts) {
     var dates =
-        changes.stream().map(change -> change.refund().booking().bookingDate()).sorted().toList();
+        changes.stream()
+            .flatMap(
+                change ->
+                    java.util.stream.Stream.concat(
+                        java.util.stream.Stream.of(change.refund()),
+                        change.unclassifiedCancellationOriginals().stream()))
+            .map(leg -> leg.booking().bookingDate())
+            .sorted()
+            .toList();
     var affected =
         changes.stream().map(change -> change.refund().current().id()).collect(Collectors.toSet());
     rejectUnlistedTransferChanges(portfolioId, affected, dates, before, after, conflicts);
