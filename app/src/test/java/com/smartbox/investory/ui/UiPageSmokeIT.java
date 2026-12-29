@@ -79,11 +79,14 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
           .isVisible();
       page.getByText("Register an account or transfer destination").click();
-      page.locator("input[name='account']").fill("00000000000000000000000000");
-      page.getByText("Register", new Page.GetByTextOptions().setExact(true)).click();
+      var registration = page.locator("form[action$='/accounts']");
+      registration.locator("input[name='account']").fill("00000000000000000000000000");
+      registration
+          .getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Register"))
+          .click();
       assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
 
-      var upload = page.locator("form[enctype='multipart/form-data']");
+      var upload = page.locator("#bank-import form[action$='/statements']");
       upload.locator("select[name='accountId']").selectOption(new SelectOption().setIndex(1));
       upload
           .locator("input[name='file']")
@@ -127,6 +130,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       page.locator("#bank-planning-title").click();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("#bank-transaction-review tbody");
+      var bulk = page.locator("#bank-bulk-actions");
       assertThat(booked.textContent())
           .contains("Synthetic purchase", "Needs review")
           .doesNotContain("MT00 AAAA 0000 0000 0000 0000 0000 000");
@@ -156,8 +160,10 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .click();
       PlaywrightAssertions.assertThat(page.locator("#bank-selection-count"))
           .containsText("1 selected");
-      page.locator("select[name='classification']").selectOption("INCOME");
-      page.getByText("Apply to selected rows", new Page.GetByTextOptions().setExact(true)).click();
+      bulk.locator("select[name='classification']").selectOption("INCOME");
+      bulk.getByRole(
+              AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Apply to selected rows"))
+          .click();
       PlaywrightAssertions.assertThat(
               page.getByText(
                   "The selected bookings do not qualify",
@@ -168,14 +174,15 @@ class UiPageSmokeIT extends FastDatabaseTest {
       page.locator("#new-spending-category").fill("Synthetic personal costs");
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add category")).click();
       scopes.getByText("All 1").click();
-      page.locator("input[name='selected']").check();
-      page.locator("select[name='classification']").selectOption("SPENDING");
+      booked.locator("input[name='selected']").check();
+      bulk.locator("select[name='classification']").selectOption("SPENDING");
       page.locator("#bank-spending-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
       page.locator("#bank-spending-treatment").selectOption("ANNUAL_EXTRA");
       page.getByRole(AriaRole.CHECKBOX, new Page.GetByRoleOptions().setName("Save spending link"))
           .check();
-      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Apply to selected rows"))
+      bulk.getByRole(
+              AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Apply to selected rows"))
           .click();
       PlaywrightAssertions.assertThat(booked).containsText("Synthetic personal costs");
       PlaywrightAssertions.assertThat(booked).containsText("Annual extra");
@@ -184,9 +191,11 @@ class UiPageSmokeIT extends FastDatabaseTest {
       page.locator("#spending-rule-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
       page.locator("#spending-rule-title").fill("Future synthetic purchase");
-      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add import rule"))
+      page.locator("#bank-rule-form")
+          .getByRole(
+              AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Save for future imports"))
           .click();
-      PlaywrightAssertions.assertThat(page.getByText("Title: future synthetic purchase"))
+      PlaywrightAssertions.assertThat(page.getByText("Title: EXACT future synthetic purchase"))
           .isVisible();
 
       assertThat(
