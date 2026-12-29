@@ -9,12 +9,33 @@ import com.smartbox.investory.retirement.preview.*;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** Lifecycle boundary contract for contributions, retirement, pension and one-off events. */
 @DisplayName("Retirement Lifecycle Cash Flow Integration")
 class RetirementLifecycleCashFlowIntegrationTest {
+
+  @Test
+  void calendarBudgetReplacesSpendingOnlyForItsOwnYear() {
+    var assumptions =
+        SimulationAssumptions.defaults(65, 67, 2026)
+            .withRecurringSpending(bd("500"))
+            .withRetirementAge(65)
+            .withInflationRate(BigDecimal.ZERO)
+            .withSpendingGrowthSpread(BigDecimal.ZERO)
+            .toBuilder()
+            .calendarBudgets(Map.of(2027, new AnnualSpendingBudget(bd("700"), bd("150"))))
+            .build();
+
+    var result =
+        new RetirementSimulationService().simulate(profile(), assumptions, SimulationScenario.BASE);
+
+    assertThat(year(result, 2026).totalExpenses()).isEqualByComparingTo("500");
+    assertThat(year(result, 2027).totalExpenses()).isEqualByComparingTo("850");
+    assertThat(year(result, 2028).totalExpenses()).isEqualByComparingTo("500");
+  }
 
   @DisplayName("contributions Stop At Retirement And Events Apply At Lifecycle Boundaries")
   @Test

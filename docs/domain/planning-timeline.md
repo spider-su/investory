@@ -192,29 +192,123 @@ breakdown without creating one. Monthly budgets (including other planned monthly
 by the number of months in the selected month, year-to-date or full-year view. Annual extras have
 no monthly schedule: the month and year-to-date views show their actuals but do not include those
 linked extras in variance. Full-year variance includes the annual extras budget. Positive variance
-means overspend; the comparable spend is booked actual plus separately reported estimates.
+means overspend; only booked actual enters variance. Estimates are shown separately.
+
+**Historical comparison** uses the selected plan year's saved amounts and category IDs against
+the preceding two years of available calendar periods. If the selected year is current, it also
+shows year-to-date. It prorates the current year's recurring budget by elapsed calendar months,
+including the elapsed fraction of the current month. Monthly averages divide imported totals by
+the same elapsed period; incomplete imports are flagged, not extrapolated. Annual extras stay
+in annual amounts even in monthly-average view, with no year-to-date variance. Confirmed spending,
+estimates and unresolved outflows remain separate, and the transaction links preserve the
+observation year, category, dates and evidence type without changing the budget.
+
+Annual Costs can hold an explicit budget for one saved plan and calendar year. Set it with
+`PUT /api/v1/portfolios/{portfolioId}/retirement/plans/{planId}/annual-costs?year=...`, providing
+`monthlyByCategory` keyed by existing portfolio category IDs and `annualExtras`. Include existing
+categories, using zero where needed. In an explicit budget, category amounts drive the recurring
+headline; historical approved actuals remain visible but do not replace the budget. Annual extras
+are independently editable for the selected year. Other years keep their original plan defaults
+unless they have overrides of their own. Simulation consumes each override in that calendar year
+without changing the scenario's spending-growth trajectory or its pre-retirement contribution model.
+
+Use `PUT .../annual-costs/schedule?year=...` to set that year's `commitments`. Each item has a
+`categoryId`, `label`, `frequency`, and `amount`. `MONTHLY` uses a day of the month, `WEEKLY` uses
+ISO weekday numbers (Monday is 1), and `MANUAL_MONTHLY` and `EXTERNAL_MONTHLY` omit `day`.
+External estimates specify `lowEstimate` and `highEstimate`. A monthly item on a nonexistent date
+does not carry into another month. Commitments never create bank transactions or actual spending.
+Scheduled and manual commitments can opt into matching with an exact `bookingTitle`. Matching
+requires a booked recurring expense in the same category, the exact amount and currency, and
+the exact due date (or the same month for a manual item). Set `bookingCurrency` and `bookingAmount`
+together for native statement evidence that differs from the local-currency plan amount. Ambiguous
+matches and external estimates are left unmatched.
+
+The Annual Bank Review compensation manifest dry-run at
+`POST /api/v1/portfolios/{portfolioId}/annual-bank-review/baseline-manifests/dry-run` accepts an
+`id` and `compensations`. Each compensation has an `id`, explicit `evidence`, an optional
+`supersede` flag, and `bookings`. Identify each booking by `account`, `statementSha256`, `ordinal`,
+`bookingDate`, `signedAmount`, and `currency`. A supported group balances in one currency with
+one booking on at least one side, across any months. The report lists previous review decisions,
+spending links, normalization exclusions, and conflicts; matching never guesses from amounts.
+To apply, POST `manifest` and the returned `previewSha256` to `/apply` under the same route.
+Changed decisions require a fresh dry-run. A successful retry with the original fingerprint
+returns the saved report without rewriting decisions. Closed Planning years and groups that
+would replace any leg of an existing adjustment or invalidate an automatic match are blocked. Booked evidence and cash
+totals are unchanged; confirmed compensation is reported as transfer, not household spending.
+
+The same manifest can contain `splitRefunds`. Each action has an `id`, `evidence`, optional
+`supersede`, one credit identified as `refund`, and `allocations` with an `original` booking
+identity and a positive `amount` for each purchase. The allocations must add up to the credit
+and fit each original's remaining balance. The original bookings keep their classifications;
+each portion reduces the original's spending category on the refund's booking date. The bank
+still shows one booked credit. A split is blocked if it would affect a closed year, a manually
+excluded set of linked bookings, or another confirmed adjustment.
+
+`reviewActions` accepts individual booking changes with the same immutable evidence, action ID,
+and optional `supersede`. Supply one or more of `kind`, `assignment` (`categoryId` and `treatment`),
+or `normalization` (`excluded` and, when excluding, `reason`). The dry-run shows each prior
+decision, assignment, and explicit exclusion. Assignments use existing portfolio categories.
+Individual actions cannot replace one leg of a confirmed compensation, invalidate a linked
+adjustment, or change an automatic match on an unlisted booking.
+
+`RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
+`BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
+Only the first two purposes contribute to the booked household funding balance. Use
+`ESTIMATED_WITHDRAWAL` with an existing `RECURRING` spending category and explicit confirmation
+in `reviewActions` for an ATM principal estimated to fund household spending. It stays out of
+booked spending, variance, and Planning approval; classify any separately booked fee normally.
+When itemized cash evidence is imported, use one audited manifest to supersede the principal
+with `CASH_WITHDRAWAL` (cash movement only) and classify the itemized bookings. The manifest
+clears the principal's recurring assignment, with its previous value retained in the audit.
+The estimate disappears rather than being added to the itemized actuals. Amount or date
+similarity alone never establishes coverage.
+
+The same manifest can carry `externalRentalCash` actions with `item` and optional `supersedeManual`.
+An item identifies `holdingId`, first-of-month `month`, `purpose` (`RECEIPT`, `OPERATING_COST`,
+or `HOUSEHOLD_DRAW`), `currency`, a positive `amount`, `estimated`, and explicit `evidence`.
+An item is separate from imported cash and from the Real Estate model. To replace it, include
+the full immutable `coveredBy` booking identity, same month and currency, with the appropriate
+confirmed spending or rental classification. An imported booking covers at most one item.
+The previous evidence and the replacement are audited. No evidence is created for other years.
+
+`OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
+refunds visible in cash totals and in their own comparison row, but out of household variance,
+the approved recurring baseline, and staging into Planning. A category is optional for this
+treatment; it is not inferred from an unassigned booking.
 
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
 are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified
 outflows as actual spending, apply normalization exclusions, or modify plans and approvals.
-Only owner-confirmed allocations to uncovered owned accounts can contribute to estimates.
+For transfer-based estimates, only owner-confirmed allocations to uncovered owned accounts
+qualify.
 Register the destination with its booking currency and an owned role such as **Everyday
 spending**. Mark **Expect statements** if that account should count toward coverage completeness.
 Select only the confirmed outflows, choose the estimate classification, then check **Save spending
 link** and select a category and treatment to save both decisions together.
 Verified reciprocal transfers are excluded; unresolved allocation decisions remain in review.
 
-Owners can set up **import rules** using a counterparty account, an exact title (case and
-whitespace normalized), or both. A rule can set treatment only with both fields. An annual-extra
-rule also needs a positive minimum outflow in the currency shown when saving it. Only one
-matching rule can link a new outgoing booking. New rules cannot overlap active ones. Conflicts and
-known owned counterparties are left alone; positive bookings are never linked by a rule. The rule
-number is shown on linked bookings. Rules do not set the accounting classification or run again for reimports. Owners can
-preview a treatment rule for an explicit historical year, see eligible counts and exact outflow
-totals by booking currency, and apply it to matching classified spending without overwriting
-existing links or explicit owner clears. Changes to the preview require reconfirmation. The applied rule is recorded
-even if it was not enabled for future imports; owners can correct links manually.
+Owners can combine direction, statement account, counterparty account/name, title or normalized
+merchant, statement operation, booking currency and inclusive absolute amount bounds in
+**import rules**. All populated conditions must match. Text supports exact, prefix and substring
+matches with Unicode, case and whitespace normalization. Merchant mode also recognizes a small
+set of aliases and explicitly labeled date suffixes; source statement fields are unchanged.
+Selection in the transaction workspace can suggest shared conditions without creating a rule.
+
+Rules may set economic classification, spending category, budget treatment, rental holding or
+funding purpose. Outputs must be compatible with the booking and domain classification; a rule
+cannot invent an owned transfer, adjustment, compensation or confirmed estimate. Recurring
+spending needs a category; annual extras and outside-budget spending can be linked by treatment
+alone. More matching
+constraints take precedence; exact text outranks prefix, then substring, at the same condition
+count. Equally specific rules with incompatible outputs leave the booking for review. Explicit
+decisions, existing links and owned relationships take precedence. Application provenance and
+conflicts are recorded against the original booking.
+
+Saving a rule affects newly imported statements, not existing rows or reimports. For an explicit
+historical year, preview proposed outputs alongside current decisions, skipped rows and totals by
+booking currency. Apply requires the unchanged preview and records the actor and rule even if it
+was not enabled for future imports. Owners can still make manual corrections.
 
 ## Forward simulation boundary
 

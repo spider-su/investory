@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -24,6 +25,42 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
+  @Test
+  void lateReciprocalEvidenceTakesPrecedenceOverRuleButNotManualDecision() {
+    var debit = entry(1, "main", "secondary", "2026-01-02", "-30");
+    var credit = entry(2, "secondary", "main", "2026-01-03", "30");
+    var automatic = new Decision(Kind.SPENDING, null, List.of(), null, null, 2L);
+    var manual = new Decision(Kind.SPENDING, null);
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, credit), Map.of(debit.id(), automatic))
+                .bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(Kind.OWNED_TRANSFER, Kind.OWNED_TRANSFER);
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, credit), Map.of(debit.id(), manual))
+                .bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(Kind.SPENDING, Kind.REVIEW);
+  }
+
+  @Test
+  void lateReciprocalEvidenceDoesNotLeaveARefundWithoutItsPurchase() {
+    var debit = entry(1, "main", "secondary", "2026-01-02", "-30");
+    var credit = entry(2, "secondary", "main", "2026-01-03", "30");
+    var refund = entry(3, "main", null, "2026-01-04", "5");
+    var decisions =
+        Map.of(
+            debit.id(), new Decision(Kind.SPENDING, null, List.of(), null, null, 2L),
+            refund.id(), new Decision(Kind.REFUND, debit.id()));
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, refund), decisions)
+                .adjustmentAllocations())
+        .containsKey(refund.id());
+    var reconciled = AnnualBankCashFlows.review(2026, List.of(debit, credit, refund), decisions);
+    assertThat(reconciled.adjustmentAllocations()).isEmpty();
+    assertThat(reconciled.needsReview()).containsExactly(refund.id());
+  }
+
   @Test
   void separatesMonthlyFlowsWithoutReassigningCrossYearBookings() {
     var purchase = entry(1, "main", null, "2026-12-31", "-50");
@@ -296,6 +333,85 @@ class AnnualBankCashFlowsTest {
     assertThat(after.totals().get("PLN").spending()).isEqualByComparingTo("-20");
     assertThat(after.totals().get("PLN").income()).isZero();
     assertThat(after.needsReview()).containsExactly(overRefund.id());
+  }
+
+  @Test
+  void allocatesOneRefundAcrossOriginalsWithoutConsumingCapsOnRejectedRows() {
+    var first = entry(1, "main", null, "2026-12-10", "-50");
+    var second = entry(2, "main", null, "2027-01-10", "-80");
+    var refund = entry(3, "main", null, "2027-02-10", "100");
+    var invalid = entry(4, "main", null, "2027-02-11", "20");
+    var remaining = entry(5, "main", null, "2027-03-10", "20");
+    var allocations = Map.of(first.id(), new BigDecimal("40"), second.id(), new BigDecimal("60"));
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(first, second, refund, invalid, remaining),
+            Map.of(
+                first.id(), new Decision(SPENDING, null),
+                second.id(), new Decision(SPENDING, null),
+                refund.id(), Decision.split(REFUND, allocations),
+                invalid.id(),
+                    Decision.split(
+                        REFUND,
+                        Map.of(first.id(), new BigDecimal("11"), second.id(), new BigDecimal("9"))),
+                remaining.id(), new Decision(REFUND, second.id())));
+
+    assertThat(report.adjustmentAllocations().get(refund.id())).isEqualTo(allocations);
+    assertThat(report.needsReview()).containsExactly(invalid.id());
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("60");
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("-40");
+    assertThat(report.effectiveExclusions(Set.of(first.id())))
+        .containsExactlyInAnyOrder(second.id(), refund.id(), remaining.id());
+  }
+
+  @Test
+  void keepsRentalBusinessAndWithdrawalCashSeparateFromHouseholdIncomeAndSpending() {
+    var rent = entry(1, "main", null, "2027-01-10", "400");
+    var operatingCost = entry(2, "main", null, "2027-01-11", "-55");
+    var proxy = entry(3, "main", null, "2027-01-12", "90");
+    var withdrawal = entry(4, "main", null, "2027-01-13", "-80");
+    var unlinked = entry(5, "main", null, "2027-01-14", "10");
+    var report =
+        AnnualBankCashFlows.review(
+            2027,
+            List.of(rent, operatingCost, proxy, withdrawal, unlinked),
+            Map.of(
+                rent.id(), Decision.rental(AnnualBankCashFlows.Kind.RENTAL_RECEIPT, 10),
+                operatingCost.id(), Decision.rental(AnnualBankCashFlows.Kind.RENTAL_COST, 10),
+                proxy.id(), Decision.businessFunding(AnnualBankCashFlows.FundingPurpose.CAPITAL),
+                withdrawal.id(), new Decision(AnnualBankCashFlows.Kind.CASH_WITHDRAWAL, null),
+                unlinked.id(), new Decision(AnnualBankCashFlows.Kind.RENTAL_RECEIPT, null)));
+
+    var totals = report.totals().get("PLN");
+    assertThat(totals.cashChange()).isEqualByComparingTo("365");
+    assertThat(totals.rentalReceipts()).isEqualByComparingTo("400");
+    assertThat(totals.rentalOperatingCosts()).isEqualByComparingTo("55");
+    assertThat(totals.businessFunding()).isEqualByComparingTo("90");
+    assertThat(totals.cashWithdrawals()).isEqualByComparingTo("80");
+    assertThat(totals.spending()).isZero();
+    assertThat(totals.income()).isZero();
+    assertThat(report.needsReview()).containsExactly(unlinked.id());
+  }
+
+  @Test
+  void confirmedWithdrawalIsEstimatedWithoutAnOwnedDestinationOrBookedConsumption() {
+    var withdrawal = entry(1, "main", null, "2026-01-03", "-120");
+    var fee = entry(2, "main", null, "2026-01-03", "-3");
+    var kind = AnnualBankCashFlows.Kind.valueOf("ESTIMATED_WITHDRAWAL");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(withdrawal, fee),
+            Map.of(
+                withdrawal.id(), new Decision(kind, null), fee.id(), new Decision(SPENDING, null)),
+            Set.of());
+    assertThat(report.bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(kind, SPENDING);
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("3");
+    assertThat(report.totals().get("PLN").estimatedSpending()).isEqualByComparingTo("120");
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("-123");
   }
 
   private static Entry entry(

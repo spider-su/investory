@@ -16,6 +16,7 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Breakdown;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementPlanApi;
@@ -77,6 +78,7 @@ public class AnnualBankReviewController {
   private final IncompleteBankReviewApprovals approvals;
   private final BankSpendingReview spendingReview;
   private final RetirementAnnualCostsApi annualCosts;
+  private final BankFundingReview fundingReview;
 
   public AnnualBankReviewController(
       BankStatementLedger ledger,
@@ -86,7 +88,8 @@ public class AnnualBankReviewController {
       CurrencyConversion fx,
       BankReviewPlanningBridge planning,
       IncompleteBankReviewApprovals approvals,
-      RetirementAnnualCostsApi annualCosts) {
+      RetirementAnnualCostsApi annualCosts,
+      BankFundingReview fundingReview) {
     this.ledger = ledger;
     this.jdbc = jdbc;
     this.authorization = authorization;
@@ -96,6 +99,7 @@ public class AnnualBankReviewController {
     this.approvals = approvals;
     this.spendingReview = new BankSpendingReview(jdbc);
     this.annualCosts = annualCosts;
+    this.fundingReview = fundingReview;
   }
 
   @GetMapping
@@ -105,6 +109,9 @@ public class AnnualBankReviewController {
       @PathVariable int year,
       @ModelAttribute("filter") ReviewFilter filter,
       @RequestParam(required = false) Long planId,
+      @RequestParam(required = false) Integer budgetYear,
+      @RequestParam(required = false) CurrencyType planningDisplayCurrency,
+      @RequestParam(defaultValue = "false") boolean monthlyAverage,
       @RequestParam(defaultValue = "1") int page,
       Authentication authentication,
       Model model) {
@@ -159,6 +166,19 @@ public class AnnualBankReviewController {
     model.addAttribute(
         "normalizedIncludedCount", report.bookings().size() - effectiveExclusions.size());
     model.addAttribute("bankKinds", Kind.values());
+    var rentalOptions = BankReviewEvidence.rentalOptions(jdbc, profileId);
+    model.addAttribute("rentalOptions", rentalOptions);
+    model.addAttribute(
+        "rentalNames",
+        rentalOptions.stream()
+            .collect(
+                Collectors.toMap(
+                    BankReviewEvidence.RentalOption::id, BankReviewEvidence.RentalOption::name)));
+    model.addAttribute("fundingPurposes", FundingPurpose.values());
+    model.addAttribute(
+        "bankDecisions",
+        decisions.entrySet().stream()
+            .collect(Collectors.toMap(entry -> rowKey(entry.getKey()), Map.Entry::getValue)));
     model.addAttribute("incompleteApprovals", approvals.history(profileId, year, authentication));
     boolean hasIncompleteCoverage =
         canWrite
@@ -167,12 +187,10 @@ public class AnnualBankReviewController {
     boolean openDraft = hasIncompleteCoverage && approvals.hasDraft(profileId, year);
     model.addAttribute("canApproveIncomplete", openDraft);
     model.addAttribute("incompleteApprovalNeedsDraft", hasIncompleteCoverage && !openDraft);
+    var assignments = spendingReview.assignments(profileId);
     if (canWrite) {
-      var planningTotals =
-          portfolio.localCurrency() == CurrencyType.PLN && effectiveExclusions.isEmpty()
-              ? normalized
-              : normalize(portfolio.localCurrency(), report, Set.of());
-      var spending = spending(planningTotals);
+      var spending =
+          planningSpending(report, assignments, entry -> convert(entry, portfolio.localCurrency()));
       var planningBlockers =
           new ArrayList<>(planning.blockers(year, expected, unresolved, spending));
       if (hasEstimatedConsumption(report)) {
@@ -191,7 +209,14 @@ public class AnnualBankReviewController {
         report.bookings().stream().filter(row -> row.kind() == Kind.OWNED_TRANSFER).count());
     boolean unclassifiedOnly =
         Boolean.TRUE.equals(filter.unresolved())
-            || (filter.unresolved() == null && filter.kind() == null && unresolved > 0);
+            || (filter.unresolved() == null
+                && filter.kind() == null
+                && filter.rentalAssetId() == null
+                && filter.fundingPurpose() == null
+                && filter.spendingBucket() == null
+                && filter.linkedCategoryId() == null
+                && filter.estimated() == null
+                && unresolved > 0);
     model.addAttribute("bankCanWrite", canWrite);
     var categories = spendingReview.categories(profileId);
     var categoryNames =
@@ -199,9 +224,10 @@ public class AnnualBankReviewController {
             .collect(
                 Collectors.toMap(
                     BankSpendingReview.Category::id, BankSpendingReview.Category::name));
-    var assignments = spendingReview.assignments(profileId);
     var scope =
         filter.scope() != null
+                && (filter.scope() != ReviewScope.NEEDS_CLASSIFICATION
+                    || (filter.rentalAssetId() == null && filter.fundingPurpose() == null))
             ? filter.scope()
             : unclassifiedOnly ? ReviewScope.NEEDS_CLASSIFICATION : ReviewScope.ALL;
     model.addAttribute("unclassifiedOnly", scope == ReviewScope.NEEDS_CLASSIFICATION);
@@ -224,21 +250,73 @@ public class AnnualBankReviewController {
     model.addAttribute("spendingCategories", categories);
     model.addAttribute("spendingCategoryNames", categoryNames);
     model.addAttribute("spendingTreatments", BankSpendingReview.Treatment.values());
-    if (canWrite) model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
+    model.addAttribute(
+        "externalRentalCash",
+        BankRentalCoverage.read(jdbc, profileId, year).stream()
+            .map(
+                row -> {
+                  var id = row.bookingId();
+                  var item = row.item();
+                  String status =
+                      id == null
+                          ? (item.estimated() ? "Estimate" : "External evidence")
+                          : BankRentalCoverage.matches(
+                                  item, item.coveredBy(), decisions.get(id), assignments.get(id))
+                              ? "Replaced by booking"
+                              : "Coverage needs review";
+                  return new ExternalRentalCashRow(
+                      item.holdingId(),
+                      item.month(),
+                      item.purpose().name(),
+                      item.amount(),
+                      item.currency(),
+                      item.evidence(),
+                      status);
+                })
+            .toList());
+    model.addAttribute("ruleConflicts", spendingReview.importRuleConflicts(profileId, year));
+    if (canWrite) {
+      model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
+      model.addAttribute("ruleKinds", BankSpendingReview.RULE_KINDS);
+      model.addAttribute("ruleDirections", BankSpendingReview.Direction.values());
+      model.addAttribute("ruleModes", BankSpendingReview.MatchMode.values());
+    }
     model.addAttribute("comparisonPlanId", planId);
+    model.addAttribute(
+        "historyBudgetYear",
+        budgetYear != null && budgetYear >= 1900 && budgetYear <= 2200 ? budgetYear : null);
+    model.addAttribute("historyCurrency", planningDisplayCurrency);
+    model.addAttribute("historyMonthlyAverage", monthlyAverage);
     model.addAttribute("comparisonCurrency", portfolio.localCurrency());
+    RetirementAnnualCostsApi.SpendingBudget fundingBudget = null;
     if (planId != null) {
       try {
-        annualCosts.findSpendingBudget(profileId, planId, year);
+        fundingBudget = annualCosts.findSpendingBudget(profileId, planId, year).orElse(null);
       } catch (RetirementPlanApi.PlanNotFoundException e) {
         throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Saved plan not found");
       }
+    }
+    if (fundingBudget != null
+        || !rentalOptions.isEmpty()
+        || report.bookings().stream().anyMatch(row -> row.kind() == Kind.BUSINESS_FUNDING)) {
+      model.addAttribute(
+          "fundingSummary",
+          fundingReview.read(
+              profileId,
+              year,
+              portfolio.localCurrency(),
+              !rentalOptions.isEmpty(),
+              fundingBudget,
+              report,
+              decisions,
+              assignments));
     }
     var classifications =
         report.bookings().stream()
             .collect(
                 Collectors.toMap(
                     booking -> booking.entry().id(), AnnualBankCashFlows.ClassifiedBooking::kind));
+    var singleOriginals = report.adjustmentOriginals();
     var matchingRows =
         rows.stream()
             .filter(row -> row.transaction().bookingDate().getYear() == year)
@@ -259,27 +337,34 @@ public class AnnualBankReviewController {
                       transaction.amount().toPlainString(),
                       transaction.currency(),
                       kind,
-                      assignments.get(report.adjustmentOriginals().getOrDefault(id, id)),
+                      assignments.get(singleOriginals.getOrDefault(id, id)),
                       effectiveExclusions.get(id));
                 })
             .filter(filter::matchesDetails)
+            .filter(row -> filter.matchesContext(decisions.get(parseId(row.key()))))
             .toList();
     matchingRows =
         matchingRows.stream()
-            .filter(row -> filter.matchesSpending(row.kind(), row.assignment()))
+            .filter(
+                row ->
+                    anyAssignment(
+                        row,
+                        report,
+                        assignments,
+                        assignment -> filter.matchesSpending(row.kind(), assignment)))
             .toList();
     var scopeCounts = new EnumMap<ReviewScope, Long>(ReviewScope.class);
     for (var option : ReviewScope.values()) {
       scopeCounts.put(
           option,
           matchingRows.stream()
-              .filter(row -> option.includes(row.kind(), row.assignment()))
+              .filter(row -> matchesScope(option, row, report, assignments))
               .count());
     }
     model.addAttribute("scopeCounts", scopeCounts);
     var filtered =
         matchingRows.stream()
-            .filter(row -> scope.includes(row.kind(), row.assignment()))
+            .filter(row -> matchesScope(scope, row, report, assignments))
             .filter(
                 row ->
                     scope == ReviewScope.NEEDS_CLASSIFICATION || filter.matchesClassification(row))
@@ -291,6 +376,12 @@ public class AnnualBankReviewController {
     model.addAttribute("reviewPage", activePage);
     model.addAttribute("reviewPageCount", pageCount);
     model.addAttribute("filteredRowKeys", filtered.stream().map(ReviewRow::key).toList());
+    model.addAttribute(
+        "splitRefundRows",
+        report.adjustmentAllocations().entrySet().stream()
+            .filter(entry -> entry.getValue().size() > 1)
+            .map(entry -> rowKey(entry.getKey()))
+            .collect(Collectors.toUnmodifiableSet()));
     model.addAttribute(
         "bankRows", filtered.subList(fromIndex, Math.min(fromIndex + pageSize, filtered.size())));
     model.addAttribute(
@@ -356,13 +447,23 @@ public class AnnualBankReviewController {
                    ELSE strpos(lower(concat_ws(' ', t.booking_date::text, t.signed_amount::text,
                                               t.title, t.description)), ?) > 0 END
           AND -t.signed_amount >= x.signed_amount + coalesce((
-            SELECT sum(adjustment.signed_amount)
-            FROM investory.bank_review_decision linked
-            JOIN investory.bank_ledger_transaction adjustment USING (statement_id, source_ordinal)
-            WHERE linked.related_statement_id = t.statement_id
-              AND linked.related_source_ordinal = t.source_ordinal
-              AND linked.kind IN ('REFUND', 'REIMBURSEMENT', 'REVERSAL')
-              AND (linked.statement_id, linked.source_ordinal) <> (x.statement_id, x.source_ordinal)
+            SELECT sum(used.amount)
+            FROM (
+              SELECT split.amount, split.statement_id, split.source_ordinal
+              FROM investory.bank_review_adjustment_allocation split
+              WHERE split.original_statement_id = t.statement_id
+                AND split.original_source_ordinal = t.source_ordinal
+              UNION ALL
+              SELECT adjustment.signed_amount, linked.statement_id, linked.source_ordinal
+              FROM investory.bank_review_decision linked
+              JOIN investory.bank_ledger_transaction adjustment USING (statement_id, source_ordinal)
+              WHERE linked.related_statement_id = t.statement_id
+                AND linked.related_source_ordinal = t.source_ordinal
+                AND linked.kind IN ('REFUND', 'REIMBURSEMENT', 'REVERSAL')
+                AND NOT EXISTS (SELECT 1 FROM investory.bank_review_adjustment_allocation split
+                     WHERE split.statement_id = linked.statement_id AND split.source_ordinal = linked.source_ordinal)
+            ) used
+            WHERE (used.statement_id, used.source_ordinal) <> (x.statement_id, x.source_ordinal)
           ), 0)
         ORDER BY t.booking_date DESC, t.statement_id DESC, t.source_ordinal DESC
         LIMIT 20
@@ -461,6 +562,7 @@ public class AnnualBankReviewController {
             .distinct()
             .sorted()
             .toList();
+    var singleOriginals = report.adjustmentOriginals();
     return new Evidence(
         expectedCoverage(accounts, coverage),
         report.needsReview().size(),
@@ -478,27 +580,45 @@ public class AnnualBankReviewController {
                     new BookingClassification(
                         booking.entry().id(),
                         booking.kind(),
-                        report.adjustmentOriginals().get(booking.entry().id())))
+                        singleOriginals.get(booking.entry().id()),
+                        report
+                            .adjustmentAllocations()
+                            .getOrDefault(booking.entry().id(), Map.of())
+                            .entrySet()
+                            .stream()
+                            .map(
+                                part ->
+                                    new AnnualBankCashFlows.Allocation(
+                                        part.getKey(), part.getValue()))
+                            .toList()))
             .toList(),
         report.bookings().stream()
-            .map(
+            .flatMap(
                 booking -> {
                   var id = booking.entry().id();
-                  var assignment =
-                      assignments.get(report.adjustmentOriginals().getOrDefault(id, id));
-                  return assignment == null
-                          || (assignment.categoryId() == null && assignment.treatment() == null)
-                      ? null
-                      : new SpendingAssignment(
-                          id,
-                          assignment.categoryId(),
-                          assignment.categoryId() == null
-                              ? null
-                              : categoryNames.get(assignment.categoryId()),
-                          assignment.treatment() == null ? null : assignment.treatment().name(),
-                          assignment.ruleId());
+                  var originals = report.adjustmentAllocations().get(id);
+                  return (originals == null
+                          ? java.util.stream.Stream.of(id)
+                          : originals.keySet().stream())
+                      .map(assignments::get)
+                      .filter(
+                          assignment ->
+                              assignment != null
+                                  && (assignment.categoryId() != null
+                                      || assignment.treatment() != null))
+                      .map(
+                          assignment ->
+                              new SpendingAssignment(
+                                  id,
+                                  assignment.categoryId(),
+                                  assignment.categoryId() == null
+                                      ? null
+                                      : categoryNames.get(assignment.categoryId()),
+                                  assignment.treatment() == null
+                                      ? null
+                                      : assignment.treatment().name(),
+                                  assignment.ruleId()));
                 })
-            .filter(java.util.Objects::nonNull)
             .toList(),
         approveBaseline ? recurring.amount() : null);
   }
@@ -523,13 +643,14 @@ public class AnnualBankReviewController {
     if (hasEstimatedConsumption(report)) {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, ESTIMATED_STAGING_BLOCKER);
     }
-    var normalized = normalize(portfolio(profileId).localCurrency(), report, Set.of());
+    var currency = portfolio(profileId).localCurrency();
     planning.stage(
         profileId,
         year,
         expectedCoverage(ledger.accounts(profileId), coverage),
         report.needsReview().size(),
-        spending(normalized),
+        planningSpending(
+            report, spendingReview.assignments(profileId), entry -> convert(entry, currency)),
         core,
         discretionary,
         ledger.statementCoverageWindows(profileId, period.atDay(1), period.atDay(period.length())));
@@ -569,8 +690,36 @@ public class AnnualBankReviewController {
     var period = reviewYear(year);
     try {
       var result = ledger.importWithStatus(profileId, accountId, file.getBytes());
+      int ruleConflicts = 0;
       if (result.newlyImported()) {
-        spendingReview.applyRules(profileId, result.statementId(), ownedAccountNumbers(profileId));
+        var all = rows(profileId);
+        var saved = decisions(profileId);
+        var accounts = ledger.accounts(profileId);
+        var kinds = new HashMap<EntryId, Kind>();
+        all.stream()
+            .filter(row -> row.statementId() == result.statementId())
+            .map(row -> row.transaction().bookingDate().getYear())
+            .distinct()
+            .forEach(
+                bookingYear ->
+                    kinds.putAll(
+                        BankSpendingReview.bookingKinds(
+                            report(
+                                bookingYear,
+                                all,
+                                saved,
+                                accounts,
+                                coverage(profileId, Year.of(bookingYear))))));
+        ruleConflicts =
+            spendingReview.applyRules(
+                profileId,
+                result.statementId(),
+                all,
+                kinds,
+                saved,
+                ownedAccountNumbers(profileId),
+                normalizationExclusions(profileId).keySet(),
+                authentication.getName());
       }
       var assignments = spendingReview.assignments(profileId);
       var current = report(profileId, year, coverage(profileId, period));
@@ -593,17 +742,21 @@ public class AnnualBankReviewController {
           current.bookings().stream()
               .filter(
                   booking ->
-                      ReviewScope.NEEDS_ASSIGNMENT.includes(
-                          booking.kind(),
-                          assignments.get(
-                              current
-                                  .adjustmentOriginals()
-                                  .getOrDefault(booking.entry().id(), booking.entry().id()))))
+                      current.spendingAmounts(booking).keySet().stream()
+                          .anyMatch(
+                              original ->
+                                  ReviewScope.NEEDS_ASSIGNMENT.includes(
+                                      booking.kind(), assignments.get(original))))
               .count();
       redirect.addFlashAttribute(
           "bankImportResult",
           new ImportFeedback(
-              result, autoLinked, transfers, current.needsReview().size(), needsLinks));
+              result,
+              autoLinked,
+              transfers,
+              current.needsReview().size(),
+              needsLinks,
+              ruleConflicts));
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }
@@ -723,28 +876,20 @@ public class AnnualBankReviewController {
   public String createSpendingRule(
       @PathVariable long profileId,
       @PathVariable int year,
-      @RequestParam long categoryId,
-      @RequestParam(required = false) String account,
-      @RequestParam(required = false) String title,
-      @RequestParam(required = false) BankSpendingReview.Treatment treatment,
-      @RequestParam(required = false) BigDecimal minimum,
+      @ModelAttribute BankSpendingReview.RuleForm rule,
       @RequestParam(required = false) Long planId,
-      Authentication authentication) {
+      Authentication authentication,
+      RedirectAttributes redirect) {
     checkWrite(profileId, authentication);
     reviewYear(year);
     try {
-      spendingReview.createRule(
-          profileId,
-          categoryId,
-          account,
-          title,
-          treatment,
-          minimum,
-          portfolio(profileId).localCurrency().name());
+      spendingReview.createRule(profileId, rule);
+      redirect.addFlashAttribute("bankRuleNotice", "Rule saved for future imports only");
     } catch (IllegalArgumentException e) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+      redirect.addFlashAttribute("bankRuleError", e.getMessage());
+      redirect.addFlashAttribute("ruleDraft", rule);
     }
-    return spendingRedirect(profileId, year, planId);
+    return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
   }
 
   @PostMapping("/spending-rules/{ruleId}/disable")
@@ -767,11 +912,7 @@ public class AnnualBankReviewController {
   public String retrospectiveRule(
       @PathVariable long profileId,
       @PathVariable int year,
-      @RequestParam long categoryId,
-      @RequestParam(required = false) String account,
-      @RequestParam(required = false) String title,
-      @RequestParam(required = false) BankSpendingReview.Treatment treatment,
-      @RequestParam(required = false) BigDecimal minimum,
+      @ModelAttribute BankSpendingReview.RuleForm rule,
       @RequestParam(required = false) String revision,
       @RequestParam(defaultValue = "false") boolean remember,
       @RequestParam(required = false) Long planId,
@@ -779,26 +920,13 @@ public class AnnualBankReviewController {
       RedirectAttributes redirect) {
     checkWrite(profileId, authentication);
     var period = reviewYear(year);
+    redirect.addFlashAttribute("ruleDraft", rule);
     try {
-      if (treatment == null)
-        throw new IllegalArgumentException("Choose a treatment for retrospective rules");
-      var draft =
-          spendingReview.draftRule(
-              profileId,
-              categoryId,
-              account,
-              title,
-              treatment,
-              minimum,
-              portfolio(profileId).localCurrency().name());
+      var draft = spendingReview.draftRule(profileId, rule);
       var allRows = rows(profileId);
+      var saved = decisions(profileId);
       var report =
-          report(
-              year,
-              allRows,
-              decisions(profileId),
-              ledger.accounts(profileId),
-              coverage(profileId, period));
+          report(year, allRows, saved, ledger.accounts(profileId), coverage(profileId, period));
       var preview =
           BankSpendingReview.preview(
               profileId,
@@ -806,9 +934,11 @@ public class AnnualBankReviewController {
               draft,
               allRows,
               report,
+              saved,
               spendingReview.assignments(profileId),
               spendingReview.activeRules(profileId),
-              ownedAccountNumbers(profileId));
+              ownedAccountNumbers(profileId),
+              normalizationExclusions(profileId).keySet());
       if (revision == null) {
         redirect.addFlashAttribute("rulePreview", preview);
       } else if (!revision.equals(preview.revision())) {
@@ -816,13 +946,43 @@ public class AnnualBankReviewController {
         redirect.addFlashAttribute(
             "bankRuleError", "Matches changed. Check the refreshed preview before applying.");
       } else {
-        spendingReview.applyPreview(profileId, preview, remember);
+        spendingReview.applyPreview(profileId, preview, remember, authentication.getName());
         redirect.addFlashAttribute(
             "bankRuleNotice", "Rule applied to " + preview.matches().size() + " bookings");
       }
     } catch (IllegalArgumentException e) {
       TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
       redirect.addFlashAttribute("bankRuleError", e.getMessage());
+      redirect.addFlashAttribute("ruleDraft", rule);
+    }
+    return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
+  }
+
+  @PostMapping("/spending-rules/suggest")
+  public String suggestRule(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam(defaultValue = "") List<String> selected,
+      @RequestParam(required = false) Long planId,
+      Authentication authentication,
+      RedirectAttributes redirect) {
+    checkWrite(profileId, authentication);
+    reviewYear(year);
+    var rows = rows(profileId);
+    try {
+      var ids = Set.copyOf(selectedInYear(selected, bookingYears(rows), year));
+      var sample =
+          rows.stream()
+              .filter(row -> ids.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+              .toList();
+      redirect.addFlashAttribute("ruleDraft", BankSpendingReview.suggestRule(sample));
+      redirect.addFlashAttribute(
+          "bankRuleNotice",
+          "Rule draft from common selection. Review its conditions and choose outputs.");
+    } catch (IllegalArgumentException | ResponseStatusException e) {
+      redirect.addFlashAttribute(
+          "bankRuleError",
+          e instanceof ResponseStatusException failure ? failure.getReason() : e.getMessage());
     }
     return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
   }
@@ -858,6 +1018,8 @@ public class AnnualBankReviewController {
       @RequestParam(defaultValue = "") List<String> selected,
       @RequestParam(defaultValue = "") String classification,
       @RequestParam(required = false) String related,
+      @RequestParam(required = false) Long classificationRentalAssetId,
+      @RequestParam(required = false) FundingPurpose classificationFundingPurpose,
       @RequestParam(defaultValue = "false") boolean saveAssignment,
       @RequestParam(required = false) Long categoryId,
       @RequestParam(required = false) BankSpendingReview.Treatment treatment,
@@ -876,7 +1038,16 @@ public class AnnualBankReviewController {
         throw new IllegalArgumentException("Choose a classification or select Save spending link");
       }
       if (!classification.isBlank()) {
-        classify(profileId, year, selected, classification, related, planId, authentication);
+        classify(
+            profileId,
+            year,
+            selected,
+            classification,
+            related,
+            planId,
+            authentication,
+            classificationRentalAssetId,
+            classificationFundingPurpose);
       }
       if (saveAssignment) {
         assignSpending(profileId, year, selected, categoryId, treatment, planId, authentication);
@@ -941,6 +1112,20 @@ public class AnnualBankReviewController {
       @RequestParam(required = false) String related,
       @RequestParam(required = false) Long planId,
       Authentication authentication) {
+    return classify(
+        profileId, year, selected, classification, related, planId, authentication, null, null);
+  }
+
+  private String classify(
+      long profileId,
+      int year,
+      List<String> selected,
+      String classification,
+      String related,
+      Long planId,
+      Authentication authentication,
+      Long rentalAssetId,
+      FundingPurpose purpose) {
     checkWrite(profileId, authentication);
     var allRows = rows(profileId);
     var owned = bookingYears(allRows);
@@ -951,6 +1136,22 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (Kind.ESTIMATED_WITHDRAWAL.name().equals(classification)
+        || ids.stream()
+            .map(savedDecisions::get)
+            .anyMatch(
+                decision -> decision != null && decision.kind() == Kind.ESTIMATED_WITHDRAWAL)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Use an audited manifest to confirm or replace a withdrawal estimate");
+    }
+    if (ids.stream()
+        .map(savedDecisions::get)
+        .anyMatch(decision -> decision != null && decision.kind() == Kind.COMPENSATION)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Confirmed compensation groups cannot be changed one row at a time");
+    }
     if (classification.equals("RESET")) {
       checkLinkedOriginals(ids, savedDecisions);
       for (EntryId id : ids) {
@@ -968,7 +1169,16 @@ public class AnnualBankReviewController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown review classification");
     }
     boolean adjustment = kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL;
+    if (kind.rental() != (rentalAssetId != null)
+        || (kind == Kind.BUSINESS_FUNDING) != (purpose != null)
+        || (rentalAssetId != null
+            && !BankReviewEvidence.rentalAvailable(jdbc, profileId, rentalAssetId))) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Select a portfolio rental holding or business funding purpose for the matching classification");
+    }
     if (kind == Kind.OWNED_TRANSFER
+        || kind == Kind.COMPENSATION
         || adjustment != (original != null)
         || (adjustment && ids.size() != 1)) {
       throw new ResponseStatusException(
@@ -976,14 +1186,21 @@ public class AnnualBankReviewController {
     }
     if (kind != Kind.SPENDING) checkLinkedOriginals(ids, savedDecisions);
     var projected = new HashMap<>(savedDecisions);
-    ids.forEach(id -> projected.put(id, new Decision(kind, original)));
+    ids.forEach(
+        id -> projected.put(id, new Decision(kind, original, List.of(), rentalAssetId, purpose)));
     var accounts = ledger.accounts(profileId);
     var coverage = coverage(profileId, reviewYear(year));
-    if (kind == Kind.SPENDING
+    if ((kind == Kind.SPENDING
+            || kind.rental()
+            || kind == Kind.BUSINESS_FUNDING
+            || kind == Kind.CASH_WITHDRAWAL)
         && report(year, allRows, savedDecisions, accounts, coverage).bookings().stream()
             .anyMatch(row -> ids.contains(row.entry().id()) && row.kind() == Kind.OWNED_TRANSFER)) {
       throw new ResponseStatusException(
-          HttpStatus.BAD_REQUEST, "Matched owned transfers are not spending");
+          HttpStatus.BAD_REQUEST,
+          kind == Kind.SPENDING
+              ? "Matched owned transfers are not spending"
+              : "Matched owned transfers cannot be reclassified individually");
     }
     var effective = report(year, allRows, projected, accounts, coverage);
     if (effective.bookings().stream()
@@ -997,30 +1214,17 @@ public class AnnualBankReviewController {
     }
     if (adjustment
         && report(year, allRows, savedDecisions, accounts, coverage)
-            .adjustmentOriginals()
+            .adjustmentAllocations()
             .keySet()
             .stream()
             .anyMatch(
-                id -> !ids.contains(id) && !effective.adjustmentOriginals().containsKey(id))) {
+                id -> !ids.contains(id) && !effective.adjustmentAllocations().containsKey(id))) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
           "This would invalidate an existing adjustment. Review the other linked bookings first.");
     }
     for (EntryId id : ids) {
-      jdbc.update(
-          """
-          INSERT INTO investory.bank_review_decision
-              (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
-              related_statement_id = excluded.related_statement_id,
-              related_source_ordinal = excluded.related_source_ordinal
-          """,
-          id.statementId(),
-          id.sourceOrdinal(),
-          kind.name(),
-          original == null ? null : original.statementId(),
-          original == null ? null : original.sourceOrdinal());
+      BankReviewEvidence.saveDecision(jdbc, id, projected.get(id));
     }
     return spendingRedirect(profileId, year, planId);
   }
@@ -1066,18 +1270,7 @@ public class AnnualBankReviewController {
     var affected = ids;
     if (!excluded) {
       var report = report(profileId, year, coverage(profileId, reviewYear(year)));
-      var families =
-          ids.stream()
-              .map(id -> report.adjustmentOriginals().getOrDefault(id, id))
-              .collect(Collectors.toSet());
-      var expanded = new java.util.LinkedHashSet<>(families);
-      report
-          .adjustmentOriginals()
-          .forEach(
-              (adjustment, original) -> {
-                if (families.contains(original)) expanded.add(adjustment);
-              });
-      affected = List.copyOf(expanded);
+      affected = List.copyOf(report.linkedBookings(Set.copyOf(ids)));
     }
     for (var id : affected) {
       if (excluded) {
@@ -1145,7 +1338,8 @@ public class AnnualBankReviewController {
         new StringBuilder(
             "month,currency,net_booked_cash,classified_income,spending_cash,refund_cash,estimated_allocation_cash,"
                 + "tax_cash,owned_transfer_cash,exceptional_cash,investment_funding_cash,fx_exchange_cash,"
-                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count,provisional\r\n");
+                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count,provisional,"
+                + "rental_receipt_cash,rental_cost_cash,business_funding_cash,withdrawal_cash\r\n");
     for (var month : report.monthlyBreakdowns()) {
       var amount = month.flows();
       csv.append(month.month()).append(',').append(month.currency()).append(',');
@@ -1164,7 +1358,13 @@ public class AnnualBankReviewController {
           amount.unclassifiedCash(),
           amount.unclassifiedCredits(),
           amount.unclassifiedDebits());
-      csv.append(amount.unclassifiedCount()).append(",true\r\n");
+      csv.append(amount.unclassifiedCount()).append(",true,");
+      appendFundingCash(
+          csv,
+          amount.rentalReceipts(),
+          amount.rentalCostCash(),
+          amount.businessFunding(),
+          amount.withdrawalCash());
     }
     return csvResponse("annual-bank-monthly-" + year, csv);
   }
@@ -1180,7 +1380,8 @@ public class AnnualBankReviewController {
                 + cashColumn
                 + ",classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional,"
                 + "owned_transfer_cash,exceptional_cash,investment_funding_cash,fx_exchange_cash,"
-                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count\r\n");
+                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count,"
+                + "rental_receipt_cash,rental_cost_cash,business_funding_cash,withdrawal_cash\r\n");
     new TreeMap<>(totals)
         .forEach(
             (currency, total) -> {
@@ -1207,13 +1408,29 @@ public class AnnualBankReviewController {
                   total.unclassifiedCash(),
                   total.unclassifiedCredits(),
                   total.unclassifiedDebits());
-              csv.append(total.unclassifiedCount()).append("\r\n");
+              csv.append(total.unclassifiedCount()).append(',');
+              appendFundingCash(
+                  csv,
+                  total.rentalReceipts(),
+                  total.rentalOperatingCosts().negate(),
+                  total.businessFunding(),
+                  total.cashWithdrawals().negate());
             });
     return csvResponse(filename, csv);
   }
 
   private static void appendAmounts(StringBuilder csv, BigDecimal... amounts) {
     for (BigDecimal amount : amounts) csv.append(amount.toPlainString()).append(',');
+  }
+
+  private static void appendFundingCash(
+      StringBuilder csv,
+      BigDecimal receipts,
+      BigDecimal costs,
+      BigDecimal businessFunding,
+      BigDecimal withdrawals) {
+    appendAmounts(csv, receipts, costs, businessFunding);
+    csv.append(withdrawals.toPlainString()).append("\r\n");
   }
 
   private static ResponseEntity<String> csvResponse(String filename, StringBuilder csv) {
@@ -1229,13 +1446,56 @@ public class AnnualBankReviewController {
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
   }
 
-  private static BigDecimal spending(NormalizedReview normalized) {
-    return normalized.totals() == null ? null : normalized.totals().spending();
+  static BigDecimal planningSpending(
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      java.util.function.Function<AnnualBankCashFlows.Entry, BigDecimal> convert) {
+    var spending = BigDecimal.ZERO;
+    try {
+      for (var booking : report.bookings()) {
+        if (booking.kind().estimated()) continue;
+        var amounts = report.spendingAmounts(booking);
+        var household =
+            amounts.keySet().stream()
+                .filter(
+                    id -> {
+                      var assignment = assignments.get(id);
+                      return assignment == null
+                          || assignment.treatment() != BankSpendingReview.Treatment.OUTSIDE_BUDGET;
+                    })
+                .toList();
+        if (household.isEmpty()) continue;
+        var converted = BankReviewEvidence.convertPortions(booking.entry(), amounts, convert);
+        for (var id : household) spending = spending.subtract(converted.get(id));
+      }
+      return spending;
+    } catch (CurrencyConversionUnavailableException e) {
+      return null;
+    }
+  }
+
+  private static boolean matchesScope(
+      ReviewScope scope,
+      ReviewRow row,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+    return anyAssignment(
+        row, report, assignments, assignment -> scope.includes(row.kind(), assignment));
+  }
+
+  private static boolean anyAssignment(
+      ReviewRow row,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      java.util.function.Predicate<BankSpendingReview.Assignment> condition) {
+    var split = report.adjustmentAllocations().get(parseId(row.key()));
+    return split == null
+        ? condition.test(row.assignment())
+        : split.keySet().stream().map(assignments::get).anyMatch(condition);
   }
 
   private static boolean hasEstimatedConsumption(AnnualBankCashFlows.Report report) {
-    return report.bookings().stream()
-        .anyMatch(booking -> booking.kind() == Kind.ESTIMATED_ALLOCATION);
+    return report.bookings().stream().anyMatch(booking -> booking.kind().estimated());
   }
 
   private NormalizedReview normalize(
@@ -1265,21 +1525,22 @@ public class AnnualBankReviewController {
       for (var booking : report.bookings()) {
         var entry = booking.entry();
         if (excluded.contains(entry.id())) continue;
-        var original =
-            switch (booking.kind()) {
-              case SPENDING -> entry.id();
-              case REFUND, REIMBURSEMENT, REVERSAL -> report.adjustmentOriginals().get(entry.id());
-              default -> null;
-            };
-        if (original == null) continue;
-        var assignment = assignments.get(original);
-        if (assignment == null
-            || assignment.categoryId() == null
-            || assignment.treatment() == null) {
-          missing++;
-        } else if (assignment.treatment() == BankSpendingReview.Treatment.RECURRING) {
-          recurring = recurring.subtract(convert(entry, CurrencyType.PLN));
-          included++;
+        if (booking.kind().estimated()) continue;
+        var amounts = report.spendingAmounts(booking);
+        Map<EntryId, BigDecimal> converted = null;
+        for (var original : amounts.keySet()) {
+          var assignment = assignments.get(original);
+          if (assignment == null || !assignment.complete()) {
+            missing++;
+          } else if (assignment.treatment() == BankSpendingReview.Treatment.RECURRING) {
+            if (converted == null) {
+              converted =
+                  BankReviewEvidence.convertPortions(
+                      entry, amounts, portion -> convert(portion, CurrencyType.PLN));
+            }
+            recurring = recurring.subtract(converted.get(original));
+            included++;
+          }
         }
       }
     } catch (CurrencyConversionUnavailableException e) {
@@ -1302,8 +1563,7 @@ public class AnnualBankReviewController {
   }
 
   private static void checkLinkedOriginals(List<EntryId> ids, Map<EntryId, Decision> decisions) {
-    if (decisions.values().stream()
-        .anyMatch(decision -> decision.related() != null && ids.contains(decision.related()))) {
+    if (decisions.values().stream().flatMap(Decision::originals).anyMatch(ids::contains)) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
           "Reset linked adjustment decisions before changing their original spending bookings.");
@@ -1347,24 +1607,23 @@ public class AnnualBankReviewController {
       AnnualBankCashFlows.Report report, Map<EntryId, NormalizationExclusion> manual) {
     var result = new LinkedHashMap<EntryId, NormalizationExclusion>();
     var effective = report.effectiveExclusions(manual.keySet());
-    var originals = report.adjustmentOriginals();
     var sources =
         manual.values().stream()
             .sorted(
                 java.util.Comparator.comparingLong(
                         (NormalizationExclusion value) -> value.id().statementId())
                     .thenComparingInt(value -> value.id().sourceOrdinal()))
-            .collect(
-                Collectors.groupingBy(value -> originals.getOrDefault(value.id(), value.id())));
+            .toList();
     report.bookings().stream()
         .map(row -> row.entry().id())
         .filter(effective::contains)
         .forEach(
             id -> {
               var selection = manual.get(id);
+              var family = report.linkedBookings(Set.of(id));
               var linked =
-                  sources.getOrDefault(originals.getOrDefault(id, id), List.of()).stream()
-                      .filter(value -> !id.equals(value.id()))
+                  sources.stream()
+                      .filter(value -> !id.equals(value.id()) && family.contains(value.id()))
                       .map(value -> new ExclusionSource(value.id(), value.reason()))
                       .toList();
               result.put(
@@ -1470,6 +1729,9 @@ public class AnnualBankReviewController {
     if (filter.spendingBucket() != null) url.queryParam("spendingBucket", filter.spendingBucket());
     if (filter.selectedScenario() != null)
       url.queryParam("selectedScenario", filter.selectedScenario());
+    if (filter.rentalAssetId() != null) url.queryParam("rentalAssetId", filter.rentalAssetId());
+    if (filter.fundingPurpose() != null) url.queryParam("fundingPurpose", filter.fundingPurpose());
+    if (filter.estimated() != null) url.queryParam("estimated", filter.estimated());
     return "redirect:"
         + url.fragment("bank-transaction-review").encode().buildAndExpand(queryText).toUriString();
   }
@@ -1501,7 +1763,8 @@ public class AnnualBankReviewController {
       long autoLinked,
       long automaticTransfers,
       int needsClassification,
-      long needsAssignment) {}
+      long needsAssignment,
+      int ruleConflicts) {}
 
   public enum ReviewScope {
     ALL("All"),
@@ -1520,11 +1783,7 @@ public class AnnualBankReviewController {
     }
 
     boolean includes(Kind kind, BankSpendingReview.Assignment assignment) {
-      boolean needsAssignment =
-          isSpending(kind)
-              && (assignment == null
-                  || assignment.categoryId() == null
-                  || assignment.treatment() == null);
+      boolean needsAssignment = isSpending(kind) && (assignment == null || !assignment.complete());
       return switch (this) {
         case ALL -> true;
         case NEEDS_CLASSIFICATION -> kind == Kind.REVIEW;
@@ -1538,15 +1797,26 @@ public class AnnualBankReviewController {
     ALL_SPENDING,
     RECURRING,
     ANNUAL_EXTRA,
+    OUTSIDE_BUDGET,
     UNASSIGNED
   }
 
   private static boolean isSpending(Kind kind) {
     return switch (kind) {
-      case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, ESTIMATED_ALLOCATION -> true;
+      case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL ->
+          true;
       default -> false;
     };
   }
+
+  public record ExternalRentalCashRow(
+      long holdingId,
+      LocalDate month,
+      String purpose,
+      BigDecimal amount,
+      CurrencyType currency,
+      String evidence,
+      String status) {}
 
   public record ReviewRow(
       String key,
@@ -1570,7 +1840,13 @@ public class AnnualBankReviewController {
       return switch (kind) {
         case REVIEW -> "Needs review";
         case OWNED_TRANSFER -> "Owned transfer";
+        case COMPENSATION -> "Compensating transfer";
         case ESTIMATED_ALLOCATION -> "Estimated allocation";
+        case RENTAL_RECEIPT -> "Rental receipt";
+        case RENTAL_COST -> "Rental operating cost";
+        case BUSINESS_FUNDING -> "Business funding proxy";
+        case CASH_WITHDRAWAL -> "Cash withdrawal";
+        case ESTIMATED_WITHDRAWAL -> "Cash withdrawal (estimated household spending)";
         default -> kind.name();
       };
     }
@@ -1587,7 +1863,10 @@ public class AnnualBankReviewController {
       ReviewScope scope,
       Long linkedCategoryId,
       SpendingBucket spendingBucket,
-      SimulationScenario selectedScenario) {
+      SimulationScenario selectedScenario,
+      Long rentalAssetId,
+      FundingPurpose fundingPurpose,
+      Boolean estimated) {
     public ReviewFilter(
         LocalDate from,
         LocalDate through,
@@ -1607,6 +1886,9 @@ public class AnnualBankReviewController {
           null,
           null,
           null,
+          null,
+          null,
+          null,
           null);
     }
 
@@ -1616,9 +1898,17 @@ public class AnnualBankReviewController {
       }
     }
 
+    boolean matchesContext(Decision decision) {
+      return (rentalAssetId == null
+              || decision != null && rentalAssetId.equals(decision.rentalAssetId()))
+          && (fundingPurpose == null
+              || decision != null && fundingPurpose == decision.fundingPurpose());
+    }
+
     boolean matchesClassification(ReviewRow row) {
       Kind effectiveKind = scope == null && Boolean.TRUE.equals(unresolved) ? Kind.REVIEW : kind;
-      return effectiveKind == null || row.kind() == effectiveKind;
+      return (effectiveKind == null || row.kind() == effectiveKind)
+          && (estimated == null || row.kind().estimated() == estimated);
     }
 
     boolean matchesSpending(Kind kind, BankSpendingReview.Assignment assignment) {
@@ -1628,8 +1918,7 @@ public class AnnualBankReviewController {
       }
       if (spendingBucket == null) return true;
       if (!isSpending(kind)) return false;
-      boolean assigned =
-          assignment != null && assignment.categoryId() != null && assignment.treatment() != null;
+      boolean assigned = assignment != null && assignment.complete();
       return switch (spendingBucket) {
         case ALL_SPENDING -> true;
         case UNASSIGNED -> !assigned;
@@ -1637,6 +1926,8 @@ public class AnnualBankReviewController {
             assigned && assignment.treatment() == BankSpendingReview.Treatment.RECURRING;
         case ANNUAL_EXTRA ->
             assigned && assignment.treatment() == BankSpendingReview.Treatment.ANNUAL_EXTRA;
+        case OUTSIDE_BUDGET ->
+            assigned && assignment.treatment() == BankSpendingReview.Treatment.OUTSIDE_BUDGET;
       };
     }
 

@@ -213,7 +213,15 @@ public class IncompleteBankReviewApprovals implements IncompleteBankReviewReader
 
   public record ExclusionSource(EntryId id, String reason) {}
 
-  public record BookingClassification(EntryId id, Kind kind, EntryId related) {}
+  public record BookingClassification(
+      EntryId id,
+      Kind kind,
+      EntryId related,
+      List<com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation> allocations) {
+    public BookingClassification {
+      allocations = allocations == null ? List.of() : List.copyOf(allocations);
+    }
+  }
 
   public record SpendingAssignment(
       EntryId id, Long categoryId, String categoryName, String treatment, Long ruleId) {}

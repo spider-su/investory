@@ -26,6 +26,15 @@ public interface RetirementAnnualCostGroupRepository
   @Query(
       value =
           """
+          SELECT name FROM investory.spending_category
+          WHERE portfolio_id = :portfolioId AND id = :categoryId
+          """,
+      nativeQuery = true)
+  Optional<String> findCategoryName(Long portfolioId, Long categoryId);
+
+  @Query(
+      value =
+          """
       SELECT g.id, g.name, g.monthly_amount AS "monthlyAmount", g.sort_order AS "sortOrder",
              g.category_id AS "categoryId", c.name AS "categoryName"
       FROM investory.retirement_annual_cost_groups g

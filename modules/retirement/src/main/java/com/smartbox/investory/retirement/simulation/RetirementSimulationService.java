@@ -76,7 +76,8 @@ public class RetirementSimulationService implements RetirementSimulation {
     var years = new java.util.ArrayList<SimulationYear>();
     Integer failureAge = null;
     BigDecimal firstShortfall = ZERO, totalUnfunded = ZERO;
-    BigDecimal spending = assumptions.annualSpending();
+    BigDecimal livingSpending = assumptions.annualLivingExpenses();
+    BigDecimal extrasSpending = assumptions.annualDiscretionaryExpenses();
     // Profile rental income is the frozen baseline for the explicit baseline year supplied by
     // the forward context. The simulator itself does not resolve calendar time.
     int yearsFromBaseline = Math.max(0, assumptions.startYear() - baselineYear);
@@ -95,12 +96,17 @@ public class RetirementSimulationService implements RetirementSimulation {
       BigDecimal recurringFraction =
           age == assumptions.currentAge() ? firstYearRecurringFraction : BigDecimal.ONE;
       boolean retired = age >= assumptions.retirementAge();
-      BigDecimal costs =
-          retired
-              ? spending
-                  .multiply(assumptions.expenseProfileFactorForCalendarYear(year))
-                  .multiply(recurringFraction)
-              : ZERO;
+      var budget = assumptions.calendarBudgets().get(year);
+      BigDecimal expenseFactor = assumptions.expenseProfileFactorForCalendarYear(year);
+      BigDecimal living =
+          budget != null && budget.recurring() != null
+              ? budget.recurring()
+              : livingSpending.multiply(expenseFactor);
+      BigDecimal extras =
+          budget != null && budget.extras() != null
+              ? budget.extras()
+              : extrasSpending.multiply(expenseFactor);
+      BigDecimal costs = retired ? living.add(extras).multiply(recurringFraction) : ZERO;
       BigDecimal employment =
           retired ? ZERO : assumptions.annualEmploymentIncome().multiply(recurringFraction);
       BigDecimal pension =
@@ -174,7 +180,11 @@ public class RetirementSimulationService implements RetirementSimulation {
       rental = rental.multiply(BigDecimal.ONE.add(effective.rentalIncomeGrowthRate()));
       if (result.realEstateSaleProceeds().signum() > 0)
         rental = rental.multiply(new BigDecimal("0.80"));
-      if (retired) spending = spending.multiply(BigDecimal.ONE.add(effective.spendingGrowthRate()));
+      if (retired) {
+        BigDecimal growth = BigDecimal.ONE.add(effective.spendingGrowthRate());
+        livingSpending = livingSpending.multiply(growth);
+        extrasSpending = extrasSpending.multiply(growth);
+      }
       if (firstYearOnly) break;
     }
     return new SimulationResult(

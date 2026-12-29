@@ -2,8 +2,10 @@ package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.MBankStatementParser;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Report;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.SpendingBudget;
@@ -18,6 +20,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -111,18 +114,31 @@ public final class BankSpendingReview {
   List<Rule> activeRules(long portfolioId) {
     return jdbc.query(
         """
-        SELECT id, category_id, account_match, title_match, treatment, minimum_amount, currency
+        SELECT *
         FROM investory.bank_spending_rule WHERE portfolio_id = ? AND active ORDER BY id
         """,
         (rs, index) ->
             new Rule(
                 rs.getLong("id"),
-                rs.getLong("category_id"),
+                rs.getObject("category_id", Long.class),
                 rs.getString("account_match"),
                 rs.getString("title_match"),
                 treatment(rs.getString("treatment")),
                 rs.getBigDecimal("minimum_amount"),
-                rs.getString("currency")),
+                rs.getString("currency"),
+                new Conditions(
+                    Direction.valueOf(rs.getString("direction")),
+                    rs.getObject("source_account_id", Long.class),
+                    rs.getString("counterparty_match"),
+                    MatchMode.valueOf(rs.getString("counterparty_mode")),
+                    MatchMode.valueOf(rs.getString("title_mode")),
+                    rs.getBoolean("normalized_merchant"),
+                    rs.getString("operation_match"),
+                    MatchMode.valueOf(rs.getString("operation_mode")),
+                    canonicalAmount(rs.getBigDecimal("maximum_amount"))),
+                enumValue(rs.getString("economic_kind"), Kind.class),
+                rs.getObject("rental_asset_id", Long.class),
+                enumValue(rs.getString("funding_purpose"), FundingPurpose.class)),
         portfolioId);
   }
 
@@ -134,64 +150,139 @@ public final class BankSpendingReview {
       Treatment treatment,
       BigDecimal minimum,
       String currency) {
-    var draft = draftRule(portfolioId, categoryId, account, title, treatment, minimum, currency);
+    createRule(
+        portfolioId,
+        new RuleForm(
+            categoryId,
+            account,
+            title,
+            treatment,
+            minimum,
+            minimum == null ? null : currency,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null));
+  }
+
+  void createRule(long portfolioId, RuleForm form) {
+    var draft = draftRule(portfolioId, form);
     var active = activeRules(portfolioId);
     if (active.stream().anyMatch(rule -> sameRule(rule, draft))) return;
-    if (hasRuleConflict(active, draft)) {
-      throw new IllegalArgumentException(
-          "This rule overlaps an active import rule. Disable it or narrow this rule before saving.");
-    }
     insertRule(portfolioId, draft, true);
   }
 
-  Rule draftRule(
-      long portfolioId,
-      long categoryId,
-      String account,
-      String title,
-      Treatment treatment,
-      BigDecimal minimum,
-      String currency) {
-    checkCategory(portfolioId, categoryId);
-    String accountMatch =
-        account == null || account.isBlank()
-            ? null
-            : MBankStatementParser.counterpartyAccount(account);
-    String titleMatch = normalizedTitle(title);
+  Rule draftRule(long portfolioId, RuleForm form) {
+    if (form.categoryId() != null) checkCategory(portfolioId, form.categoryId());
+    if (form.sourceAccountId() != null
+        && !Boolean.TRUE.equals(
+            jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM investory.bank_ledger_account WHERE profile_id = ? AND id = ?)",
+                Boolean.class,
+                portfolioId,
+                form.sourceAccountId()))) {
+      throw new IllegalArgumentException("Bank account is not available in this portfolio");
+    }
+    if (form.ruleRentalAssetId() != null
+        && !BankReviewEvidence.rentalAvailable(jdbc, portfolioId, form.ruleRentalAssetId())) {
+      throw new IllegalArgumentException("Rental holding is not available in this portfolio");
+    }
+    var accountMatch = normalizedAccount(form.account());
+    boolean merchantMode = Boolean.TRUE.equals(form.merchant());
+    var titleMatch = merchantMode ? merchant(form.title()) : normalizedTitle(form.title());
+    var counterpartyMatch = normalizedTitle(form.counterpartyName());
+    var operationMatch = normalizedTitle(form.operation());
+    var currency = normalizedTitle(form.currency());
+    if (currency != null) {
+      currency = currency.toUpperCase(Locale.ROOT);
+      if (!Boolean.TRUE.equals(
+          jdbc.queryForObject(
+              "SELECT EXISTS (SELECT 1 FROM investory.currencies WHERE id = ?)",
+              Boolean.class,
+              currency))) {
+        throw new IllegalArgumentException("Choose a supported booking currency");
+      }
+    }
     if (accountMatch != null
         && !accountMatch.matches("[0-9]{26}|[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}")) {
       throw new IllegalArgumentException("Use a valid counterparty account number");
     }
-    if (titleMatch != null && titleMatch.length() > 500) {
-      throw new IllegalArgumentException("Use up to 500 characters for a rule title");
+    if (java.util.stream.Stream.of(titleMatch, counterpartyMatch, operationMatch)
+        .anyMatch(value -> value != null && value.length() > 500)) {
+      throw new IllegalArgumentException("Use up to 500 characters per rule text condition");
     }
-    if (accountMatch == null && titleMatch == null) {
-      throw new IllegalArgumentException("Enter an account number, an exact title, or both");
+    if (accountMatch == null
+        && titleMatch == null
+        && counterpartyMatch == null
+        && operationMatch == null
+        && form.sourceAccountId() == null
+        && currency == null
+        && (form.direction() == null || form.direction() == Direction.EITHER)) {
+      throw new IllegalArgumentException("Enter at least one match condition");
     }
-    if (treatment != null && (accountMatch == null || titleMatch == null)) {
-      throw new IllegalArgumentException("A treatment rule requires both account and exact title");
+    if (form.categoryId() == null
+        && form.treatment() == null
+        && form.economicKind() == null
+        && form.ruleRentalAssetId() == null
+        && form.ruleFundingPurpose() == null) {
+      throw new IllegalArgumentException("Choose at least one rule output");
     }
-    if ((treatment == Treatment.ANNUAL_EXTRA && minimum == null)
-        || (minimum != null && minimum.signum() <= 0)) {
+    if (form.economicKind() != null && !RULE_KINDS.contains(form.economicKind())) {
+      throw new IllegalArgumentException("This classification requires individual review");
+    }
+    var minimum = canonicalAmount(form.minimum());
+    var maximum = canonicalAmount(form.maximum());
+    if ((minimum != null && minimum.signum() <= 0)
+        || (maximum != null && maximum.signum() <= 0)
+        || (minimum != null && maximum != null && minimum.compareTo(maximum) > 0)
+        || ((minimum != null || maximum != null) && currency == null)) {
       throw new IllegalArgumentException(
-          "Enter a positive minimum amount for an annual-extra rule");
+          "Use positive ordered amount bounds and select the booking currency");
     }
     return new Rule(
         0,
-        categoryId,
+        form.categoryId(),
         accountMatch,
         titleMatch,
-        treatment,
+        form.treatment(),
         minimum,
-        minimum == null ? null : currency);
+        currency,
+        new Conditions(
+            coalesce(form.direction(), Direction.OUTGOING),
+            form.sourceAccountId(),
+            counterpartyMatch,
+            coalesce(form.counterpartyMode(), MatchMode.EXACT),
+            coalesce(form.titleMode(), MatchMode.EXACT),
+            merchantMode,
+            operationMatch,
+            coalesce(form.operationMode(), MatchMode.EXACT),
+            maximum),
+        form.economicKind(),
+        form.ruleRentalAssetId(),
+        form.ruleFundingPurpose());
+  }
+
+  private static BigDecimal canonicalAmount(BigDecimal amount) {
+    return amount == null ? null : amount.stripTrailingZeros();
   }
 
   private long insertRule(long portfolioId, Rule rule, boolean active) {
+    var c = rule.conditions();
     return jdbc.queryForObject(
         """
         INSERT INTO investory.bank_spending_rule
-            (portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+            (portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency, active,
+             direction, source_account_id, counterparty_match, counterparty_mode, title_mode, normalized_merchant,
+             operation_match, operation_mode, maximum_amount, economic_kind, rental_asset_id, funding_purpose)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
         """,
         Long.class,
         portfolioId,
@@ -201,7 +292,19 @@ public final class BankSpendingReview {
         name(rule.treatment()),
         rule.minimum(),
         rule.currency(),
-        active);
+        active,
+        c.direction().name(),
+        c.sourceAccountId(),
+        c.counterparty(),
+        c.counterpartyMode().name(),
+        c.titleMode().name(),
+        c.merchant(),
+        c.operation(),
+        c.operationMode().name(),
+        c.maximum(),
+        name(rule.kind()),
+        rule.rentalAssetId(),
+        name(rule.fundingPurpose()));
   }
 
   static RulePreview preview(
@@ -210,78 +313,84 @@ public final class BankSpendingReview {
       Rule draft,
       List<LedgerTransaction> rows,
       Report report,
+      Map<EntryId, Decision> decisions,
       Map<EntryId, Assignment> assignments,
       List<Rule> active,
-      Set<String> owned) {
-    var spending =
-        report.bookings().stream()
-            .filter(row -> row.kind() == Kind.SPENDING)
-            .map(row -> row.entry().id())
-            .collect(Collectors.toSet());
+      Set<String> owned,
+      Set<EntryId> excluded) {
+    var kinds = bookingKinds(report);
+    var protectedIds = protectedIds(decisions, excluded);
     var matches = new ArrayList<EntryId>();
+    var details = new ArrayList<PreviewRow>();
     var totals = new TreeMap<String, BigDecimal>();
     int conflicts = 0;
-    boolean futureConflict = hasRuleConflict(active, draft);
+    var candidates =
+        new ArrayList<>(active.stream().filter(rule -> !sameRule(rule, draft)).toList());
+    candidates.add(draft);
     for (var row : rows) {
       var tx = row.transaction();
-      if (tx.bookingDate().getYear() != year
-          || match(
-                  List.of(draft),
-                  Set.of(),
-                  tx.counterpartyAccount(),
-                  row.title(),
-                  tx.amount(),
-                  tx.currency())
-              == null) continue;
+      var facts = RuleFacts.from(row);
+      if (tx.bookingDate().getYear() != year || !matches(draft, facts)) continue;
       var id = new EntryId(row.statementId(), row.sourceOrdinal());
-      boolean activeMatch =
-          active.stream()
-              .filter(rule -> !sameRule(rule, draft))
-              .anyMatch(
-                  rule ->
-                      match(
-                              List.of(rule),
-                              owned,
-                              tx.counterpartyAccount(),
-                              row.title(),
-                              tx.amount(),
-                              tx.currency())
-                          != null);
-      if (!spending.contains(id)
-          || assignments.containsKey(id)
-          || activeMatch
-          || (tx.counterpartyAccount() != null && owned.contains(tx.counterpartyAccount()))) {
-        conflicts++;
-        continue;
+      var currentKind = kinds.getOrDefault(id, Kind.REVIEW);
+      var currentDecision = decisions.get(id);
+      var currentAssignment = assignments.get(id);
+      var resolution = resolve(candidates, facts);
+      var effect =
+          eligible(
+              draft,
+              facts,
+              currentKind,
+              currentDecision,
+              currentAssignment,
+              protectedIds.contains(id) || owned(facts, owned),
+              true);
+      String status;
+      if (!resolution.conflicts().isEmpty()) {
+        status =
+            "Conflicting rules " + resolution.conflicts().stream().filter(n -> n != 0).toList();
+      } else if (!resolution.ruleIds().contains(0L)) {
+        status = "More specific active rule " + resolution.ruleIds();
+      } else if (resolution.ruleIds().size() > 1
+          && !eligible(
+              resolution.winner(),
+              facts,
+              currentKind,
+              currentDecision,
+              currentAssignment,
+              protectedIds.contains(id) || owned(facts, owned),
+              true)) {
+        status = "Combined rule outputs cannot apply to this booking";
+      } else if (!effect) {
+        status = "Protected decision, relationship, or incompatible output";
+      } else {
+        status = "Eligible";
+        matches.add(id);
+        totals.merge(tx.currency(), tx.amount().abs(), BigDecimal::add);
       }
-      matches.add(id);
-      totals.merge(tx.currency(), tx.amount().negate(), BigDecimal::add);
+      if (!"Eligible".equals(status)) {
+        conflicts++;
+      }
+      details.add(
+          new PreviewRow(
+              id.statementId() + ":" + id.sourceOrdinal(),
+              tx.bookingDate(),
+              row.title(),
+              tx.amount(),
+              tx.currency(),
+              currentKind,
+              currentDecision,
+              currentAssignment,
+              status));
     }
-    matches.sort(
-        java.util.Comparator.comparingLong(EntryId::statementId)
-            .thenComparingInt(EntryId::sourceOrdinal));
-    String snapshot =
-        portfolioId
-            + "|"
-            + year
-            + "|"
-            + draft
-            + "|"
-            + matches
-            + "|"
-            + totals
-            + "|"
-            + conflicts
-            + "|"
-            + futureConflict;
-    // This is a stale-preview check, not an authorization token.
-    String revision = previewRevision(snapshot);
+    String revision =
+        previewRevision(portfolioId + "|" + year + "|" + draft + "|" + details + "|" + active);
     return new RulePreview(
         draft,
         List.copyOf(matches),
         java.util.Collections.unmodifiableMap(totals),
         conflicts,
-        futureConflict,
+        List.copyOf(details),
         revision);
   }
 
@@ -296,59 +405,29 @@ public final class BankSpendingReview {
     }
   }
 
-  void applyPreview(long portfolioId, RulePreview preview, boolean remember) {
+  void applyPreview(long portfolioId, RulePreview preview, boolean remember, String actor) {
     if (preview.matches().isEmpty()) return;
     Rule draft = preview.rule();
     var active = activeRules(portfolioId);
     var identical = active.stream().filter(rule -> sameRule(rule, draft)).findFirst();
-    if (remember && preview.futureConflict()) {
-      throw new IllegalArgumentException(
-          "Conflicting import rules must be resolved before remembering this rule");
-    }
     long ruleId = identical.map(Rule::id).orElseGet(() -> insertRule(portfolioId, draft, remember));
-    jdbc.batchUpdate(
-        """
-        INSERT INTO investory.bank_spending_assignment
-            (statement_id, source_ordinal, portfolio_id, category_id, treatment, rule_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        preview.matches(),
-        500,
-        (ps, entry) -> {
-          ps.setLong(1, entry.statementId());
-          ps.setInt(2, entry.sourceOrdinal());
-          ps.setLong(3, portfolioId);
-          ps.setLong(4, draft.categoryId());
-          ps.setString(5, draft.treatment().name());
-          ps.setLong(6, ruleId);
-        });
+    for (var id : preview.matches()) {
+      apply(portfolioId, id, draft, ruleId);
+      audit(portfolioId, id, List.of(ruleId), "APPLIED", actor, preview.revision());
+    }
   }
 
   private static boolean sameRule(Rule left, Rule right) {
-    return left.categoryId() == right.categoryId()
+    return Objects.equals(left.categoryId(), right.categoryId())
         && Objects.equals(left.account(), right.account())
         && Objects.equals(left.title(), right.title())
         && left.treatment() == right.treatment()
         && Objects.equals(left.currency(), right.currency())
-        && (left.minimum() == null
-            ? right.minimum() == null
-            : right.minimum() != null && left.minimum().compareTo(right.minimum()) == 0);
-  }
-
-  private static boolean hasRuleConflict(List<Rule> active, Rule draft) {
-    return active.stream()
-        .anyMatch(
-            rule ->
-                !sameRule(rule, draft)
-                    && (rule.account() == null
-                        || draft.account() == null
-                        || rule.account().equals(draft.account()))
-                    && (rule.title() == null
-                        || draft.title() == null
-                        || rule.title().equals(draft.title()))
-                    && (rule.currency() == null
-                        || draft.currency() == null
-                        || rule.currency().equals(draft.currency())));
+        && Objects.equals(canonicalAmount(left.minimum()), canonicalAmount(right.minimum()))
+        && left.conditions().equals(right.conditions())
+        && left.kind() == right.kind()
+        && Objects.equals(left.rentalAssetId(), right.rentalAssetId())
+        && left.fundingPurpose() == right.fundingPurpose();
   }
 
   boolean disableRule(long portfolioId, long ruleId) {
@@ -359,51 +438,220 @@ public final class BankSpendingReview {
         != 0;
   }
 
-  void applyRules(long portfolioId, long statementId, Set<String> ownedAccounts) {
+  int applyRules(
+      long portfolioId,
+      long statementId,
+      List<LedgerTransaction> rows,
+      Map<EntryId, Kind> kinds,
+      Map<EntryId, Decision> decisions,
+      Set<String> ownedAccounts,
+      Set<EntryId> excluded,
+      String actor) {
     var rules = activeRules(portfolioId);
-    if (rules.isEmpty()) return;
-    var bookings =
-        jdbc.query(
-            """
-        SELECT t.source_ordinal, t.counterparty_account, t.title, t.signed_amount, a.currency
-        FROM investory.bank_ledger_transaction t
-        JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
-        JOIN investory.bank_ledger_account a ON a.id = s.account_id
-        WHERE a.profile_id = ? AND t.statement_id = ? AND t.signed_amount < 0
+    if (rules.isEmpty()) return 0;
+    var assignments = assignments(portfolioId);
+    var protectedIds = protectedIds(decisions, excluded);
+    int conflicts = 0;
+    for (var row : rows) {
+      if (row.statementId() != statementId) continue;
+      var id = new EntryId(statementId, row.sourceOrdinal());
+      var facts = RuleFacts.from(row);
+      var current = kinds.getOrDefault(id, Kind.REVIEW);
+      if (protectedIds.contains(id)
+          || owned(facts, ownedAccounts)
+          || decisions.containsKey(id)
+          || assignments.containsKey(id)
+          || current != Kind.REVIEW) {
+        continue;
+      }
+      var resolution = resolve(rules, facts);
+      if (resolution.ruleIds().isEmpty()) continue;
+      if (resolution.winner() == null
+          || !eligible(resolution.winner(), facts, current, null, null, false, false)) {
+        audit(portfolioId, id, resolution.ruleIds(), "CONFLICT", actor, null);
+        conflicts++;
+      } else {
+        apply(portfolioId, id, resolution.winner(), resolution.winner().id());
+        audit(portfolioId, id, resolution.ruleIds(), "APPLIED", actor, null);
+      }
+    }
+    return conflicts;
+  }
+
+  static Map<EntryId, Kind> bookingKinds(Report report) {
+    return report.bookings().stream()
+        .collect(Collectors.toMap(row -> row.entry().id(), row -> row.kind()));
+  }
+
+  static RuleForm suggestRule(List<LedgerTransaction> rows) {
+    if (rows.isEmpty()) throw new IllegalArgumentException("Select at least one booking");
+    var facts = rows.stream().map(RuleFacts::from).toList();
+    var party = common(facts, row -> normalizedTitle(row.counterparty()));
+    var account = common(facts, row -> normalizedAccount(row.account()));
+    if (account != null && !account.matches("[0-9]{26}|[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}")) {
+      account = null;
+    }
+    var title = common(facts, row -> normalizedTitle(row.title()));
+    boolean useMerchant = title == null;
+    if (useMerchant) title = common(facts, row -> merchant(row.title()));
+    var operation = common(facts, row -> normalizedTitle(row.operation()));
+    if (party == null && account == null && title == null && operation == null) {
+      throw new IllegalArgumentException(
+          "The selected bookings have no common counterparty, title or operation");
+    }
+    var direction =
+        common(facts, row -> row.amount().signum() < 0 ? Direction.OUTGOING : Direction.INCOMING);
+    return new RuleForm(
+        null,
+        account,
+        title,
+        null,
+        null,
+        common(facts, RuleFacts::currency),
+        coalesce(direction, Direction.EITHER),
+        common(facts, RuleFacts::accountId),
+        party,
+        MatchMode.EXACT,
+        MatchMode.EXACT,
+        useMerchant && title != null,
+        operation,
+        MatchMode.EXACT,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  private static <T> T common(List<RuleFacts> facts, Function<RuleFacts, T> field) {
+    var first = field.apply(facts.getFirst());
+    return first != null && facts.stream().allMatch(row -> first.equals(field.apply(row)))
+        ? first
+        : null;
+  }
+
+  private static Set<EntryId> protectedIds(
+      Map<EntryId, Decision> decisions, Set<EntryId> excluded) {
+    var result = new java.util.HashSet<>(excluded);
+    decisions.values().forEach(decision -> decision.originals().forEach(result::add));
+    return result;
+  }
+
+  private static boolean owned(RuleFacts facts, Set<String> owned) {
+    var account = normalizedAccount(facts.account());
+    return account != null && owned.contains(account);
+  }
+
+  private static boolean eligible(
+      Rule rule,
+      RuleFacts facts,
+      Kind current,
+      Decision decision,
+      Assignment assignment,
+      boolean protectedBooking,
+      boolean historical) {
+    if (protectedBooking
+        || assignment != null
+        || (current != Kind.REVIEW && current != Kind.SPENDING)) {
+      return false;
+    }
+    boolean changesDecision =
+        rule.kind() != null || rule.rentalAssetId() != null || rule.fundingPurpose() != null;
+    boolean linksSpending = rule.categoryId() != null || rule.treatment() != null;
+    if (changesDecision && decision != null) return false;
+    var proposed = coalesce(rule.kind(), current);
+    if (proposed.rental() != (rule.rentalAssetId() != null)
+        || (proposed == Kind.BUSINESS_FUNDING) != (rule.fundingPurpose() != null)) return false;
+    if (linksSpending
+        && (facts.amount().signum() >= 0
+            || (proposed != Kind.SPENDING && (historical || proposed != Kind.REVIEW))))
+      return false;
+    return switch (proposed) {
+      case SPENDING, CASH_WITHDRAWAL, RENTAL_COST -> facts.amount().signum() < 0;
+      case INCOME, RENTAL_RECEIPT, BUSINESS_FUNDING -> facts.amount().signum() > 0;
+      default -> true;
+    };
+  }
+
+  private void apply(long portfolioId, EntryId id, Rule rule, long ruleId) {
+    if (rule.kind() != null) {
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_review_decision
+              (statement_id, source_ordinal, kind, rental_asset_id, funding_purpose, spending_rule_id)
+          VALUES (?, ?, ?, ?, ?, ?)
+          """,
+          id.statementId(),
+          id.sourceOrdinal(),
+          rule.kind().name(),
+          rule.rentalAssetId(),
+          name(rule.fundingPurpose()),
+          ruleId);
+    }
+    if (rule.categoryId() != null || rule.treatment() != null) {
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_spending_assignment
+              (statement_id, source_ordinal, portfolio_id, category_id, treatment, rule_id)
+          VALUES (?, ?, ?, ?, ?, ?)
+          """,
+          id.statementId(),
+          id.sourceOrdinal(),
+          portfolioId,
+          rule.categoryId(),
+          name(rule.treatment()),
+          ruleId);
+    }
+  }
+
+  private void audit(
+      long portfolioId,
+      EntryId id,
+      List<Long> rules,
+      String outcome,
+      String actor,
+      String revision) {
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_spending_rule_application
+            (portfolio_id, statement_id, source_ordinal, rule_ids, outcome, actor, revision)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        portfolioId,
+        id.statementId(),
+        id.sourceOrdinal(),
+        rules.toString(),
+        outcome,
+        actor,
+        revision);
+  }
+
+  Map<String, String> importRuleConflicts(long portfolioId, int year) {
+    return jdbc.query(
+        """
+        SELECT DISTINCT ON (e.statement_id, e.source_ordinal) e.statement_id, e.source_ordinal, e.rule_ids
+        FROM investory.bank_spending_rule_application e
+        JOIN investory.bank_ledger_transaction t USING (statement_id, source_ordinal)
+        WHERE e.portfolio_id = ? AND t.booking_date BETWEEN ? AND ? AND e.outcome = 'CONFLICT'
+        AND NOT EXISTS (
+            SELECT 1 FROM investory.bank_spending_rule_application a
+            WHERE a.statement_id = e.statement_id AND a.source_ordinal = e.source_ordinal
+            AND a.id > e.id AND a.outcome = 'APPLIED')
         AND NOT EXISTS (
             SELECT 1 FROM investory.bank_review_decision d
-            WHERE d.statement_id = t.statement_id AND d.source_ordinal = t.source_ordinal)
+            WHERE d.statement_id = e.statement_id AND d.source_ordinal = e.source_ordinal)
+        AND NOT EXISTS (
+            SELECT 1 FROM investory.bank_spending_assignment a
+            WHERE a.statement_id = e.statement_id AND a.source_ordinal = e.source_ordinal)
+        ORDER BY e.statement_id, e.source_ordinal, e.id DESC
         """,
-            (rs, index) ->
-                new Candidate(
-                    rs.getInt("source_ordinal"),
-                    match(
-                        rules,
-                        ownedAccounts,
-                        rs.getString("counterparty_account"),
-                        rs.getString("title"),
-                        rs.getBigDecimal("signed_amount"),
-                        rs.getString("currency"))),
-            portfolioId,
-            statementId);
-    var matches = bookings.stream().filter(booking -> booking.rule() != null).toList();
-    if (matches.isEmpty()) return;
-    jdbc.batchUpdate(
-        """
-        INSERT INTO investory.bank_spending_assignment
-            (statement_id, source_ordinal, portfolio_id, category_id, treatment, rule_id)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (statement_id, source_ordinal) DO NOTHING
-        """,
-        matches,
-        500,
-        (ps, booking) -> {
-          ps.setLong(1, statementId);
-          ps.setInt(2, booking.ordinal());
-          ps.setLong(3, portfolioId);
-          ps.setLong(4, booking.rule().categoryId());
-          ps.setString(5, name(booking.rule().treatment()));
-          ps.setLong(6, booking.rule().id());
-        });
+        rs -> {
+          var result = new HashMap<String, String>();
+          while (rs.next()) result.put(rs.getLong(1) + ":" + rs.getInt(2), rs.getString(3));
+          return result;
+        },
+        portfolioId,
+        LocalDate.of(year, 1, 1),
+        LocalDate.of(year, 12, 31));
   }
 
   static Rule match(
@@ -413,23 +661,120 @@ public final class BankSpendingReview {
       String title,
       BigDecimal signedAmount,
       String currency) {
-    if (signedAmount.signum() >= 0 || (account != null && ownedAccounts.contains(account))) {
-      return null;
-    }
-    String normalized = normalizedTitle(title);
-    Rule result = null;
-    for (var rule : rules) {
-      if (rule.account() != null && !rule.account().equals(account)
-          || rule.title() != null && !rule.title().equals(normalized)
-          || rule.minimum() != null
-              && (!rule.currency().equals(currency)
-                  || signedAmount.negate().compareTo(rule.minimum()) < 0)) {
-        continue;
+    var facts = new RuleFacts(0, account, null, title, null, signedAmount, currency);
+    return owned(facts, ownedAccounts) ? null : resolve(rules, facts).winner();
+  }
+
+  static Resolution resolve(List<Rule> rules, RuleFacts facts) {
+    var matching = rules.stream().filter(rule -> matches(rule, facts)).toList();
+    int specificity = matching.stream().mapToInt(BankSpendingReview::specificity).max().orElse(-1);
+    var best =
+        matching.stream()
+            .filter(rule -> specificity(rule) == specificity)
+            .sorted(Comparator.comparingLong(Rule::id))
+            .toList();
+    if (best.isEmpty()) return new Resolution(null, List.of(), List.of());
+    var ids = best.stream().map(Rule::id).toList();
+    var winner = best.getFirst();
+    for (var candidate : best.stream().skip(1).toList()) {
+      if (different(winner.categoryId(), candidate.categoryId())
+          || different(winner.treatment(), candidate.treatment())
+          || different(winner.kind(), candidate.kind())
+          || different(winner.rentalAssetId(), candidate.rentalAssetId())
+          || different(winner.fundingPurpose(), candidate.fundingPurpose())) {
+        return new Resolution(null, ids, ids);
       }
-      if (result != null) return null;
-      result = rule;
+      winner =
+          new Rule(
+              winner.id(),
+              coalesce(winner.categoryId(), candidate.categoryId()),
+              winner.account(),
+              winner.title(),
+              coalesce(winner.treatment(), candidate.treatment()),
+              winner.minimum(),
+              winner.currency(),
+              winner.conditions(),
+              coalesce(winner.kind(), candidate.kind()),
+              coalesce(winner.rentalAssetId(), candidate.rentalAssetId()),
+              coalesce(winner.fundingPurpose(), candidate.fundingPurpose()));
     }
-    return result;
+    return new Resolution(winner, ids, List.of());
+  }
+
+  private static boolean different(Object left, Object right) {
+    return left != null && right != null && !left.equals(right);
+  }
+
+  private static <T> T coalesce(T first, T second) {
+    return first == null ? second : first;
+  }
+
+  private static boolean matches(Rule rule, RuleFacts facts) {
+    var conditions = rule.conditions();
+    int sign = facts.amount().signum();
+    var magnitude = facts.amount().abs();
+    return sign != 0
+        && (conditions.direction() != Direction.OUTGOING || sign < 0)
+        && (conditions.direction() != Direction.INCOMING || sign > 0)
+        && (conditions.sourceAccountId() == null
+            || conditions.sourceAccountId() == facts.accountId())
+        && (rule.account() == null || rule.account().equals(normalizedAccount(facts.account())))
+        && textMatches(
+            conditions.counterparty(), facts.counterparty(), conditions.counterpartyMode())
+        && textMatches(
+            rule.title(),
+            conditions.merchant() ? merchant(facts.title()) : facts.title(),
+            conditions.titleMode())
+        && textMatches(conditions.operation(), facts.operation(), conditions.operationMode())
+        && (rule.currency() == null || rule.currency().equals(facts.currency()))
+        && (rule.minimum() == null || magnitude.compareTo(rule.minimum()) >= 0)
+        && (conditions.maximum() == null || magnitude.compareTo(conditions.maximum()) <= 0);
+  }
+
+  private static int specificity(Rule rule) {
+    var c = rule.conditions();
+    int predicates =
+        (rule.account() == null ? 0 : 1)
+            + (c.sourceAccountId() == null ? 0 : 1)
+            + (c.direction() == Direction.EITHER ? 0 : 1)
+            + (rule.currency() == null ? 0 : 1)
+            + (rule.minimum() == null && c.maximum() == null ? 0 : 1)
+            + (rule.title() == null ? 0 : 1)
+            + (c.counterparty() == null ? 0 : 1)
+            + (c.operation() == null ? 0 : 1);
+    return predicates * 10
+        + (rule.title() == null ? 0 : 2 - c.titleMode().ordinal())
+        + (c.counterparty() == null ? 0 : 2 - c.counterpartyMode().ordinal())
+        + (c.operation() == null ? 0 : 2 - c.operationMode().ordinal())
+        + (rule.minimum() != null && c.maximum() != null ? 1 : 0);
+  }
+
+  private static boolean textMatches(String condition, String value, MatchMode mode) {
+    if (condition == null) return true;
+    var expected = normalizedTitle(condition);
+    var actual = normalizedTitle(value);
+    if (expected == null || actual == null) return false;
+    return switch (mode) {
+      case EXACT -> actual.equals(expected);
+      case STARTS_WITH -> actual.startsWith(expected);
+      case CONTAINS -> actual.contains(expected);
+    };
+  }
+
+  private static String normalizedAccount(String value) {
+    var normalized = normalizedTitle(value);
+    return normalized == null ? null : MBankStatementParser.counterpartyAccount(normalized);
+  }
+
+  static String merchant(String value) {
+    var title = normalizedTitle(value);
+    if (title == null) return null;
+    title = title.replaceFirst(" (?:- )?(?:data|date)[: ]+\\d{4}-\\d{2}-\\d{2}$", "");
+    return switch (title) {
+      case "apple.com/bill", "itunes.com/bill" -> "apple.com/bill";
+      case "spotify ab", "spotify premium" -> "spotify";
+      default -> title;
+    };
   }
 
   private static String normalizedTitle(String title) {
@@ -480,6 +825,7 @@ public final class BankSpendingReview {
             "ANNUAL_EXTRA",
             includeAnnualExtras ? budget.annualExtras() : null);
     var unassigned = new Bucket(null, "Unassigned bank spending", "UNASSIGNED", null);
+    var outside = new Bucket(null, "Outside household budget", "OUTSIDE_BUDGET", null);
     var all = new Bucket(null, "Total", "ALL_SPENDING", null);
     var comparable = new Bucket(null, "", null, null);
     var unresolved = new Bucket(null, "", null, null);
@@ -505,50 +851,60 @@ public final class BankSpendingReview {
         }
         continue;
       }
-      boolean estimated = booking.kind() == Kind.ESTIMATED_ALLOCATION;
+      boolean estimated = booking.kind().estimated();
       boolean purchase = booking.kind() == Kind.SPENDING;
-      var original =
-          purchase || estimated ? entry.id() : report.adjustmentOriginals().get(entry.id());
-      if (original == null) continue;
+      var amounts = report.spendingAmounts(booking);
+      if (amounts.isEmpty()) continue;
       if (estimated) estimateCount++;
-      var assignment = assignments.get(original);
-      Bucket bucket;
-      if (assignment == null || assignment.categoryId() == null || assignment.treatment() == null) {
-        bucket = unassigned;
-      } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
-        bucket = extras;
-      } else {
-        var id = assignment.categoryId();
-        bucket =
-            groups.computeIfAbsent(
-                id,
-                key ->
-                    new Bucket(
-                        key,
-                        categoryNames.getOrDefault(key, "Unbudgeted category"),
-                        "RECURRING",
-                        null));
-      }
-      boolean isComparable = includeAnnualExtras || bucket != extras;
-      bucket.bookings++;
       all.bookings++;
+      Map<EntryId, BigDecimal> converted;
       try {
-        var amount = convert.apply(entry).negate();
-        bucket.add(amount, estimated);
-        all.add(amount, estimated);
-        if (isComparable) comparable.add(amount, estimated);
-        if (purchase) gross = gross.add(amount);
+        converted = BankReviewEvidence.convertPortions(entry, amounts, convert);
       } catch (CurrencyConversionUnavailableException e) {
+        converted = null;
         missing++;
-        bucket.missing(estimated);
-        all.missing(estimated);
-        if (isComparable) comparable.missing(estimated);
         if (purchase) grossAvailable = false;
+      }
+      for (var allocation : amounts.entrySet()) {
+        var assignment = assignments.get(allocation.getKey());
+        Bucket bucket;
+        if (assignment == null || !assignment.complete()) {
+          bucket = unassigned;
+        } else if (assignment.treatment() == Treatment.OUTSIDE_BUDGET) {
+          bucket = outside;
+        } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
+          bucket = extras;
+        } else {
+          var id = assignment.categoryId();
+          bucket =
+              groups.computeIfAbsent(
+                  id,
+                  key ->
+                      new Bucket(
+                          key,
+                          categoryNames.getOrDefault(key, "Unbudgeted category"),
+                          "RECURRING",
+                          null));
+        }
+        boolean isComparable = bucket != outside && (includeAnnualExtras || bucket != extras);
+        bucket.bookings++;
+        if (converted != null) {
+          var amount = converted.get(allocation.getKey()).negate();
+          bucket.add(amount, estimated);
+          all.add(amount, estimated);
+          if (isComparable) comparable.add(amount, estimated);
+          if (purchase) gross = gross.add(amount);
+        } else {
+          bucket.missing(estimated);
+          all.missing(estimated);
+          if (isComparable) comparable.missing(estimated);
+        }
       }
     }
     var rows = new ArrayList<>(groups.values());
     rows.add(other);
     rows.add(extras);
+    if (outside.bookings > 0) rows.add(outside);
     rows.add(unassigned);
     all.planned =
         rows.stream()
@@ -610,13 +966,11 @@ public final class BankSpendingReview {
 
     Row row(boolean observed, Bucket comparable) {
       var booked = comparable.amount(observed, false);
-      var allocation = comparable.amount(observed, true);
-      var total = booked == null || allocation == null ? null : booked.add(allocation);
-      var variance = planned == null || total == null ? null : total.subtract(planned);
+      var variance = planned == null || booked == null ? null : booked.subtract(planned);
       var utilization =
           variance == null || planned.signum() <= 0
               ? null
-              : total.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
+              : booked.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
       if (drillDownBucket == null) {
         return new Row(categoryId, label, planned, null, null, null, null, 0, null);
       }
@@ -637,13 +991,32 @@ public final class BankSpendingReview {
     return value == null ? null : Treatment.valueOf(value);
   }
 
-  private static String name(Treatment treatment) {
-    return treatment == null ? null : treatment.name();
+  private static String name(Enum<?> value) {
+    return value == null ? null : value.name();
   }
+
+  private static <T extends Enum<T>> T enumValue(String value, Class<T> type) {
+    return value == null ? null : Enum.valueOf(type, value);
+  }
+
+  static final List<Kind> RULE_KINDS =
+      List.of(
+          Kind.INCOME,
+          Kind.SPENDING,
+          Kind.TAX,
+          Kind.EXCEPTIONAL,
+          Kind.INVESTMENT_FUNDING,
+          Kind.FX_EXCHANGE,
+          Kind.RENTAL_RECEIPT,
+          Kind.RENTAL_COST,
+          Kind.BUSINESS_FUNDING,
+          Kind.CASH_WITHDRAWAL,
+          Kind.REVIEW);
 
   public enum Treatment {
     RECURRING("Recurring"),
-    ANNUAL_EXTRA("Annual extra");
+    ANNUAL_EXTRA("Annual extra"),
+    OUTSIDE_BUDGET("Outside household budget");
 
     private final String label;
 
@@ -658,24 +1031,138 @@ public final class BankSpendingReview {
 
   public record Category(long id, String name) {}
 
-  public record Assignment(Long categoryId, Treatment treatment, Long ruleId) {}
+  public record Assignment(Long categoryId, Treatment treatment, Long ruleId) {
+    boolean complete() {
+      return treatment != null && (treatment != Treatment.RECURRING || categoryId != null);
+    }
+  }
 
   public record Rule(
       long id,
-      long categoryId,
+      Long categoryId,
       String account,
       String title,
       Treatment treatment,
       BigDecimal minimum,
-      String currency) {}
+      String currency,
+      Conditions conditions,
+      Kind kind,
+      Long rentalAssetId,
+      FundingPurpose fundingPurpose) {
+    Rule(
+        long id,
+        long categoryId,
+        String account,
+        String title,
+        Treatment treatment,
+        BigDecimal minimum,
+        String currency) {
+      this(
+          id,
+          categoryId,
+          account,
+          title,
+          treatment,
+          minimum,
+          currency,
+          new Conditions(
+              Direction.OUTGOING,
+              null,
+              null,
+              MatchMode.EXACT,
+              MatchMode.EXACT,
+              false,
+              null,
+              MatchMode.EXACT,
+              null),
+          null,
+          null,
+          null);
+    }
+  }
+
+  public enum Direction {
+    OUTGOING,
+    INCOMING,
+    EITHER
+  }
+
+  public enum MatchMode {
+    EXACT,
+    STARTS_WITH,
+    CONTAINS
+  }
+
+  public record Conditions(
+      Direction direction,
+      Long sourceAccountId,
+      String counterparty,
+      MatchMode counterpartyMode,
+      MatchMode titleMode,
+      boolean merchant,
+      String operation,
+      MatchMode operationMode,
+      BigDecimal maximum) {}
+
+  record RuleFacts(
+      long accountId,
+      String account,
+      String counterparty,
+      String title,
+      String operation,
+      BigDecimal amount,
+      String currency) {
+    static RuleFacts from(LedgerTransaction row) {
+      var tx = row.transaction();
+      return new RuleFacts(
+          row.accountId(),
+          tx.counterpartyAccount(),
+          tx.counterpartyName(),
+          row.title(),
+          tx.remittanceInformation(),
+          tx.amount(),
+          tx.currency());
+    }
+  }
+
+  record Resolution(Rule winner, List<Long> ruleIds, List<Long> conflicts) {}
+
+  public record RuleForm(
+      Long categoryId,
+      String account,
+      String title,
+      Treatment treatment,
+      BigDecimal minimum,
+      String currency,
+      Direction direction,
+      Long sourceAccountId,
+      String counterpartyName,
+      MatchMode counterpartyMode,
+      MatchMode titleMode,
+      Boolean merchant,
+      String operation,
+      MatchMode operationMode,
+      BigDecimal maximum,
+      Kind economicKind,
+      Long ruleRentalAssetId,
+      FundingPurpose ruleFundingPurpose) {}
 
   public record RulePreview(
       Rule rule,
       List<EntryId> matches,
       Map<String, BigDecimal> totals,
       int conflicts,
-      boolean futureConflict,
+      List<PreviewRow> details,
       String revision) {}
 
-  private record Candidate(int ordinal, Rule rule) {}
+  public record PreviewRow(
+      String key,
+      LocalDate date,
+      String title,
+      BigDecimal amount,
+      String currency,
+      Kind kind,
+      Decision decision,
+      Assignment assignment,
+      String status) {}
 }

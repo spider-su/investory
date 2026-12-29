@@ -11,7 +11,9 @@ import static org.mockito.Mockito.when;
 import com.smartbox.investory.app.bank.AnnualBankReviewController;
 import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.AnnualCostsSpendingComparison;
+import com.smartbox.investory.app.bank.BankFundingReview;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
+import com.smartbox.investory.app.bank.BankSpendingReview.RuleForm;
 import com.smartbox.investory.app.bank.BankSpendingReview.RulePreview;
 import com.smartbox.investory.app.bank.BankSpendingReview.Treatment;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
@@ -279,14 +281,15 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var reviewModel = new ExtendedModelMap();
         var unfiltered = new ReviewFilter(null, null, null, null, null, null, null);
-        review.review(1, 2026, unfiltered, null, 1, null, reviewModel);
+        review.review(1, 2026, unfiltered, null, null, null, false, 1, null, reviewModel);
         assertEquals(Map.of(account, 31), reviewModel.getAttribute("coveredDaysByAccount"));
         assertEquals(365, reviewModel.getAttribute("daysInReviewYear"));
         var priorYear = new ExtendedModelMap();
-        review.review(1, 2024, unfiltered, null, 1, null, priorYear);
+        review.review(1, 2024, unfiltered, null, null, null, false, 1, null, priorYear);
         assertEquals(Map.of(account, 0), priorYear.getAttribute("coveredDaysByAccount"));
         assertEquals(366, priorYear.getAttribute("daysInReviewYear"));
         var purchases = List.of(statement + ":1", statement + ":3");
@@ -299,39 +302,30 @@ class FlywayMigrationChainIT {
             jdbc.queryForObject(
                 "SELECT investory.ensure_spending_category(2, 'Synthetic foreign category')",
                 Long.class);
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1, 2026, foreignCategory, null, "Receipt", null, null, null, null));
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1,
-                    2026,
-                    utilitiesId,
-                    null,
-                    "Receipt",
-                    Treatment.ANNUAL_EXTRA,
-                    new BigDecimal("10"),
-                    null,
-                    null));
+        var ruleReviewer = new TestingAuthenticationToken("synthetic-rule-reviewer", "unused");
+        when(authorization.canWriteScoped(1L, ruleReviewer)).thenReturn(true);
+        var ruleError = new RedirectAttributesModelMap();
         review.createSpendingRule(
             1,
             2026,
-            utilitiesId,
-            "pl00 0000 0000 0000 0000 0000 0001",
-            " RECEIPT ",
-            Treatment.RECURRING,
+            spendingRule(foreignCategory, null, "Receipt", null),
             null,
+            ruleReviewer,
+            ruleError);
+        assertEquals(
+            "Spending category is not available in this portfolio",
+            ruleError.getFlashAttributes().get("bankRuleError"));
+        review.createSpendingRule(
+            1,
+            2026,
+            spendingRule(
+                utilitiesId,
+                "pl00 0000 0000 0000 0000 0000 0001",
+                " RECEIPT ",
+                Treatment.RECURRING),
             null,
-            null);
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1, 2026, utilitiesId, null, "Receipt", null, null, null, null));
+            ruleReviewer,
+            new RedirectAttributesModelMap());
         jdbc.update(
             """
             INSERT INTO investory.bank_spending_rule (portfolio_id, category_id, title_match)
@@ -340,7 +334,7 @@ class FlywayMigrationChainIT {
             foreignCategory);
         var priorFile =
             new MockMultipartFile("file", csv.replace("2026-", "2023-").getBytes(cp1250));
-        review.upload(1, 2023, account, priorFile, null);
+        review.upload(1, 2023, account, priorFile, ruleReviewer);
         long imported =
             ledger.transactions(1, start.minusYears(3), end.minusYears(3)).getFirst().statementId();
         assertEquals(
@@ -408,15 +402,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            " RECEIPT ",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, " RECEIPT ", Treatment.RECURRING),
             null,
             false,
             77L,
-            null,
+            ruleReviewer,
             previewModel);
         var preview = (RulePreview) previewModel.getFlashAttributes().get("rulePreview");
         assertEquals(1, preview.matches().size());
@@ -426,15 +416,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            "receipt",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, "receipt", Treatment.RECURRING),
             preview.revision(),
             false,
             77L,
-            null,
+            ruleReviewer,
             applied);
         assertEquals(
             "Rule applied to 1 bookings", applied.getFlashAttributes().get("bankRuleNotice"));
@@ -442,15 +428,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            "receipt",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, "receipt", Treatment.RECURRING),
             preview.revision(),
             false,
             77L,
-            null,
+            ruleReviewer,
             repeated);
         var refreshed = (RulePreview) repeated.getFlashAttributes().get("rulePreview");
         assertTrue(refreshed.matches().isEmpty());
@@ -529,8 +511,9 @@ class FlywayMigrationChainIT {
         String totals =
             "year,currency,net_booked_cash,classified_income,net_classified_spending,estimated_spending,net_tax_paid,provisional,"
                 + "owned_transfer_cash,exceptional_cash,investment_funding_cash,fx_exchange_cash,"
-                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count\r\n"
-                + "2026,PLN,-5.00,0,5.00,0,0,true,0,0,0,0,0,0,0,0\r\n";
+                + "unclassified_cash,unclassified_credits,unclassified_debits,unclassified_count,"
+                + "rental_receipt_cash,rental_cost_cash,business_funding_cash,withdrawal_cash\r\n"
+                + "2026,PLN,-5.00,0,5.00,0,0,true,0,0,0,0,0,0,0,0,0,0,0,0\r\n";
         assertEquals(totals, review.export(1, 2026, null).getBody());
         String normalizedTotals = totals.replace("net_booked_cash", "net_reviewed_cash");
         assertEquals(normalizedTotals, review.exportNormalized(1, 2026, null).getBody());
@@ -545,12 +528,12 @@ class FlywayMigrationChainIT {
             review
                 .exportNormalized(1, 2026, null)
                 .getBody()
-                .contains("2026,PLN,0,0,0,0,0,true,0,0,0,0,0,0,0,0\r\n"));
+                .contains("2026,PLN,0,0,0,0,0,true,0,0,0,0,0,0,0,0,0,0,0,0\r\n"));
         assertTrue(
             review
                 .exportMonthly(1, 2026, null)
                 .getBody()
-                .contains("2026-01,PLN,-5.00,0,-10.00,5.00,0,0,0,0,0,0,0,0,0,0,true"));
+                .contains("2026-01,PLN,-5.00,0,-10.00,5.00,0,0,0,0,0,0,0,0,0,0,true,0,0,0,0\r\n"));
         var localCurrencyReview =
             new AnnualBankReviewController(
                 ledger,
@@ -561,7 +544,8 @@ class FlywayMigrationChainIT {
                     target == CurrencyType.USD ? amount.multiply(new BigDecimal("0.25")) : amount,
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var core = new BigDecimal("1.00");
         var discretionary = new BigDecimal("0.25");
         localCurrencyReview.stagePlanningDraft(1, 2026, core, discretionary, true, null);
@@ -589,7 +573,8 @@ class FlywayMigrationChainIT {
                 },
                 planning,
                 unusedApprovals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         var unavailable =
             assertThrows(
                 ResponseStatusException.class, () -> missingFx.exportNormalized(1, 2026, null));
@@ -615,6 +600,8 @@ class FlywayMigrationChainIT {
             2026,
             List.of(statement + ":3"),
             "ESTIMATED_ALLOCATION",
+            null,
+            null,
             null,
             true,
             groceries,
@@ -660,7 +647,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 approvals,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         long bookedStatement =
             ledger.importStatement(1, account, csv.replace("2026-", "2025-").getBytes(cp1250));
         long emptyStatement =
@@ -756,7 +744,8 @@ class FlywayMigrationChainIT {
                 (amount, target, source, date) -> amount,
                 planning,
                 yearEnd,
-                annualCosts);
+                annualCosts,
+                mock(BankFundingReview.class));
         ledger.configureAccount(
             1, secondary, "Savings destination", BankStatementLedger.AccountRole.SAVINGS, false);
         jdbc.update(
@@ -883,13 +872,10 @@ class FlywayMigrationChainIT {
         review.createSpendingRule(
             1,
             2022,
-            utilitiesId,
-            "mt00 aaaa 0000 0000 0000 0000 0000 000",
-            "Receipt",
+            spendingRule(utilitiesId, "mt00 aaaa 0000 0000 0000 0000 0000 000", "Receipt", null),
             null,
-            null,
-            null,
-            null);
+            ruleReviewer,
+            new RedirectAttributesModelMap());
         ledger.registerAccount(1, "mt00 aaaa 0000 0000 0000 0000 0000 000", "PLN");
         byte[] ownedTransferFile =
             csv.replace("2026-", "2022-")
@@ -897,7 +883,8 @@ class FlywayMigrationChainIT {
                     "00000000000000000000000001;Receipt",
                     "MT00 AAAA 0000 0000 0000 0000 0000 000;Receipt")
                 .getBytes(cp1250);
-        review.upload(1, 2022, account, new MockMultipartFile("file", ownedTransferFile), null);
+        review.upload(
+            1, 2022, account, new MockMultipartFile("file", ownedTransferFile), ruleReviewer);
         long transferStatement =
             ledger.transactions(1, start.minusYears(4), end.minusYears(4)).getFirst().statementId();
         assertEquals(
@@ -1212,6 +1199,13 @@ class FlywayMigrationChainIT {
         connection.rollback();
       }
     }
+  }
+
+  private static RuleForm spendingRule(
+      long category, String account, String title, Treatment treatment) {
+    return new RuleForm(
+        category, account, title, treatment, null, null, null, null, null, null, null, false, null,
+        null, null, null, null, null);
   }
 
   private static long insertCompletedImport(Statement statement, String checksum, String fileName)

@@ -7,15 +7,21 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.smartbox.investory.app.bank.BankBaselineManifest.Booking;
+import com.smartbox.investory.app.bank.BankBaselineManifest.Compensation;
+import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.shared.currency.CurrencyType;
@@ -32,11 +38,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.MOCK,
@@ -62,6 +70,741 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private BankStatementLedger ledger;
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private ObjectMapper json;
+
+  @Test
+  void configurableRulePreviewProtectsManualDecisionsAndAuditsExplicitBackfill() throws Exception {
+    var day = LocalDate.of(2084, 2, 9);
+    long account =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, 'synthetic-rule-account', 'PLN') RETURNING id
+        """,
+            Long.class);
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 250, 140, 3) RETURNING id
+        """,
+            Long.class,
+            account,
+            "d".repeat(64),
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, title,
+           signed_amount, balance_after, counterparty_name)
+        VALUES (?, 1, ?, ?, 'Synthetic international card operation', 'First purchase', -35, 215, 'Store'),
+               (?, 2, ?, ?, 'Synthetic international card operation', 'Manual decision', -40, 175, 'Store'),
+               (?, 3, ?, ?, 'Synthetic transfer', 'Different operation', -35, 140, 'Store')
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 2, 'EXCEPTIONAL')
+        """,
+        statement);
+    String url = "/portfolios/1/annual-bank-review/2084/spending-rules";
+    var suggested =
+        mvc.perform(
+                post(url + "/suggest")
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .param("selected", statement + ":1", statement + ":2"))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(suggested.get("ruleDraft"))
+        .isInstanceOfSatisfying(
+            BankSpendingReview.RuleForm.class,
+            rule -> {
+              assertThat(rule.operation()).isEqualTo("synthetic international card operation");
+              assertThat(rule.sourceAccountId()).isEqualTo(account);
+              assertThat(rule.title()).isNull();
+            });
+    var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
+    params.add("operation", " SYNTHETIC  INTERNATIONAL CARD OPERATION ");
+    params.add("sourceAccountId", Long.toString(account));
+    params.add("direction", "OUTGOING");
+    params.add("currency", "PLN");
+    params.add("economicKind", "SPENDING");
+    params.add("treatment", "ANNUAL_EXTRA");
+    mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf()).params(params))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ?",
+                Integer.class,
+                statement))
+        .isZero();
+    var previewFlash =
+        mvc.perform(
+                post(url + "/retrospective")
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .params(params))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(previewFlash.get("rulePreview"))
+        .isInstanceOfSatisfying(
+            BankSpendingReview.RulePreview.class,
+            preview -> {
+              assertThat(preview.details())
+                  .extracting(BankSpendingReview.PreviewRow::status)
+                  .containsExactly(
+                      "Eligible", "Protected decision, relationship, or incompatible output");
+              assertThat(preview.totals().get("PLN")).isEqualByComparingTo("35");
+            });
+    mvc.perform(
+            get("/portfolios/1/annual-bank-review/2084")
+                .with(user("admin").roles("ADMIN"))
+                .flashAttrs(previewFlash))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Rule match preview")))
+        .andExpect(content().string(containsString("Protected decision")));
+    var preview = (BankSpendingReview.RulePreview) previewFlash.get("rulePreview");
+    mvc.perform(
+            post(url + "/retrospective")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .params(params)
+                .param("revision", preview.revision()))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            jdbc.queryForList(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? ORDER BY source_ordinal",
+                String.class,
+                statement))
+        .containsExactly("SPENDING", "EXCEPTIONAL");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("ANNUAL_EXTRA");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT actor FROM investory.bank_spending_rule_application WHERE statement_id = ? AND outcome = 'APPLIED'",
+                String.class,
+                statement))
+        .isEqualTo("admin");
+    params.set("treatment", "RECURRING");
+    mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf()).params(params))
+        .andExpect(status().is3xxRedirection());
+    long next =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 140, 115, 1) RETURNING id
+        """,
+            Long.class,
+            account,
+            "c".repeat(64),
+            day.plusDays(1),
+            day.plusDays(1));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic international card operation', -25, 115)
+        """,
+        next,
+        day.plusDays(1),
+        day.plusDays(1));
+    var spending = new BankSpendingReview(jdbc);
+    var imported = ledger.transactions(1, day.plusDays(1), day.plusDays(1));
+    assertThat(
+            spending.applyRules(
+                1,
+                next,
+                imported,
+                java.util.Map.of(),
+                java.util.Map.of(),
+                java.util.Set.of(),
+                java.util.Set.of(),
+                "admin"))
+        .isEqualTo(1);
+    assertThat(spending.importRuleConflicts(1, 2084)).containsKey(next + ":1");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_review_decision WHERE statement_id = ?",
+                Integer.class,
+                next))
+        .isZero();
+  }
+
+  @Test
+  void manifestConfirmsAndExplicitlyReplacesWithdrawalEstimate() throws Exception {
+    var day = LocalDate.of(2083, 1, 8);
+    String checksum = "e".repeat(64);
+    String account = "synthetic-cash-review";
+    long category =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.spending_category (portfolio_id, name)
+        VALUES (1, 'Synthetic household cash') RETURNING id
+        """,
+            Long.class);
+    long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 200, 23, 2) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic ATM', -175, 25), (?, 2, ?, ?, 'Synthetic ATM fee', -2, 23)
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    var principal = new Booking(checksum, account, 1, day, new BigDecimal("-175"), "PLN");
+    var fee = new Booking(checksum, account, 2, day, new BigDecimal("-2"), "PLN");
+    var assignment =
+        new BankBaselineManifest.BudgetAssignment(category, BankSpendingReview.Treatment.RECURRING);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    var noCategory =
+        new Manifest(
+            "synthetic-withdrawal-invalid",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed principal",
+                    false,
+                    principal,
+                    Kind.ESTIMATED_WITHDRAWAL,
+                    null,
+                    null)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(noCategory)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("recurring category")));
+    var confirmation =
+        new Manifest(
+            "synthetic-withdrawal-v1",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed principal",
+                    false,
+                    principal,
+                    Kind.ESTIMATED_WITHDRAWAL,
+                    assignment,
+                    null),
+                new BankBaselineManifest.ReviewAction(
+                    "fee", "Separate ATM fee", false, fee, Kind.SPENDING, assignment, null)));
+    applyManifest(base, confirmation);
+    String csv = "/portfolios/1/annual-bank-review/2083/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));
+    var replacement =
+        new Manifest(
+            "synthetic-withdrawal-v2",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Verified cash detail replaces estimate",
+                    true,
+                    principal,
+                    Kind.CASH_WITHDRAWAL,
+                    null,
+                    null)));
+    applyManifest(base, replacement);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,0,")));
+    assertThat(
+            jdbc.queryForObject(
+                """
+        SELECT category_id FROM investory.bank_spending_assignment
+        WHERE statement_id = ? AND source_ordinal = 1
+        """,
+                Long.class,
+                statement))
+        .isNull();
+  }
+
+  @Test
+  void explicitRentalCoverageReplacesAnEstimateWithoutAddingABankBooking() throws Exception {
+    var month = LocalDate.of(2082, 2, 1);
+    long asset =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.real_estate (portfolio_id, name, currency, value, acquisition_date)
+        VALUES (1, 'Synthetic rental holding', 'PLN', 30700, DATE '2024-01-01') RETURNING id
+        """,
+            Long.class);
+    var purpose = BankRentalCoverage.Purpose.RECEIPT;
+    var estimate =
+        new BankRentalCoverage.Item(
+            asset,
+            month,
+            purpose,
+            CurrencyType.PLN,
+            new BigDecimal("135"),
+            true,
+            "Synthetic monthly rent forecast",
+            null);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    var draft =
+        new Manifest(
+            "synthetic-rent-v1",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankRentalCoverage.Action(estimate, false)));
+    applyManifest(base, draft);
+    var page = "/portfolios/1/annual-bank-review/2082";
+    mvc.perform(get(page).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Synthetic monthly rent forecast")));
+
+    var booking =
+        new Booking(
+            "f".repeat(64),
+            "synthetic-rental-cash",
+            1,
+            month.plusDays(4),
+            new BigDecimal("140"),
+            "PLN");
+    long account =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            booking.account());
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 0, 140, 1) RETURNING id
+        """,
+            Long.class,
+            account,
+            booking.statementSha256(),
+            month,
+            month.plusDays(26));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic rental cash', 140, 140)
+        """,
+        statement,
+        booking.bookingDate(),
+        booking.bookingDate());
+    var classified =
+        new BankBaselineManifest.ReviewAction(
+            "synthetic-rental-classification",
+            "Synthetic proven receipt",
+            false,
+            booking,
+            Kind.RENTAL_RECEIPT,
+            null,
+            null,
+            asset,
+            null);
+    var covered =
+        new BankRentalCoverage.Item(
+            asset,
+            month,
+            purpose,
+            CurrencyType.PLN,
+            estimate.amount(),
+            true,
+            "Synthetic import replaces estimate",
+            booking);
+    var manifest =
+        new Manifest(
+            "synthetic-rent-v2",
+            List.of(),
+            List.of(),
+            List.of(classified),
+            List.of(new BankRentalCoverage.Action(covered, true)));
+    applyManifest(base, manifest);
+    mvc.perform(
+            get(page)
+                .param("rentalAssetId", Long.toString(asset))
+                .with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Replaced by booking")))
+        .andExpect(content().string(containsString("Synthetic rental cash")));
+    assertThat(
+            jdbc.queryForList(
+                "SELECT signed_amount FROM investory.bank_ledger_transaction WHERE statement_id = ?",
+                BigDecimal.class,
+                statement))
+        .containsExactly(new BigDecimal("140"));
+  }
+
+  private void applyManifest(String base, Manifest manifest) throws Exception {
+    var fingerprint = manifestPreview(base, manifest);
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(manifest, fingerprint))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.applied").value(true));
+  }
+
+  @Test
+  void compensationManifestProtectsNewManualDecisionsAndRetriesWithoutChangingBookedCash()
+      throws Exception {
+    var january = LocalDate.of(2080, 1, 31);
+    var account = "synthetic-compensation";
+    var checksum = "b".repeat(64);
+    Long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    Long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 500, 500, 3) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            january,
+            january.plusDays(2));
+    var bookings =
+        List.of(
+            new Booking(checksum, account, 1, january, new BigDecimal("-400.00"), "PLN"),
+            new Booking(checksum, account, 2, january.plusDays(1), new BigDecimal("-9.00"), "PLN"),
+            new Booking(
+                checksum, account, 3, january.plusDays(2), new BigDecimal("409.00"), "PLN"));
+    BigDecimal balance = new BigDecimal("500");
+    for (var booking : bookings) {
+      balance = balance.add(booking.signedAmount());
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic compensation', ?, ?)
+          """,
+          statement,
+          booking.ordinal(),
+          booking.bookingDate(),
+          booking.bookingDate(),
+          booking.signedAmount(),
+          balance);
+    }
+    var manifest =
+        new Manifest(
+            "synthetic-v1",
+            List.of(
+                new Compensation("synthetic-case", "Synthetic matching evidence", true, bookings)));
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String dryRun = manifestPreview(base, manifest);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 3, 'INCOME')
+        """,
+        statement);
+    String staleApply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, dryRun));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staleApply))
+        .andExpect(status().isConflict());
+    var current = manifestPreview(base, manifest);
+    assertThat(current).isNotEqualTo(dryRun);
+    String apply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, current));
+    for (int repeat = 0; repeat < 2; repeat++) {
+      mvc.perform(
+              post(base + "apply")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(apply))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.applied").value(true))
+          .andExpect(
+              jsonPath("$.reconciliation.groups[0].before[2].current.decision.kind")
+                  .value("INCOME"));
+    }
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_review_manifest_audit WHERE manifest_id = 'synthetic-v1'",
+                Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForList(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? ORDER BY source_ordinal",
+                String.class,
+                statement))
+        .containsExactly("COMPENSATION", "COMPENSATION", "COMPENSATION");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT signed_amount FROM investory.bank_ledger_transaction WHERE statement_id = ? ORDER BY source_ordinal",
+                BigDecimal.class,
+                statement))
+        .containsExactlyElementsOf(bookings.stream().map(Booking::signedAmount).toList());
+  }
+
+  @Test
+  void splitRefundUsesBothOriginalsAndRejectsAnAllocationAboveTheRemainingCap() throws Exception {
+    var january = LocalDate.of(2081, 1, 31);
+    var account = "synthetic-split-refund";
+    var checksum = "d".repeat(64);
+    Long accountId =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, ?, 'PLN') RETURNING id
+        """,
+            Long.class,
+            account);
+    Long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 500, 470, 4) RETURNING id
+        """,
+            Long.class,
+            accountId,
+            checksum,
+            january,
+            january.plusDays(3));
+    var bookings =
+        List.of(
+            new Booking(checksum, account, 1, january, new BigDecimal("-60"), "PLN"),
+            new Booking(checksum, account, 2, january.plusDays(1), new BigDecimal("-80"), "PLN"),
+            new Booking(checksum, account, 3, january.plusDays(2), new BigDecimal("100"), "PLN"),
+            new Booking(checksum, account, 4, january.plusDays(3), new BigDecimal("10"), "PLN"));
+    var balance = new BigDecimal("500");
+    for (var booking : bookings) {
+      balance = balance.add(booking.signedAmount());
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic split refund', ?, ?)
+          """,
+          statement,
+          booking.ordinal(),
+          booking.bookingDate(),
+          booking.bookingDate(),
+          booking.signedAmount(),
+          balance);
+    }
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 1, 'SPENDING'), (?, 2, 'SPENDING')
+        """,
+        statement,
+        statement);
+    var split =
+        new BankBaselineManifest.SplitRefund(
+            "split",
+            "Synthetic receipt",
+            false,
+            bookings.get(2),
+            List.of(
+                new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("55")),
+                new BankBaselineManifest.RefundLeg(bookings.get(1), new BigDecimal("45"))));
+    var manifest = new Manifest("synthetic-split-v1", List.of(), List.of(split));
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String preview = manifestPreview(base, manifest);
+    var apply =
+        json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, preview));
+    for (int repeat = 0; repeat < 2; repeat++) {
+      mvc.perform(
+              post(base + "apply")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(apply))
+          .andExpect(status().isOk())
+          .andExpect(
+              jsonPath("$.reconciliation.refunds[0].proposed.allocations.length()").value(2));
+    }
+    var decisions = BankReviewEvidence.decisions(1L, jdbc);
+    assertThat(
+            decisions
+                .get(
+                    new com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId(
+                        statement, 3))
+                .allocations())
+        .extracting(
+            com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation::amount)
+        .usingElementComparator(BigDecimal::compareTo)
+        .containsExactly(new BigDecimal("55"), new BigDecimal("45"));
+    var invalid =
+        new Manifest(
+            "synthetic-split-v2",
+            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    "over-cap",
+                    "Synthetic receipt",
+                    false,
+                    bookings.get(3),
+                    List.of(
+                        new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("6")),
+                        new BankBaselineManifest.RefundLeg(
+                            bookings.get(1), new BigDecimal("4"))))));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(invalid)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]")
+                .value(org.hamcrest.Matchers.containsString("remaining caps")));
+
+    var review =
+        new Manifest(
+            "synthetic-review-v1",
+            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    "revised-split",
+                    "Synthetic revised receipt",
+                    true,
+                    bookings.get(2),
+                    List.of(
+                        new BankBaselineManifest.RefundLeg(bookings.get(0), new BigDecimal("50")),
+                        new BankBaselineManifest.RefundLeg(
+                            bookings.get(1), new BigDecimal("50"))))),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "exceptional",
+                    "Synthetic exceptional receipt",
+                    false,
+                    bookings.get(3),
+                    Kind.EXCEPTIONAL,
+                    null,
+                    new BankBaselineManifest.Normalization(
+                        true, "Synthetic one-off normalization")),
+                new BankBaselineManifest.ReviewAction(
+                    "outside",
+                    "Synthetic outside purchase",
+                    false,
+                    bookings.get(0),
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        null, BankSpendingReview.Treatment.OUTSIDE_BUDGET),
+                    null)));
+    var reviewPreview = manifestPreview(base, review);
+    assertThat(BankReviewEvidence.decisions(1L, jdbc))
+        .doesNotContainKey(
+            new com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId(
+                statement, 4));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(review, reviewPreview))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reconciliation.reviews.length()").value(2));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? AND source_ordinal = 4",
+                String.class,
+                statement))
+        .isEqualTo("EXCEPTIONAL");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("OUTSIDE_BUDGET");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT reason FROM investory.bank_review_normalization_exclusion WHERE statement_id = ? AND source_ordinal = 4",
+                String.class,
+                statement))
+        .isEqualTo("Synthetic one-off normalization");
+  }
+
+  private String manifestPreview(String base, Manifest manifest) throws Exception {
+    var response =
+        mvc.perform(
+                post(base + "dry-run")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(manifest)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.reconciliation.conflicts").isEmpty())
+            .andExpect(jsonPath("$.applied").value(false))
+            .andReturn()
+            .getResponse();
+    return json.readTree(response.getContentAsString()).get("previewSha256").asString();
+  }
 
   @Test
   void keepsYearEndTransferUnclassifiedWhenItsJanuaryCreditHasTwoMatches() {
