@@ -1088,6 +1088,7 @@ public final class BankSpendingReview {
     private boolean actualMissing;
     private boolean estimatedMissing;
     private int bookings;
+    private boolean bookedEvidence;
 
     Bucket(Long categoryId, String label, String drillDownBucket, BigDecimal planned) {
       this.categoryId = categoryId;
@@ -1098,12 +1099,18 @@ public final class BankSpendingReview {
 
     void add(BigDecimal amount, boolean estimate) {
       if (estimate) estimated = estimated.add(amount);
-      else actual = actual.add(amount);
+      else {
+        actual = actual.add(amount);
+        bookedEvidence = true;
+      }
     }
 
     void missing(boolean estimate) {
       if (estimate) estimatedMissing = true;
-      else actualMissing = true;
+      else {
+        actualMissing = true;
+        bookedEvidence = true;
+      }
     }
 
     BigDecimal amount(boolean observed, boolean estimate) {
@@ -1119,7 +1126,7 @@ public final class BankSpendingReview {
               ? null
               : booked.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
       if (drillDownBucket == null) {
-        return new Row(categoryId, label, planned, null, null, null, null, 0, null);
+        return new Row(categoryId, label, planned, null, null, null, null, 0, false, null);
       }
       return new Row(
           categoryId,
@@ -1130,6 +1137,7 @@ public final class BankSpendingReview {
           variance,
           utilization,
           bookings,
+          bookedEvidence,
           drillDownBucket);
     }
   }

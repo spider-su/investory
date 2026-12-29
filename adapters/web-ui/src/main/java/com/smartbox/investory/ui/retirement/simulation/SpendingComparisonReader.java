@@ -72,6 +72,7 @@ public interface SpendingComparisonReader {
       BigDecimal variance,
       BigDecimal utilization,
       int bookings,
+      boolean bookedEvidence,
       String drillDownBucket) {
     public String status() {
       if (variance == null) return "text-secondary";

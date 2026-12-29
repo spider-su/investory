@@ -363,28 +363,18 @@ public class AnnualBankReviewController {
                   return filter.matchesContext(decisions.get(id));
                 })
             .toList();
-    matchingRows =
-        matchingRows.stream()
-            .filter(
-                row ->
-                    anyAssignment(
-                        row,
-                        report,
-                        assignments,
-                        assignment -> filter.matchesSpending(row.kind(), assignment)))
-            .toList();
     var scopeCounts = new EnumMap<ReviewScope, Long>(ReviewScope.class);
     for (var option : ReviewScope.values()) {
       scopeCounts.put(
           option,
           matchingRows.stream()
-              .filter(row -> matchesScope(option, row, report, assignments))
+              .filter(row -> matchesScope(option, filter, row, report, assignments))
               .count());
     }
     model.addAttribute("scopeCounts", scopeCounts);
     var filtered =
         matchingRows.stream()
-            .filter(row -> matchesScope(scope, row, report, assignments))
+            .filter(row -> matchesScope(scope, filter, row, report, assignments))
             .filter(
                 row ->
                     scope == ReviewScope.NEEDS_CLASSIFICATION || filter.matchesClassification(row))
@@ -402,8 +392,20 @@ public class AnnualBankReviewController {
             .filter(entry -> entry.getValue().size() > 1)
             .map(entry -> rowKey(entry.getKey()))
             .collect(Collectors.toUnmodifiableSet()));
+    var pageRows = filtered.subList(fromIndex, Math.min(fromIndex + pageSize, filtered.size()));
+    model.addAttribute("bankRows", pageRows);
     model.addAttribute(
-        "bankRows", filtered.subList(fromIndex, Math.min(fromIndex + pageSize, filtered.size())));
+        "selectedRefundCredits",
+        Boolean.TRUE.equals(filter.normalized())
+                && (filter.spendingBucket() != null || filter.linkedCategoryId() != null)
+            ? selectedRefundCredits(
+                pageRows,
+                scope,
+                filter,
+                report,
+                assignments,
+                planningDisplayCurrency == null ? CurrencyType.PLN : planningDisplayCurrency)
+            : Map.of());
     model.addAttribute(
         "reviewGroups",
         filtered.stream()
@@ -1528,11 +1530,58 @@ public class AnnualBankReviewController {
 
   private static boolean matchesScope(
       ReviewScope scope,
+      ReviewFilter filter,
       ReviewRow row,
       AnnualBankCashFlows.Report report,
       Map<EntryId, BankSpendingReview.Assignment> assignments) {
     return anyAssignment(
-        row, report, assignments, assignment -> scope.includes(row.kind(), assignment));
+        row,
+        report,
+        assignments,
+        assignment -> matchesSelection(scope, filter, row.kind(), assignment));
+  }
+
+  private static boolean matchesSelection(
+      ReviewScope scope, ReviewFilter filter, Kind kind, BankSpendingReview.Assignment assignment) {
+    return scope.includes(kind, assignment) && filter.matchesSpending(kind, assignment);
+  }
+
+  private Map<String, String> selectedRefundCredits(
+      List<ReviewRow> pageRows,
+      ReviewScope scope,
+      ReviewFilter filter,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      CurrencyType currency) {
+    var splitIds =
+        pageRows.stream()
+            .filter(row -> isSpending(row.kind()))
+            .map(row -> parseId(row.key()))
+            .filter(id -> report.adjustmentAllocations().getOrDefault(id, Map.of()).size() > 1)
+            .collect(Collectors.toSet());
+    if (splitIds.isEmpty()) return Map.of();
+    var credits = new HashMap<String, String>();
+    for (var booking : report.bookings()) {
+      var id = booking.entry().id();
+      if (!splitIds.contains(id)) continue;
+      try {
+        var amounts =
+            BankReviewEvidence.convertPortions(
+                booking.entry(), report.spendingAmounts(booking), part -> convert(part, currency));
+        var credit =
+            amounts.entrySet().stream()
+                .filter(
+                    part ->
+                        matchesSelection(
+                            scope, filter, booking.kind(), assignments.get(part.getKey())))
+                .map(Map.Entry::getValue)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        credits.put(rowKey(id), credit.stripTrailingZeros().toPlainString() + " " + currency);
+      } catch (CurrencyConversionUnavailableException e) {
+        credits.put(rowKey(id), "unavailable (" + e.getMessage() + ")");
+      }
+    }
+    return credits;
   }
 
   private static boolean anyAssignment(

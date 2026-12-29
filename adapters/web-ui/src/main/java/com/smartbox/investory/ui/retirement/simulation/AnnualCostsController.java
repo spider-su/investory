@@ -277,9 +277,7 @@ public class AnnualCostsController {
             .map(
                 row -> {
                   var inclusive =
-                      row.drillDownBucket() == null
-                          ? (data.hasObservations() ? BigDecimal.ZERO : null)
-                          : sum(row.actual(), row.estimated());
+                      row.drillDownBucket() == null ? null : sum(row.actual(), row.estimated());
                   return new RecurringRow(
                       row,
                       divided(row.planned(), divisor),

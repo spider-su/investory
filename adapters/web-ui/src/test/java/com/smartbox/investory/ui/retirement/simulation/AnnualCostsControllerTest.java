@@ -124,6 +124,8 @@ class AnnualCostsControllerTest {
     assertThat(summary.difference()).isEqualByComparingTo("-68");
     assertThat(summary.rows()).hasSize(2);
     assertThat(summary.rows().getLast().planned()).isEqualByComparingTo("20");
+    assertThat(summary.rows().getLast().actual()).isNull();
+    assertThat(summary.rows().getLast().difference()).isNull();
     var partial =
         AnnualCostsController.summarize(
             data, period, SpendingComparisonReader.Window.YEAR_TO_DATE, true);
@@ -143,6 +145,7 @@ class AnnualCostsControllerTest {
         null,
         null,
         1,
+        actual != null,
         bucket);
   }
 }

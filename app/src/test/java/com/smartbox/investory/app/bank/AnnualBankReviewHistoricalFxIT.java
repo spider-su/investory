@@ -705,6 +705,51 @@ class AnnualBankReviewHistoricalFxIT {
             com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation::amount)
         .usingElementComparator(BigDecimal::compareTo)
         .containsExactly(new BigDecimal("55"), new BigDecimal("45"));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_spending_assignment
+          (statement_id, source_ordinal, portfolio_id, treatment)
+        VALUES (?, 1, 1, 'ANNUAL_EXTRA'), (?, 2, 1, 'OUTSIDE_BUDGET')
+        """,
+        statement,
+        statement);
+    var normalizedReviewUrl = "/portfolios/1/annual-bank-review/2081";
+    var partialRefund =
+        mvc.perform(
+                get(normalizedReviewUrl)
+                    .param("normalized", "true")
+                    .param("scope", "ALL")
+                    .param("spendingBucket", "ANNUAL_EXTRA_UNCATEGORIZED")
+                    .with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(partialRefund)
+        .containsOnlyOnce("Refund credit in selected scope: 55 PLN")
+        .containsPattern(">100(?:\\.0+)? PLN</span>");
+    mvc.perform(
+            get(normalizedReviewUrl)
+                .param("normalized", "true")
+                .param("scope", "ALL")
+                .param("spendingBucket", "ALL_SPENDING")
+                .with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Refund credit in selected scope: 100 PLN")));
+    mvc.perform(
+            get(normalizedReviewUrl)
+                .param("normalized", "true")
+                .param("scope", "ALL")
+                .param("spendingBucket", "RECURRING")
+                .with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(
+            content()
+                .string(
+                    org.hamcrest.Matchers.not(containsString("Refund credit in selected scope"))));
+    jdbc.update(
+        "DELETE FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal IN (1, 2)",
+        statement);
     var invalid =
         new Manifest(
             "synthetic-split-v2",

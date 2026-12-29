@@ -308,6 +308,11 @@ booking families; excluded activity remains in factual Bank Review. The comparis
 annualize partial coverage, hide unassigned spending, treat unclassified outflows as actual
 spending, or modify plans and approvals.
 
+Unallocated recurring plan amounts stay in planned totals but have no category actual or
+variance. Recurring booked drilldowns remain available when purchases and refunds net to zero.
+For a split refund in a normalized spending drilldown, Bank Review keeps the full factual
+booking visible and shows the credit allocated to the selected scope in the comparison currency.
+
 For each new statement, verify the registered account and coverage, preview any new rules
 against known evidence, then resolve the remaining review rows or leave them unresolved.
 Separate recurring household spending, annual extras, rental operations, outside-household

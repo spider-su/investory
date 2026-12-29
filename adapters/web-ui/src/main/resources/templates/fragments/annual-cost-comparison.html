@@ -73,7 +73,7 @@
             <td class="text-end">
               <span th:text="${row.actual == null ? '—' : format.money(row.actual)}"></span>
               <div th:if="${source.bookings > 0 and source.drillDownBucket != null}" class="small">
-                <th:block th:if="${source.actual != null and source.actual.signum() != 0}">
+                <th:block th:if="${source.bookedEvidence}">
                   <a th:replace="~{:: bookingLink('Booked', ${y}, ${from}, ${through}, ${source}, false)}"></a>
                 </th:block>
                 <th:block th:if="${source.estimated != null and source.estimated.signum() != 0}">

@@ -910,6 +910,56 @@ class BankSpendingReviewTest {
         null);
   }
 
+  @Test
+  void keepsBookedEvidenceWhenRefundOffsetsPurchaseAndEstimatesRemain() {
+    var purchase = entry(1, "PLN", "-60");
+    var refund = entry(2, "PLN", "60");
+    var estimate = entry(3, "PLN", "-20");
+    var estimateOnly = entry(4, "PLN", "-10");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(purchase, refund, estimate, estimateOnly),
+            Map.of(
+                purchase.id(), new Decision(Kind.SPENDING, null),
+                refund.id(), new Decision(Kind.REFUND, purchase.id()),
+                estimate.id(), new Decision(Kind.ESTIMATED_WITHDRAWAL, null),
+                estimateOnly.id(), new Decision(Kind.ESTIMATED_WITHDRAWAL, null)));
+    var category = new Assignment(10L, RECURRING, null);
+    var spending =
+        BankSpendingReview.monitor(
+            new SpendingBudget("Budget", List.of(), BigDecimal.ZERO, BigDecimal.ZERO),
+            report,
+            Map.of(
+                purchase.id(),
+                category,
+                estimate.id(),
+                category,
+                estimateOnly.id(),
+                new Assignment(11L, RECURRING, null)),
+            Map.of(10L, "Offset", 11L, "Estimate only"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
+            true,
+            Entry::amount);
+    var offset =
+        spending.rows().stream()
+            .filter(row -> Long.valueOf(10).equals(row.categoryId()))
+            .findFirst()
+            .orElseThrow();
+    var estimated =
+        spending.rows().stream()
+            .filter(row -> Long.valueOf(11).equals(row.categoryId()))
+            .findFirst()
+            .orElseThrow();
+    assertThat(offset.actual()).isZero();
+    assertThat(offset.estimated()).isEqualByComparingTo("20");
+    assertThat(offset.bookedEvidence()).isTrue();
+    assertThat(estimated.bookedEvidence()).isFalse();
+  }
+
   private static Entry entry(int ordinal, String currency, String amount) {
     return new Entry(
         new EntryId(1, ordinal),

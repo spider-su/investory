@@ -381,7 +381,11 @@
               <small class="text-secondary d-block" th:text="${row.exclusion == null ? 'Included in normalized review' : 'Excluded: ' + (row.exclusion.reason ?: 'No reason supplied')}"></small>
             </details>
           </td>
-          <td class="text-end text-nowrap" th:text="${row.amount + ' ' + row.currency}"></td>
+          <td class="text-end">
+            <span class="text-nowrap" th:text="${row.amount + ' ' + row.currency}"></span>
+            <small class="text-secondary d-block" th:if="${selectedRefundCredits.containsKey(row.key)}"
+                   th:text="|Refund credit in selected scope: ${selectedRefundCredits.get(row.key)}|"></small>
+          </td>
           <td th:with="decision=${bankDecisions.get(row.key)}"><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span>
             <div class="small text-warning" th:if="${ruleConflicts.containsKey(row.key)}" th:text="|Review rule conflict ${ruleConflicts.get(row.key)}|"></div>
             <div class="small text-secondary" th:if="${ruleExplanations.containsKey(row.key)}" th:text="${ruleExplanations.get(row.key)}"></div>
