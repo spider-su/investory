@@ -85,11 +85,9 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                       exclusions.isEmpty()
                           ? AnnualBankCashFlows.transferEvidenceThrough(yearEnd)
                           : LocalDate.of(9999, 12, 31));
-              var report =
-                  withoutExcludedBookings(
-                      BankReviewEvidence.report(
-                          year, ledgerRows, decisions, accounts, yearCoverage),
-                      exclusions);
+              var factualReport =
+                  BankReviewEvidence.report(year, ledgerRows, decisions, accounts, yearCoverage);
+              var report = withoutExcludedBookings(factualReport, exclusions);
               var through = period.observationThrough();
               boolean observationWindow = !through.isBefore(period.from());
               var coverage =
@@ -120,13 +118,14 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                       through,
                       period.plannedMonths(),
                       period.includeAnnualExtras(),
-                      !windows.isEmpty(),
+                      !windows.isEmpty() || hasBookings(factualReport, period.from(), through),
                       convert);
               var cumulativeExtras =
                   extras(
                       portfolioId,
                       displayedBudget,
                       report,
+                      factualReport,
                       assignments,
                       categoryNames,
                       yearStart,
@@ -221,6 +220,7 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
       long portfolioId,
       SpendingBudget budget,
       Report report,
+      Report factualReport,
       Map<EntryId, BankSpendingReview.Assignment> assignments,
       Map<Long, String> categoryNames,
       LocalDate yearStart,
@@ -243,7 +243,8 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
                 through,
                 0,
                 false,
-                !ledger.statementCoverageWindows(portfolioId, yearStart, through).isEmpty(),
+                !ledger.statementCoverageWindows(portfolioId, yearStart, through).isEmpty()
+                    || hasBookings(factualReport, yearStart, through),
                 convert);
     var actual =
         cumulative.rows().stream()
@@ -279,6 +280,12 @@ public class AnnualCostsSpendingComparison implements SpendingComparisonReader {
       }
     }
     return new HouseholdIncome(observed && missing == 0 ? total : null, missing);
+  }
+
+  private static boolean hasBookings(Report report, LocalDate from, LocalDate through) {
+    return report.bookings().stream()
+        .map(booking -> booking.entry().bookingDate())
+        .anyMatch(date -> !date.isBefore(from) && !date.isAfter(through));
   }
 
   private static Report withoutExcludedBookings(Report report, Set<EntryId> exclusions) {

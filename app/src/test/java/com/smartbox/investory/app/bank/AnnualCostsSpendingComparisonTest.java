@@ -45,6 +45,80 @@ class AnnualCostsSpendingComparisonTest {
   private static final String TITLE = "SYNTHETIC PAYMENT";
 
   @Test
+  void cancelledLegacyBookingsEstablishObservationWithoutContributingAmounts() {
+    var ledger = mock(BankStatementLedger.class);
+    var jdbc = mock(JdbcTemplate.class);
+    var costs = mock(RetirementAnnualCostsApi.class);
+    var fx = mock(CurrencyConversion.class);
+    var presentation = mock(RetirementPresentationApi.class);
+    var currency = CurrencyType.PLN;
+    when(ledger.accounts(1L))
+        .thenReturn(List.of(new BankStatementLedger.Account(1, "synthetic", "PLN")));
+    when(ledger.transactions(eq(1L), any(), any()))
+        .thenReturn(
+            List.of(
+                ledgerBooking(1, 2027, 1, "-70"),
+                ledgerBooking(2, 2027, 2, "-20"),
+                ledgerBooking(3, 2027, 2, "90")));
+    when(jdbc.query(
+            contains("bank_review_decision"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Decision>>>any(),
+            eq(1L)))
+        .thenReturn(
+            Map.of(
+                id(1), new Decision(Kind.SPENDING, null),
+                id(2), new Decision(Kind.SPENDING, null),
+                id(3),
+                    Decision.split(
+                        Kind.REFUND,
+                        Map.of(id(1), new BigDecimal("70"), id(2), new BigDecimal("20")))));
+    when(jdbc.query(
+            contains("bank_review_normalization_exclusion"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, String>>>any(),
+            eq(1L)))
+        .thenReturn(Map.of(id(3), "Synthetic cancellation"));
+    when(jdbc.query(
+            contains("bank_spending_assignment"),
+            ArgumentMatchers.<ResultSetExtractor<Map<EntryId, Assignment>>>any(),
+            eq(1L)))
+        .thenReturn(
+            Map.of(
+                id(1),
+                new Assignment(null, ANNUAL_EXTRA, null),
+                id(2),
+                new Assignment(null, ANNUAL_EXTRA, null)));
+    when(presentation.toDisplay(any(BigDecimal.class), eq(currency)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(costs.findSpendingBudget(1L, 1L, 2027))
+        .thenReturn(
+            Optional.of(
+                new SpendingBudget("Saved", List.of(), new BigDecimal("120"), BigDecimal.ZERO)));
+    var reader = new AnnualCostsSpendingComparison(ledger, jdbc, costs, fx, presentation);
+    var february = LocalDate.of(2027, 2, 1);
+
+    var month =
+        reader
+            .load(1, 1, currency, new Period(february, february.plusDays(27), 1, false))
+            .orElseThrow();
+    assertThat(month.hasObservations()).isTrue();
+    assertThat(month.total().actual()).isZero();
+    assertThat(month.householdIncome().actual()).isZero();
+    assertThat(month.annualExtras().actual()).isZero();
+    assertThat(month.annualExtras().remaining()).isEqualByComparingTo("120");
+    assertThat(month.verifiedFrom()).isNull();
+    assertThat(month.expectedAccounts()).isEqualTo(1);
+    assertThat(month.fullyCoveredAccounts()).isZero();
+
+    var march = february.plusMonths(1);
+    var noMonthlyBookings =
+        reader.load(1, 1, currency, new Period(march, march.plusDays(30), 1, false)).orElseThrow();
+    assertThat(noMonthlyBookings.hasObservations()).isFalse();
+    assertThat(noMonthlyBookings.total().actual()).isNull();
+    assertThat(noMonthlyBookings.annualExtras().actual()).isZero();
+    assertThat(noMonthlyBookings.annualExtras().remaining()).isEqualByComparingTo("120");
+  }
+
+  @Test
   void comparesMonthlyActualsAndAnnualExtrasCumulativeThroughTheSelectedMonth() {
     var ledger = mock(BankStatementLedger.class);
     var jdbc = mock(JdbcTemplate.class);

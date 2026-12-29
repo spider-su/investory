@@ -21,6 +21,7 @@ import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
@@ -902,6 +903,61 @@ class AnnualBankReviewHistoricalFxIT {
         .andExpect(status().isOk())
         .andExpect(
             jsonPath("$.reconciliation.conflicts[0]").value(containsString("multiple changes")));
+    manifestPreview(base, manifest);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_normalization_exclusion (statement_id, source_ordinal, reason)
+        VALUES (?, 1, 'Prior debit A'), (?, 2, 'Prior debit B'), (?, 3, ' Prior refund  ')
+        """,
+        statement,
+        statement,
+        statement);
+    var ordinary =
+        new Manifest(
+            "synthetic-ordinary-refund",
+            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    split.id(), split.evidence(), true, split.refund(), split.allocations())));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(ordinary)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("manually excluded")));
+    jdbc.update("DELETE FROM investory.bank_review_decision WHERE statement_id = ?", statement);
+    manifest =
+        new Manifest(
+            manifest.id(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.SplitRefund(
+                    split.id(),
+                    split.evidence(),
+                    false,
+                    split.refund(),
+                    split.allocations(),
+                    split.cancellationReason())));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 3, 'INCOME')
+        """,
+        statement);
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(manifest)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reconciliation.conflicts[0]").value(containsString("supersession")));
+    jdbc.update(
+        "DELETE FROM investory.bank_review_decision WHERE statement_id = ? AND source_ordinal = 3",
+        statement);
     String fingerprint = manifestPreview(base, manifest);
     String body =
         json.writeValueAsString(new BankBaselineManifestController.Apply(manifest, fingerprint));
@@ -915,7 +971,16 @@ class AnnualBankReviewHistoricalFxIT {
           .andExpect(status().isOk())
           .andExpect(
               jsonPath("$.reconciliation.refunds[0].cancellationReason")
-                  .value("Cancelled synthetic purchase"));
+                  .value("Cancelled synthetic purchase"))
+          .andExpect(
+              jsonPath("$.reconciliation.refunds[0].refund.current.exclusion.reason")
+                  .value(" Prior refund  "))
+          .andExpect(
+              jsonPath("$.reconciliation.refunds[0].originals[0].current.exclusion.reason")
+                  .value("Prior debit A"))
+          .andExpect(
+              jsonPath("$.reconciliation.refunds[0].originals[1].current.exclusion.reason")
+                  .value("Prior debit B"));
     }
     var reset =
         mvc.perform(
@@ -936,6 +1001,13 @@ class AnnualBankReviewHistoricalFxIT {
             ledger.accounts(1),
             Map.of());
     assertThat(report.bookings()).hasSize(3);
+    assertThat(report.adjustmentAllocations()).containsKey(new EntryId(statement, 3));
+    assertThat(
+            jdbc.queryForList(
+                "SELECT reason FROM investory.bank_review_normalization_exclusion WHERE statement_id = ? ORDER BY source_ordinal",
+                String.class,
+                statement))
+        .containsExactly("Prior debit A", "Prior debit B", " Prior refund  ");
     var exclusions = BankReviewEvidence.normalizationExclusionIds(1, jdbc);
     assertThat(report.effectiveExclusions(exclusions)).hasSize(3);
     assertThat(report.normalizedTotals(entry -> entry.amount(), exclusions).spending()).isZero();

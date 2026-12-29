@@ -257,7 +257,21 @@ final class BankBaselineManifest {
       BookingChange refund,
       List<BookingChange> originals,
       Decision proposed,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String cancellationReason) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String cancellationReason) {
+    List<BookingChange> unclassifiedCancellationOriginals() {
+      return cancellationReason == null
+          ? List.of()
+          : originals.stream()
+              .filter(leg -> leg.current().exclusion() != null && leg.current().decision() == null)
+              .toList();
+    }
+
+    void projectDecisions(Map<EntryId, Decision> decisions) {
+      unclassifiedCancellationOriginals()
+          .forEach(leg -> decisions.put(leg.current().id(), new Decision(Kind.SPENDING, null)));
+      decisions.put(refund.current().id(), proposed);
+    }
+  }
 
   record BudgetAssignment(Long categoryId, BankSpendingReview.Treatment treatment) {
     BudgetAssignment {

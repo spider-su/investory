@@ -895,7 +895,7 @@ public final class BankSpendingReview {
       LocalDate through,
       int plannedMonths,
       boolean includeAnnualExtras,
-      boolean covered,
+      boolean hasObservationEvidence,
       Function<Entry, BigDecimal> convert) {
     var months = BigDecimal.valueOf(plannedMonths);
     var groups = new LinkedHashMap<Long, Bucket>();
@@ -933,7 +933,7 @@ public final class BankSpendingReview {
     int missing = 0;
     int unresolvedCount = 0;
     int estimateCount = 0;
-    boolean observed = covered;
+    boolean observed = hasObservationEvidence;
     for (var booking : report.bookings()) {
       var entry = booking.entry();
       if (entry.bookingDate().isBefore(from) || entry.bookingDate().isAfter(through)) continue;

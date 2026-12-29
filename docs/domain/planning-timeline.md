@@ -246,10 +246,13 @@ excluded set of linked bookings, or another confirmed adjustment.
 
 Set `cancellationReason` on a split refund to exclude a fully cancelled purchase family from
 normalized household comparisons. Every allocation must cover the full same-currency debit,
-and the refund must balance the entire listed family. The dry-run shows prior exclusions and
-blocks changes to a manually excluded family. Previously owner-reviewed purchases require
-explicit `supersede`. Apply records the refund links and normalization reason together; the
-original debit and credit amounts, dates and statement totals stay intact.
+and the refund must balance the entire listed family. If every leg is already explicitly
+excluded and none belongs to a prior adjustment, the manifest can record the cancellation
+without changing any existing exclusion reason. For that case, the evidence can confirm
+previously unclassified debits as spending. A mix of active and excluded legs is blocked.
+Previously owner-reviewed purchases require explicit `supersede`. Apply records the refund
+links and cancellation reason together; the original debit and credit amounts, dates and
+statement totals stay intact.
 
 `reviewActions` accepts individual booking changes with the same immutable evidence, action ID,
 and optional `supersede`. Supply one or more of `kind`, `assignment` (`categoryId` and `treatment`),
@@ -308,7 +311,9 @@ Separate recurring household spending, annual extras, rental operations, outside
 activity, and internal or compensating transfers. Keep rental and business funding out of booked
 ordinary household income. Annual extras use one plan amount regardless of descriptive category;
 only the observed total reduces the remaining budget. Coverage gaps and off-account estimates
-are not proof that the unused balance was unspent.
+are not proof that the unused balance was unspent. Factual bookings establish observation even
+if every booking in the period is excluded: normalized actuals can be zero while verified
+statement coverage is still incomplete.
 
 For transfer-based estimates, only owner-confirmed allocations to uncovered owned accounts
 qualify.

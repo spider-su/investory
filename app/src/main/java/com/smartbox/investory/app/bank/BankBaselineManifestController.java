@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
@@ -127,17 +128,20 @@ public class BankBaselineManifestController {
         .refunds()
         .forEach(
             refund -> {
-              var id = refund.refund().current().id();
-              BankReviewEvidence.saveDecision(jdbc, id, refund.proposed());
-              if (refund.cancellationReason() != null) {
+              var current = refund.refund().current();
+              var updates = new java.util.LinkedHashMap<EntryId, Decision>();
+              refund.projectDecisions(updates);
+              updates.forEach(
+                  (id, decision) -> BankReviewEvidence.saveDecision(jdbc, id, decision));
+              if (refund.cancellationReason() != null && current.exclusion() == null) {
                 jdbc.update(
                     """
                     INSERT INTO investory.bank_review_normalization_exclusion
                         (statement_id, source_ordinal, reason)
                     VALUES (?, ?, ?)
                     """,
-                    id.statementId(),
-                    id.sourceOrdinal(),
+                    current.id().statementId(),
+                    current.id().sourceOrdinal(),
                     refund.cancellationReason());
               }
             });
@@ -439,7 +443,7 @@ public class BankBaselineManifestController {
                     .forEach(
                         leg ->
                             after.put(leg.current().id(), new Decision(Kind.COMPENSATION, null))));
-    refunds.forEach(refund -> after.put(refund.refund().current().id(), refund.proposed()));
+    refunds.forEach(refund -> refund.projectDecisions(after));
     var dates = new ArrayList<java.time.LocalDate>();
     for (var action : manifest.reviewActions()) {
       String prefix = action.id() + ": ";
@@ -615,6 +619,9 @@ public class BankBaselineManifestController {
         if (allocations.putIfAbsent(original.id(), leg.amount()) != null) {
           conflicts.add(prefix + "duplicate original");
         }
+        if (split.cancellationReason() != null && !booked.add(original.id())) {
+          conflicts.add(prefix + "cancellation original already appears as a changed leg");
+        }
         if (split.cancellationReason() != null
             && !split.supersede()
             && ((original.decision() != null && original.decision().spendingRuleId() == null)
@@ -623,7 +630,9 @@ public class BankBaselineManifestController {
               prefix + "cancelling a manually reviewed purchase requires explicit supersession");
         }
         if (split.cancellationReason() != null
-            && (original.decision() == null || original.decision().kind() != Kind.SPENDING)) {
+            && (original.decision() == null
+                ? original.exclusion() == null
+                : original.decision().kind() != Kind.SPENDING)) {
           conflicts.add(prefix + "cancellation requires confirmed household purchase originals");
         }
         originals.add(new BookingChange(leg.original(), original));
@@ -649,7 +658,7 @@ public class BankBaselineManifestController {
                         entry ->
                             after.put(
                                 entry.current().id(), new Decision(Kind.COMPENSATION, null))));
-    changes.forEach(change -> after.put(change.refund().current().id(), change.proposed()));
+    changes.forEach(change -> change.projectDecisions(after));
     var rows =
         ledger.transactions(
             portfolioId, java.time.LocalDate.of(1, 1, 1), java.time.LocalDate.of(9999, 12, 31));
@@ -669,25 +678,35 @@ public class BankBaselineManifestController {
                     && closed.contains(row.transaction().bookingDate().getYear()))) {
       conflicts.add("A split refund changes a linked group in a closed planning year");
     }
-    if (BankReviewEvidence.normalizationExclusionIds(portfolioId, jdbc).stream()
-        .anyMatch(linked::contains)) {
-      conflicts.add("A split refund would change a manually excluded normalization group");
-    }
+    var exclusions = BankReviewEvidence.normalizationExclusionIds(portfolioId, jdbc);
     for (var change : changes) {
       var refundId = change.refund().current().id();
+      var refundOnly = Set.of(refundId);
+      var previousFamily = prior.linkedBookings(refundOnly);
+      var nextFamily = projected.linkedBookings(refundOnly);
+      var family =
+          change.originals().stream()
+              .map(original -> original.current().id())
+              .collect(Collectors.toCollection(HashSet::new));
+      family.add(refundId);
+      boolean preservesExcludedFamily =
+          change.cancellationReason() != null
+              && exclusions.containsAll(family)
+              && family.stream().allMatch(id -> prior.linkedBookings(Set.of(id)).size() == 1)
+              && nextFamily.equals(family);
+      if (!preservesExcludedFamily
+          && (previousFamily.stream().anyMatch(exclusions::contains)
+              || nextFamily.stream().anyMatch(exclusions::contains)
+              || (change.cancellationReason() != null
+                  && family.stream().anyMatch(exclusions::contains)))) {
+        conflicts.add("A split refund would change a manually excluded normalization group");
+      }
       if (!projected.adjustmentAllocations().containsKey(refundId)) {
         conflicts.add(
             change.id()
                 + ": allocations must balance, match currency and respect earlier spending and remaining caps");
-      } else if (change.cancellationReason() != null) {
-        var family =
-            change.originals().stream()
-                .map(original -> original.current().id())
-                .collect(Collectors.toCollection(HashSet::new));
-        family.add(refundId);
-        if (!projected.linkedBookings(java.util.Set.of(refundId)).equals(family)) {
-          conflicts.add(change.id() + ": cancellation must list exactly the whole linked family");
-        }
+      } else if (change.cancellationReason() != null && !nextFamily.equals(family)) {
+        conflicts.add(change.id() + ": cancellation must list exactly the whole linked family");
       }
     }
     prior
@@ -714,7 +733,15 @@ public class BankBaselineManifestController {
       Map<EntryId, Decision> after,
       List<String> conflicts) {
     var dates =
-        changes.stream().map(change -> change.refund().booking().bookingDate()).sorted().toList();
+        changes.stream()
+            .flatMap(
+                change ->
+                    java.util.stream.Stream.concat(
+                        java.util.stream.Stream.of(change.refund()),
+                        change.unclassifiedCancellationOriginals().stream()))
+            .map(leg -> leg.booking().bookingDate())
+            .sorted()
+            .toList();
     var affected =
         changes.stream().map(change -> change.refund().current().id()).collect(Collectors.toSet());
     rejectUnlistedTransferChanges(portfolioId, affected, dates, before, after, conflicts);
