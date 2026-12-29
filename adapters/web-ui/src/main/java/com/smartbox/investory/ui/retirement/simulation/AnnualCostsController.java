@@ -66,10 +66,9 @@ public class AnnualCostsController {
       @RequestParam(required = false) CurrencyType planningDisplayCurrency,
       @RequestParam(defaultValue = "false") boolean compare,
       @RequestParam(defaultValue = "false") boolean history,
-      @RequestParam(defaultValue = "false") boolean monthlyAverage,
+      @RequestParam(defaultValue = "true") boolean monthlyAverage,
       @RequestParam(defaultValue = "FULL_YEAR") SpendingComparisonReader.Window window,
       @RequestParam(required = false) Integer month,
-      @RequestParam(defaultValue = "false") boolean actualDonut,
       Model model) {
     int selectedYear = year == null ? Year.now(clock).getValue() : year;
     var profile = profiles.loadProfile(portfolioId);
@@ -91,7 +90,6 @@ public class AnnualCostsController {
     model.addAttribute("history", history);
     model.addAttribute("monthlyAverage", monthlyAverage);
     model.addAttribute("window", window);
-    model.addAttribute("actualDonut", actualDonut);
     var today = LocalDate.now(clock);
     int selectedMonth =
         month == null ? (selectedYear > today.getYear() ? 1 : today.getMonthValue()) : month;
@@ -109,9 +107,33 @@ public class AnnualCostsController {
               .findFirst()
               .orElse("Saved plan"));
       if (history) {
+        var years = history(portfolioId, selectedPlanId, currency, today, monthlyAverage);
+        var planAmounts =
+            comparison
+                .savedBudget(portfolioId, selectedPlanId, currency, 2027)
+                .map(
+                    budget ->
+                        new HistoryAmounts(
+                            budget.groups().stream()
+                                .map(group -> group.monthlyAmount())
+                                .reduce(budget.otherMonthlyCosts(), BigDecimal::add)
+                                .multiply(monthlyAverage ? BigDecimal.ONE : TWELVE),
+                            divided(
+                                budget.annualExtras(), monthlyAverage ? TWELVE : BigDecimal.ONE)))
+                .orElse(null);
+        model.addAttribute("historyYears", years);
+        model.addAttribute("historyBenchmark", planAmounts);
         model.addAttribute(
-            "historyYears",
-            history(portfolioId, selectedPlanId, currency, selectedYear, today, monthlyAverage));
+            "historyScale",
+            java.util.stream.Stream.concat(
+                    years.stream().map(HistoryYear::amounts),
+                    java.util.stream.Stream.ofNullable(planAmounts))
+                .flatMap(
+                    amounts -> java.util.stream.Stream.of(amounts.recurring(), amounts.extras()))
+                .filter(java.util.Objects::nonNull)
+                .map(BigDecimal::abs)
+                .max(BigDecimal::compareTo)
+                .orElse(BigDecimal.ZERO));
         return "annual-costs";
       }
       var period = period(selectedYear, selectedMonth, window, today);
@@ -126,25 +148,7 @@ public class AnnualCostsController {
           .ifPresent(
               data -> {
                 model.addAttribute("comparison", data);
-                var rows = new ArrayList<DistributionRow>();
-                for (var row : data.rows()) {
-                  var amount = actualDonut ? row.actual() : row.planned();
-                  if (amount != null && amount.signum() > 0) {
-                    rows.add(
-                        new DistributionRow(
-                            row.label(),
-                            amount,
-                            DISTRIBUTION_COLORS.get(rows.size() % DISTRIBUTION_COLORS.size()),
-                            amount));
-                  }
-                }
-                model.addAttribute("distributionRows", rows);
-                model.addAttribute("distributionGradient", distributionGradient(rows));
-                model.addAttribute(
-                    "distributionTotal",
-                    rows.stream()
-                        .map(DistributionRow::monthlyAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add));
+                model.addAttribute("summary", summarize(data, period, window, monthlyAverage));
               });
       return "annual-costs";
     }
@@ -199,76 +203,135 @@ public class AnnualCostsController {
       long portfolioId,
       long planId,
       CurrencyType currency,
-      int budgetYear,
       LocalDate today,
       boolean monthlyAverage) {
     var result = new ArrayList<HistoryYear>();
-    int firstYear = Math.min(budgetYear - 2, FIRST_SPENDING_HISTORY_YEAR);
-    int lastYear = Math.min(budgetYear, today.getYear());
+    int firstYear = FIRST_SPENDING_HISTORY_YEAR;
+    int lastYear = today.getYear();
     for (int year = firstYear; year <= lastYear; year++) {
       boolean elapsed = year == today.getYear();
       var from = LocalDate.of(year, 1, 1);
       var through = elapsed ? today : LocalDate.of(year, 12, 31);
       var period = new SpendingComparisonReader.Period(from, through, 12, true, today);
-      var data = comparison.loadAgainstBudget(portfolioId, planId, currency, budgetYear, period);
-      if (data.isPresent()) {
-        result.add(
-            new HistoryYear(
-                year,
-                from,
-                through,
-                elapsed,
-                data.get(),
-                historyRows(data.get().rows(), through, elapsed, monthlyAverage)));
-      }
+      var data = comparison.load(portfolioId, planId, currency, period);
+      var observed = data.orElseGet(() -> comparison.loadObserved(portfolioId, currency, period));
+      var divisor = monthlyAverage ? elapsedMonths(through, elapsed) : BigDecimal.ONE;
+      var recurring = observed.hasObservations() ? recurringActual(recurring(observed)) : null;
+      var extras =
+          observed.annualExtras() == null ? null : observed.annualExtras().normalizedActual();
+      result.add(
+          new HistoryYear(
+              year,
+              from,
+              through,
+              elapsed,
+              observed,
+              new HistoryAmounts(divided(recurring, divisor), divided(extras, divisor)),
+              complete(observed, period),
+              data.isPresent()));
     }
     return List.copyOf(result);
   }
 
-  static List<HistoryRow> historyRows(
-      List<SpendingComparisonReader.Row> rows,
-      LocalDate through,
-      boolean elapsed,
+  private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
+
+  private static BigDecimal elapsedMonths(LocalDate through, boolean elapsed) {
+    return elapsed
+        ? BigDecimal.valueOf(through.getMonthValue() - 1L)
+            .add(
+                BigDecimal.valueOf(through.getDayOfMonth())
+                    .divide(BigDecimal.valueOf(through.lengthOfMonth()), 12, RoundingMode.HALF_UP))
+        : TWELVE;
+  }
+
+  static Summary summarize(
+      SpendingComparisonReader.Comparison data,
+      SpendingComparisonReader.Period period,
+      SpendingComparisonReader.Window window,
       boolean monthlyAverage) {
-    var twelve = BigDecimal.valueOf(12);
-    var months =
-        elapsed
-            ? BigDecimal.valueOf(through.getMonthValue() - 1L)
-                .add(
-                    BigDecimal.valueOf(through.getDayOfMonth())
-                        .divide(
-                            BigDecimal.valueOf(through.lengthOfMonth()), 8, RoundingMode.HALF_UP))
-            : twelve;
-    return rows.stream()
-        .filter(row -> !"OUTSIDE_BUDGET".equals(row.drillDownBucket()))
-        .map(
-            row -> {
-              boolean extra = "ANNUAL_EXTRA".equals(row.drillDownBucket());
-              var divisor = monthlyAverage && !extra ? months : BigDecimal.ONE;
-              var planned = extra ? row.planned() : divided(row.planned(), twelve);
-              if (!extra && !monthlyAverage && row.planned() != null) {
-                planned = row.planned().multiply(months).divide(twelve, 2, RoundingMode.HALF_UP);
-              }
-              var actual = divided(row.actual(), divisor);
-              var variance =
-                  actual == null || planned == null || (extra && elapsed)
-                      ? null
-                      : actual.subtract(planned);
-              var percent =
-                  variance == null || planned.signum() == 0
-                      ? null
-                      : variance.movePointRight(2).divide(planned, 1, RoundingMode.HALF_UP);
-              return new HistoryRow(
-                  row.categoryId(),
-                  row.label(),
-                  row.drillDownBucket(),
-                  planned,
-                  actual,
-                  divided(row.estimated(), divisor),
-                  variance,
-                  percent);
-            })
+    var rows = recurring(data);
+    var plannedRecurring =
+        rows.stream()
+            .map(SpendingComparisonReader.Row::planned)
+            .filter(java.util.Objects::nonNull)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+    var actualRecurring = data.hasObservations() ? recurringActual(rows) : null;
+    var extras = data.annualExtras();
+    boolean annual = window == SpendingComparisonReader.Window.FULL_YEAR;
+    var planned =
+        annual && extras != null ? plannedRecurring.add(extras.budget()) : plannedRecurring;
+    var actual =
+        annual && extras != null
+            ? sum(actualRecurring, extras.normalizedActual())
+            : actualRecurring;
+    boolean complete = complete(data, period);
+    var divisor = annual && monthlyAverage ? TWELVE : BigDecimal.ONE;
+    var displayedRows =
+        rows.stream()
+            .filter(
+                row ->
+                    nonzero(row.planned())
+                        || nonzero(row.actual())
+                        || nonzero(row.estimated())
+                        || row.bookings() > 0)
+            .map(
+                row -> {
+                  var inclusive =
+                      row.drillDownBucket() == null
+                          ? (data.hasObservations() ? BigDecimal.ZERO : null)
+                          : sum(row.actual(), row.estimated());
+                  return new RecurringRow(
+                      row,
+                      divided(row.planned(), divisor),
+                      divided(inclusive, divisor),
+                      !complete || inclusive == null || row.planned() == null
+                          ? null
+                          : divided(inclusive.subtract(row.planned()), divisor));
+                })
+            .toList();
+    return new Summary(
+        planned,
+        actual,
+        complete && actual != null ? actual.subtract(planned) : null,
+        plannedRecurring,
+        actualRecurring,
+        displayedRows,
+        complete);
+  }
+
+  private static List<SpendingComparisonReader.Row> recurring(
+      SpendingComparisonReader.Comparison data) {
+    return data.rows().stream()
+        .filter(row -> row.drillDownBucket() == null || "RECURRING".equals(row.drillDownBucket()))
         .toList();
+  }
+
+  private static BigDecimal recurringActual(List<SpendingComparisonReader.Row> rows) {
+    return rows.stream()
+        .filter(row -> row.drillDownBucket() != null)
+        .map(row -> sum(row.actual(), row.estimated()))
+        .reduce(BigDecimal.ZERO, AnnualCostsController::sum);
+  }
+
+  private static BigDecimal sum(BigDecimal first, BigDecimal second) {
+    return first == null || second == null ? null : first.add(second);
+  }
+
+  private static boolean nonzero(BigDecimal value) {
+    return value != null && value.signum() != 0;
+  }
+
+  private static boolean complete(
+      SpendingComparisonReader.Comparison data, SpendingComparisonReader.Period period) {
+    return data.hasObservations()
+        && data.expectedAccounts() > 0
+        && data.expectedAccounts() == data.fullyCoveredAccounts()
+        && !period.observationThrough().isBefore(period.through())
+        && data.unassignedCount() == 0
+        && data.unclassifiedCount() == 0
+        && data.missingFxCount() == 0
+        && (data.externalAnnualEstimate() == null
+            || data.externalAnnualEstimate().amount() != null);
   }
 
   private static BigDecimal divided(BigDecimal value, BigDecimal divisor) {
@@ -281,17 +344,30 @@ public class AnnualCostsController {
       LocalDate through,
       boolean elapsed,
       SpendingComparisonReader.Comparison comparison,
-      List<HistoryRow> rows) {}
+      HistoryAmounts amounts,
+      boolean complete,
+      boolean savedBudget) {}
 
-  public record HistoryRow(
-      Long categoryId,
-      String label,
-      String bucket,
+  public record HistoryAmounts(BigDecimal recurring, BigDecimal extras) {
+    public BigDecimal total() {
+      return sum(recurring, extras);
+    }
+  }
+
+  public record RecurringRow(
+      SpendingComparisonReader.Row source,
       BigDecimal planned,
       BigDecimal actual,
-      BigDecimal estimated,
-      BigDecimal variance,
-      BigDecimal percent) {}
+      BigDecimal difference) {}
+
+  public record Summary(
+      BigDecimal planned,
+      BigDecimal actual,
+      BigDecimal difference,
+      BigDecimal recurringPlanned,
+      BigDecimal recurringActual,
+      List<RecurringRow> rows,
+      boolean complete) {}
 
   private Tracking tracking(
       long portfolioId, AnnualCosts costs, CurrencyType currency, int month, LocalDate today) {
@@ -318,19 +394,22 @@ public class AnnualCostsController {
                           .regularCommitment();
                   var monthSpend = monthly.get(group.categoryId());
                   var yearSpend = ytd.get(group.categoryId());
+                  var plannedYtd =
+                      display(
+                          group
+                              .monthlyAmount()
+                              .multiply(BigDecimal.valueOf(ytdPeriod.plannedMonths())),
+                          currency);
+                  var actualYtd = yearSpend == null ? null : yearSpend.actual();
                   return new TrackingRow(
                       group.categoryId(),
                       group.name(),
                       display(group.monthlyAmount(), currency),
                       display(committed, currency),
                       monthSpend == null ? null : monthSpend.actual(),
-                      yearSpend == null ? null : yearSpend.actual(),
-                      display(
-                          group
-                              .monthlyAmount()
-                              .multiply(BigDecimal.valueOf(ytdPeriod.plannedMonths())),
-                          currency),
-                      yearSpend == null ? null : yearSpend.variance());
+                      actualYtd,
+                      plannedYtd,
+                      actualYtd == null ? null : actualYtd.subtract(plannedYtd));
                 })
             .toList();
     var yearTotals = schedule.year(costs.year());

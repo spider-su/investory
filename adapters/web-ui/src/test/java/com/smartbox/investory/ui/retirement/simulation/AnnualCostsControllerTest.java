@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.SpendingBudget;
 import com.smartbox.investory.retirement.api.RetirementPresentationApi;
 import com.smartbox.investory.retirement.api.model.SimulationScenario;
 import com.smartbox.investory.shared.currency.CurrencyType;
@@ -22,22 +24,30 @@ import org.springframework.ui.ExtendedModelMap;
 
 class AnnualCostsControllerTest {
   @Test
-  void comparesHistoryFrom2023AgainstTheSelectedBudgetAndIncludes2027ToDate() {
+  void showsHistoryWithoutSavedYearBudgetsAndReadsThe2027BenchmarkWithoutCreatingIt() {
     var plans = mock(RetirementPlanClient.class);
     var comparison = mock(SpendingComparisonReader.class);
+    var annualCosts = mock(AnnualCostsClient.class);
     var clock = Clock.fixed(Instant.parse("2027-02-10T12:00:00Z"), ZoneOffset.UTC);
     var controller =
         new AnnualCostsController(
             mock(ProfileClient.class),
             plans,
-            mock(AnnualCostsClient.class),
+            annualCosts,
             clock,
             comparison,
             mock(RetirementPresentationApi.class));
     when(plans.resolvePlanId(1L, 2L)).thenReturn(Optional.of(2L));
     var data = mock(SpendingComparisonReader.Comparison.class);
-    when(comparison.loadAgainstBudget(eq(1L), eq(2L), eq(CurrencyType.PLN), eq(2027), any()))
-        .thenReturn(Optional.of(data));
+    when(comparison.load(eq(1L), eq(2L), eq(CurrencyType.PLN), any())).thenReturn(Optional.empty());
+    when(comparison.loadObserved(eq(1L), eq(CurrencyType.PLN), any())).thenReturn(data);
+    when(data.hasObservations()).thenReturn(true);
+    when(data.rows()).thenReturn(List.of(row("RECURRING", "0", "80", "20")));
+    when(comparison.savedBudget(1L, 2L, CurrencyType.PLN, 2027))
+        .thenReturn(
+            Optional.of(
+                new SpendingBudget(
+                    "Saved", List.of(), new BigDecimal("990"), new BigDecimal("120"))));
     var model = new ExtendedModelMap();
 
     controller.annualCosts(
@@ -51,7 +61,6 @@ class AnnualCostsControllerTest {
         false,
         SpendingComparisonReader.Window.FULL_YEAR,
         null,
-        false,
         model);
 
     assertThat((List<?>) model.getAttribute("historyYears"))
@@ -62,33 +71,65 @@ class AnnualCostsControllerTest {
             ((List<?>) model.getAttribute("historyYears")).getLast();
     assertThat(current.through()).isEqualTo("2027-02-10");
     assertThat(current.elapsed()).isTrue();
+    assertThat(current.savedBudget()).isFalse();
+    assertThat(current.amounts().recurring()).isEqualByComparingTo("100");
+    assertThat((AnnualCostsController.HistoryAmounts) model.getAttribute("historyBenchmark"))
+        .satisfies(
+            benchmark -> {
+              assertThat(benchmark.recurring()).isEqualByComparingTo("1440");
+              assertThat(benchmark.extras()).isEqualByComparingTo("990");
+            });
+    verifyNoInteractions(annualCosts);
   }
 
   @Test
-  void proratesRecurringBudgetThroughTodayWithoutMixingEstimatesOrAnnualExtrasIntoVariance() {
+  void combinesAssignedEstimatesOnceAndWithholdsPartialDifferences() {
     var through = LocalDate.of(2028, 1, 16);
-    var recurring = row("RECURRING", "3720", "80", "32");
-    var extras = row("ANNUAL_EXTRA", "1200", "50", "10");
-    var outside = row("OUTSIDE_BUDGET", null, "1000", "0");
-
-    var totals =
-        AnnualCostsController.historyRows(
-            List.of(recurring, extras, outside), through, true, false);
-    assertThat(totals).hasSize(2);
-    assertThat(totals.getFirst().planned()).isEqualByComparingTo("160");
-    assertThat(totals.getFirst().actual()).isEqualByComparingTo("80");
-    assertThat(totals.getFirst().estimated()).isEqualByComparingTo("32");
-    assertThat(totals.getFirst().variance()).isEqualByComparingTo("-80");
-    assertThat(totals.getFirst().percent()).isEqualByComparingTo("-50");
-    assertThat(totals.getLast().planned()).isEqualByComparingTo("1200");
-    assertThat(totals.getLast().variance()).isNull();
-
-    var averages =
-        AnnualCostsController.historyRows(List.of(recurring, extras), through, true, true);
-    assertThat(averages.getFirst().planned()).isEqualByComparingTo("310");
-    assertThat(averages.getFirst().actual()).isEqualByComparingTo("155");
-    assertThat(averages.getFirst().estimated()).isEqualByComparingTo("62");
-    assertThat(averages.getLast()).isEqualTo(totals.getLast());
+    var period =
+        AnnualCostsController.period(
+            2028, 1, SpendingComparisonReader.Window.YEAR_TO_DATE, through);
+    assertThat(
+            period
+                .plannedMonthEquivalent()
+                .multiply(new BigDecimal("310"))
+                .setScale(2, java.math.RoundingMode.HALF_UP))
+        .isEqualByComparingTo("160");
+    var data = mock(SpendingComparisonReader.Comparison.class);
+    when(data.hasObservations()).thenReturn(true);
+    when(data.expectedAccounts()).thenReturn(1);
+    when(data.fullyCoveredAccounts()).thenReturn(1).thenReturn(0);
+    when(data.rows())
+        .thenReturn(
+            List.of(
+                row("RECURRING", "160", "80", "32"),
+                row("ANNUAL_EXTRA", null, "50", "10"),
+                row("OUTSIDE_BUDGET", null, "1000", "0"),
+                row(null, "20", null, null)));
+    when(data.annualExtras())
+        .thenReturn(
+            new SpendingComparisonReader.AnnualExtras(
+                period.from(),
+                through,
+                new BigDecimal("50"),
+                new BigDecimal("200"),
+                new BigDecimal("150"),
+                new BigDecimal("10"),
+                null,
+                List.of()));
+    var summary =
+        AnnualCostsController.summarize(
+            data, period, SpendingComparisonReader.Window.YEAR_TO_DATE, true);
+    assertThat(summary.planned()).isEqualByComparingTo("180");
+    assertThat(summary.actual()).isEqualByComparingTo("112");
+    assertThat(summary.difference()).isEqualByComparingTo("-68");
+    assertThat(summary.rows()).hasSize(2);
+    assertThat(summary.rows().getLast().planned()).isEqualByComparingTo("20");
+    var partial =
+        AnnualCostsController.summarize(
+            data, period, SpendingComparisonReader.Window.YEAR_TO_DATE, true);
+    assertThat(partial.actual()).isEqualByComparingTo("112");
+    assertThat(partial.difference()).isNull();
+    assertThat(partial.rows().getFirst().difference()).isNull();
   }
 
   private static SpendingComparisonReader.Row row(
@@ -97,8 +138,8 @@ class AnnualCostsControllerTest {
         null,
         bucket,
         planned == null ? null : new BigDecimal(planned),
-        new BigDecimal(actual),
-        new BigDecimal(estimate),
+        actual == null ? null : new BigDecimal(actual),
+        estimate == null ? null : new BigDecimal(estimate),
         null,
         null,
         1,

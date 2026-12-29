@@ -708,6 +708,37 @@
 .iv-annual-costs__legend-name > i { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--distribution-color); }
 .iv-annual-costs__legend-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iv-annual-costs__legend-row strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.iv-cost-evidence,
+.iv-cost-cards > div {
+  border: 1px solid var(--iv-border);
+  border-radius: var(--iv-radius);
+  background: var(--iv-surface-muted);
+  padding: .75rem;
+}
+.iv-cost-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
+.iv-cost-cards strong { display: block; font-size: clamp(1rem, 2vw, 1.35rem); font-variant-numeric: tabular-nums; }
+.iv-cost-cards small { color: var(--iv-text-muted); }
+.iv-annual-costs-page .iv-planning-summary__item:first-child > strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.iv-retirement-surface .iv-cost-table { min-width: 0; }
+.iv-cost-table td { font-variant-numeric: tabular-nums; }
+.iv-cost-bar { display: block; width: 100%; height: .55rem; accent-color: var(--tblr-primary); }
+.iv-cost-bar--extra { accent-color: var(--tblr-purple, #8b5cf6); }
+.iv-cost-chart-row { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: .5rem; margin: .5rem 0; }
+.iv-cost-chart-bars { display: grid; gap: .2rem; }
+@media (max-width: 470px) {
+  .iv-cost-cards { grid-template-columns: 1fr; }
+  .iv-cost-cards > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .5rem; }
+  .iv-cost-cards small { grid-column: 1 / -1; }
+  .iv-cost-table { table-layout: fixed; }
+  .iv-cost-table thead th:first-child { width: 31%; }
+  .iv-cost-table :is(th, td) { padding-inline: .3rem; overflow-wrap: anywhere; }
+  .iv-cost-table thead th { white-space: normal; font-size: .65rem; letter-spacing: 0; }
+}
 @media (max-width: 600px) { .iv-annual-costs__totals { grid-template-columns: 1fr; } }
 @media (max-width: 640px) { .iv-annual-costs__distribution { grid-template-columns: 1fr; justify-items: center; } .iv-annual-costs__legend { width: 100%; grid-template-columns: 1fr; } .iv-annual-costs-page .iv-annual-costs__table th:first-child { width: 42%; } .iv-annual-costs-page .iv-annual-costs__table th:nth-child(2) { width: 25%; } .iv-annual-costs-page .iv-annual-costs__table th:nth-child(3) { width: 33%; } }
 .iv-simulation-editor__lifecycle { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--iv-border); }

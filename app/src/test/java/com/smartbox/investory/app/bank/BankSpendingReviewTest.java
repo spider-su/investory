@@ -207,6 +207,20 @@ class BankSpendingReviewTest {
         .filteredOn(row -> row.label().equals("Annual extras"))
         .singleElement()
         .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("1.01"));
+    var unassigned =
+        BankSpendingReview.monitor(
+            budget,
+            report,
+            Map.of(),
+            Map.of(),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            true,
+            true,
+            Entry::amount);
+    assertThat(unassigned.unassignedCount()).isEqualTo(3);
+    assertThat(unassigned.unassignedAmount()).isEqualByComparingTo("2");
   }
 
   @Test

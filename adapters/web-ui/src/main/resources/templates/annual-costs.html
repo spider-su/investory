@@ -6,6 +6,7 @@
   <link href="/css/tabler.min.css" rel="stylesheet">
   <th:block th:replace="~{fragments/theme-head :: theme}"></th:block>
   <link href="/css/planning.css" rel="stylesheet">
+  <script defer src="/js/annual-costs.js"></script>
 </head>
 <body>
 <main class="iv-app iv-planning-page iv-retirement-surface iv-annual-costs-page">
@@ -24,9 +25,15 @@
           <label for="annual-cost-year" class="form-label mb-0">Year</label><input id="annual-cost-year" class="form-control" type="number" name="year" min="1900" max="2200" required th:value="${selectedYear}" style="width: 6.5rem">
           <button class="btn btn-outline-secondary" type="submit">Open</button>
           <input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}">
-          <input type="hidden" name="compare" th:value="${compare}"><input type="hidden" name="history" th:value="${history}"><input type="hidden" name="monthlyAverage" th:value="${monthlyAverage}"><input type="hidden" name="window" th:value="${window}"><input type="hidden" name="month" th:value="${selectedMonth}"><input type="hidden" name="actualDonut" th:value="${actualDonut}">
+          <input type="hidden" name="compare" th:value="${compare}"><input type="hidden" name="history" th:value="${history}"><input type="hidden" name="monthlyAverage" th:value="${monthlyAverage}"><input type="hidden" name="window" th:value="${window}"><input type="hidden" name="month" th:value="${selectedMonth}">
         </form>
       </div>
+      <nav th:unless="${noSavedPlan}" class="d-flex gap-2 mb-3" aria-label="Budget years">
+        <a th:if="${selectedYear > 1900}" class="btn btn-outline-secondary btn-sm"
+           th:href="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId},planId=${selectedPlanId},year=${selectedYear - 1},selectedScenario=${selectedScenario},planningDisplayCurrency=${planningDisplayCurrency},compare=${compare},history=${history},monthlyAverage=${monthlyAverage},window=${window},month=${selectedMonth})}">Previous year</a>
+        <a th:if="${selectedYear < 2200}" class="btn btn-outline-secondary btn-sm"
+           th:href="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId},planId=${selectedPlanId},year=${selectedYear + 1},selectedScenario=${selectedScenario},planningDisplayCurrency=${planningDisplayCurrency},compare=${compare},history=${history},monthlyAverage=${monthlyAverage},window=${window},month=${selectedMonth})}">Next year</a>
+      </nav>
 
       <div th:if="${annualCostsError != null}" class="alert alert-danger" role="alert" th:text="${annualCostsError}">Unable to save annual costs.</div>
       <div th:if="${noSavedPlan}" class="alert alert-info mb-0">Save a simulation plan before adding cost groups. <a th:href="@{/portfolios/{portfolioId}/simulation/plan/edit(portfolioId=${portfolioId},planningDisplayCurrency=${planningDisplayCurrency},selectedScenario=${selectedScenario})}">Create a plan</a>.</div>
@@ -36,120 +43,12 @@
         <a class="nav-link" th:classappend="${compare and !history} ? 'active'" th:attr="aria-current=${compare and !history ? 'page' : null}" th:href="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId},planId=${selectedPlanId},year=${selectedYear},selectedScenario=${selectedScenario},planningDisplayCurrency=${planningDisplayCurrency},compare=true)}">Planned vs. actual</a>
         <a class="nav-link" th:classappend="${history} ? 'active'" th:attr="aria-current=${history ? 'page' : null}" th:href="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId},planId=${selectedPlanId},year=${selectedYear},selectedScenario=${selectedScenario},planningDisplayCurrency=${planningDisplayCurrency},history=true,monthlyAverage=${monthlyAverage})}">Historical comparison</a>
       </nav>
-      <section th:if="${history and !noSavedPlan}" aria-labelledby="spending-history-title">
-        <h3 id="spending-history-title" class="h3">Historical comparison</h3>
-        <p th:text="|${selectedYear} plan: ${planName}. Amounts in ${planningDisplayCurrency}.|"></p>
-        <form method="get" th:action="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId})}" class="d-flex flex-wrap align-items-end gap-2 mb-3">
-          <input type="hidden" name="history" value="true"><input type="hidden" name="planId" th:value="${selectedPlanId}">
-          <input type="hidden" name="year" th:value="${selectedYear}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}">
-          <input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}">
-          <div><label class="form-label" for="history-unit">Show amounts as</label>
-            <select id="history-unit" class="form-select" name="monthlyAverage">
-              <option value="false" th:selected="${!monthlyAverage}">Annual total</option>
-              <option value="true" th:selected="${monthlyAverage}">Monthly average</option>
-            </select>
-          </div>
-          <button type="submit" class="btn btn-outline-secondary">Show</button>
-        </form>
-        <p class="text-secondary">Variance is confirmed spending minus plan; estimates and unresolved outflows do not enter it. With incomplete coverage, figures reflect imported activity only. Monthly averages divide by the elapsed calendar period, not by months with imports. Annual extras always show period totals.</p>
-        <p class="d-md-none text-secondary">Scroll each table to see all amounts.</p>
-        <p th:if="${historyYears.isEmpty()}" class="alert alert-info">No historical comparison is available for this plan year.</p>
-        <section class="mb-4" th:each="observed : ${historyYears}" th:with="evidence=${observed.comparison}" th:attr="aria-label=|${observed.year} spending history|">
-          <h4 class="h4" th:text="|${observed.year}${observed.elapsed ? ' year to date' : ''}|"></h4>
-          <p>
-            <strong th:if="${evidence.expectedAccounts == 0 or evidence.fullyCoveredAccounts != evidence.expectedAccounts}" class="text-warning">Incomplete or unverified coverage.</strong>
-            <span th:text="|${evidence.fullyCoveredAccounts} of ${evidence.expectedAccounts} expected accounts verified across ${observed.from} to ${observed.through}.|"></span>
-            <span th:if="${evidence.missingFxCount > 0}" th:text="|${evidence.missingFxCount} bookings lack exchange rates.|"></span>
-            <span th:if="${!evidence.hasObservations}">No observed spending data.</span>
-          </p>
-          <p th:if="${observed.elapsed and !monthlyAverage}" class="text-secondary">Recurring budget is prorated through the elapsed day. Annual extras retain the full-year plan with no YTD variance.</p>
-          <th:block th:replace="~{:: comparisonEvidence(${evidence},${observed.year},${observed.from},${observed.through},true)}"></th:block>
-          <p th:if="${evidence.unclassifiedCount > 0}">
-            <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${observed.year},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='NEEDS_CLASSIFICATION',from=${observed.from},through=${observed.through},budgetYear=${selectedYear},planningDisplayCurrency=${planningDisplayCurrency},monthlyAverage=${monthlyAverage})} + '#bank-transaction-review'"
-               th:text="|${evidence.unclassifiedCount} unclassified transactions|"></a>:
-            <span th:text="${evidence.unclassifiedOutflow == null ? 'outflow unavailable' : format.money(evidence.unclassifiedOutflow) + ' unclassified outflow'}"></span>
-          </p>
-          <div class="table-responsive" role="region" tabindex="0" th:aria-label="|Spending amounts for ${observed.year}|">
-            <table class="table table-sm table-vcenter iv-annual-costs__comparison-table">
-              <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Planned</th><th scope="col" class="text-end">Confirmed</th><th scope="col" class="text-end">Estimated</th><th scope="col" class="text-end">Variance</th><th scope="col" class="text-end">Variance %</th></tr></thead>
-              <tbody th:each="section : ${ {'Recurring costs', 'Annual extras', 'Needs assignment'} }">
-                <tr><th colspan="6" scope="rowgroup" th:text="${section}"></th></tr>
-                <tr th:each="row : ${observed.rows}" th:if="${section == 'Annual extras' ? row.bucket == 'ANNUAL_EXTRA' : (section == 'Needs assignment' ? row.bucket == 'UNASSIGNED' : row.bucket != 'ANNUAL_EXTRA' and row.bucket != 'UNASSIGNED')}">
-                  <th scope="row" th:text="${row.label}"></th>
-                  <td class="text-end" th:text="${row.planned == null ? '—' : format.money(row.planned)}"></td>
-                  <td class="text-end" th:each="estimate : ${ {false, true} }" th:with="amount=${estimate ? row.estimated : row.actual}">
-                    <a th:if="${row.bucket != null and amount != null}"
-                       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${observed.year},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',estimated=${estimate},linkedCategoryId=${row.categoryId},spendingBucket=${row.bucket},from=${observed.from},through=${observed.through},budgetYear=${selectedYear},planningDisplayCurrency=${planningDisplayCurrency},monthlyAverage=${monthlyAverage})} + '#bank-transaction-review'"
-                       th:text="${format.money(amount)}"></a>
-                    <span th:if="${amount == null or row.bucket == null}" th:text="${amount == null ? '—' : format.money(amount)}"></span>
-                  </td>
-                  <td class="text-end" th:text="${row.variance == null ? '—' : format.money(row.variance)}"></td>
-                  <td class="text-end" th:text="${row.percent == null ? '—' : row.percent.toPlainString() + '%'}"></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </section>
-      <section th:if="${compare and !history and !noSavedPlan}" aria-labelledby="spending-comparison-title">
-        <h3 id="spending-comparison-title" class="h3">Planned vs. actual</h3>
-        <form method="get" th:action="@{/portfolios/{id}/simulation/annual-costs(id=${portfolioId})}" class="d-flex flex-wrap align-items-end gap-2 mb-3">
-          <input type="hidden" name="compare" value="true"><input type="hidden" name="planId" th:value="${selectedPlanId}"><input type="hidden" name="year" th:value="${selectedYear}"><input type="hidden" name="selectedScenario" th:value="${selectedScenario}"><input type="hidden" name="planningDisplayCurrency" th:value="${planningDisplayCurrency}">
-          <div><label class="form-label" for="spending-window">Period</label><select id="spending-window" class="form-select" name="window">
-            <option value="FULL_YEAR" th:selected="${window.name() == 'FULL_YEAR'}">Full year</option>
-            <option value="YEAR_TO_DATE" th:selected="${window.name() == 'YEAR_TO_DATE'}">Year to date</option>
-            <option value="MONTH" th:selected="${window.name() == 'MONTH'}">Month</option>
-          </select></div>
-          <div><label class="form-label" for="spending-month">Month (monthly view)</label><select id="spending-month" class="form-select" name="month">
-            <option th:each="month : ${months}" th:value="${month.value}" th:selected="${month.value == selectedMonth}" th:text="${#strings.capitalize(#strings.toLowerCase(month.name()))}"></option>
-          </select></div>
-          <div><label class="form-label" for="spending-donut">Distribution</label><select id="spending-donut" class="form-select" name="actualDonut">
-            <option value="false" th:selected="${!actualDonut}">Planned</option>
-            <option value="true" th:selected="${actualDonut}">Actual</option>
-          </select></div>
-          <button class="btn btn-outline-secondary" type="submit">Update comparison</button>
-        </form>
-        <p th:if="${comparison == null}" class="alert alert-info">No saved Annual Costs breakdown for this plan and year. Open the Budget view to set it up.</p>
-        <div th:if="${comparison != null}" th:with="total=${comparison.total}">
-          <p th:text="|${comparisonPeriod.from} to ${comparisonPeriod.through} · ${planningDisplayCurrency}|"></p>
-          <p th:if="${comparisonPeriod.observationThrough().isBefore(comparisonPeriod.through) and !comparisonPeriod.observationThrough().isBefore(comparisonPeriod.from)}"
-             class="text-secondary" th:text="|Actuals through ${comparisonPeriod.observationThrough()}; planned amounts cover the selected period.|"></p>
-          <p th:if="${comparison.verifiedFrom != null}" th:text="|Verified statement range: ${comparison.verifiedFrom} to ${comparison.verifiedThrough}. ${comparison.fullyCoveredAccounts} of ${comparison.expectedAccounts} expected accounts cover the entire period.|"></p>
-          <p th:if="${comparison.expectedAccounts == 0 or comparison.expectedAccounts != comparison.fullyCoveredAccounts}" class="text-secondary">Statement coverage is incomplete. Booked totals may understate actual spending.</p>
-          <p th:if="${comparison.missingFxCount > 0}" class="alert alert-warning" th:text="|${comparison.missingFxCount} relevant bookings lack booking-date FX. Affected amounts are unavailable, not zero.|"></p>
-          <p th:unless="${comparisonPeriod.includeAnnualExtras}" class="text-secondary">Annual extras have no monthly schedule. They are shown in actuals but excluded from period variance.</p>
-          <th:block th:replace="~{:: comparisonEvidence(${comparison},${selectedYear},${comparisonPeriod.from},${comparisonDrillDownThrough},false)}"></th:block>
-          <div th:if="${!#lists.isEmpty(distributionRows)}" class="iv-annual-costs__distribution">
-            <div class="iv-annual-costs__donut" role="img" th:aria-label="${actualDonut ? 'Actual distribution of positive known amounts' : 'Planned distribution'}" th:style="'background: ' + ${distributionGradient}">
-              <div class="iv-annual-costs__donut-center"><span th:text="${actualDonut ? 'Positive actuals' : 'Planned total'}"></span><strong th:text="${format.compactMoney(distributionTotal)}"></strong></div>
-            </div>
-            <div class="iv-annual-costs__legend">
-              <div class="iv-annual-costs__legend-row" th:each="row : ${distributionRows}">
-                <span class="iv-annual-costs__legend-name"><i aria-hidden="true" th:style="'--distribution-color: ' + ${row.color}"></i><span th:text="${row.name}"></span></span>
-                <strong th:text="${format.compactMoney(row.monthlyAmount)}"></strong>
-              </div>
-            </div>
-          </div>
-          <p class="small text-secondary d-md-none mb-1">Scroll the table for more columns.</p>
-          <div class="table-responsive" role="region" aria-label="Spending comparison table" tabindex="0">
-            <table class="table table-vcenter iv-annual-costs__comparison-table">
-              <thead><tr><th scope="col">Cost group</th><th scope="col" class="text-end">Planned</th><th scope="col" class="text-end">Actual</th><th scope="col" class="text-end">Estimated</th><th scope="col" class="text-end">Variance</th><th scope="col" class="text-end">Utilization</th></tr></thead>
-              <tbody><tr th:each="row : ${comparison.rows}"><th:block th:replace="~{:: spendingComparisonCells(${row})}"></th:block></tr></tbody>
-              <tfoot><tr class="fw-bold"><th:block th:replace="~{:: spendingComparisonCells(${total})}"></th:block></tr></tfoot>
-            </table>
-          </div>
-          <p class="text-secondary">Variance = comparable booked actual minus planned. Estimates are shown separately. Positive means overspend. A dash means unavailable or not budgeted.</p>
-          <p th:text="|Normalized booked spending before adjustments: ${comparison.grossActual == null ? 'unavailable' : format.money(comparison.grossActual)}; after adjustments: ${total.actual == null ? 'unavailable' : format.money(total.actual)}.|"></p>
-          <p><a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',spendingBucket='UNASSIGNED',estimated=false,from=${comparisonPeriod.from},through=${comparisonDrillDownThrough})} + '#bank-transaction-review'"
-                th:text="|${comparison.unassignedCount} bookings lack category or treatment|"></a>
-            <span th:text="|(net ${comparison.unassignedAmount == null ? 'unavailable' : format.money(comparison.unassignedAmount)}).|"></span>
-            <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='NEEDS_CLASSIFICATION',from=${comparisonPeriod.from},through=${comparisonDrillDownThrough})} + '#bank-transaction-review'"
-               th:text="|${comparison.unclassifiedCount} need classification|"></a>
-            <span th:text="|(outflows ${comparison.unclassifiedOutflow == null ? 'unavailable' : format.money(comparison.unclassifiedOutflow)}).|"></span></p>
-          <p th:if="${comparison.estimatedCount > 0 or comparison.uncertainEstimateCount > 0}" th:text="|${comparison.estimatedCount} owner-confirmed allocations are estimated, not booked spending. ${comparison.uncertainEstimateCount} previously confirmed allocations need review and are excluded.|"></p>
-        </div>
-        <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${comparisonPeriod.from},through=${comparisonDrillDownThrough})}">Open Bank Review</a>
-      </section>
+      <th:block th:if="${history and !noSavedPlan}">
+        <section th:replace="~{fragments/annual-cost-comparison :: history}"></section>
+      </th:block>
+      <th:block th:if="${compare and !history and !noSavedPlan}">
+        <section th:replace="~{fragments/annual-cost-comparison :: comparison}"></section>
+      </th:block>
       <div th:if="${!noSavedPlan and !compare and !history}">
         <p class="d-flex flex-wrap gap-3">
           <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId})} + '#bank-planning-title'">Review the bank spending baseline</a>
@@ -262,52 +161,6 @@
     </div>
   </section>
 </main>
-<th:block th:if="${false}"><th:block th:fragment="spendingComparisonCells(row)">
-  <th scope="row" th:text="${row.label}"></th>
-  <td class="text-end" th:text="${row.planned == null ? '—' : format.money(row.planned)}"></td>
-  <td class="text-end">
-    <a th:if="${row.bookings > 0 and row.drillDownBucket != null}"
-       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',estimated=false,linkedCategoryId=${row.categoryId},spendingBucket=${row.drillDownBucket},from=${comparisonPeriod.from},through=${comparisonDrillDownThrough})} + '#bank-transaction-review'"
-       th:text="${row.actual == null ? 'Unavailable' : format.money(row.actual)}"></a>
-    <span th:unless="${row.bookings > 0 and row.drillDownBucket != null}" th:text="${row.actual == null ? '—' : format.money(row.actual)}"></span>
-  </td>
-  <td class="text-end">
-    <a th:if="${row.estimated != null and row.estimated.signum() != 0 and row.drillDownBucket != null}"
-       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',estimated=true,linkedCategoryId=${row.categoryId},spendingBucket=${row.drillDownBucket},from=${comparisonPeriod.from},through=${comparisonDrillDownThrough})} + '#bank-transaction-review'"
-       th:text="${format.money(row.estimated)}"></a>
-    <span th:unless="${row.estimated != null and row.estimated.signum() != 0 and row.drillDownBucket != null}" th:text="${row.estimated == null ? '—' : format.money(row.estimated)}"></span>
-  </td>
-  <td class="text-end" th:classappend="${row.status()}" th:text="${row.variance == null ? '—' : format.money(row.variance)}"></td>
-  <td class="text-end" th:classappend="${row.status()}" th:text="${row.utilization == null ? '—' : row.utilization.toPlainString() + '%'}"></td>
-</th:block></th:block>
-<th:block th:if="${false}"><th:block th:fragment="comparisonEvidence(data,observationYear,from,through,historyMode)"
-    th:with="extras=${data.annualExtras},external=${data.externalAnnualEstimate},income=${data.householdIncome}">
-  <div class="mb-3">
-    <p th:if="${extras != null}" class="mb-1">
-      <strong>Annual extras, cumulative</strong>
-      <span th:if="${extras.through != null}" th:text="| (${extras.from} to ${extras.through})|"></span>:
-      <a th:if="${extras.actual != null}"
-         th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${observationYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',estimated=false,spendingBucket='ANNUAL_EXTRA',from=${extras.from},through=${extras.through},budgetYear=${historyMode ? selectedYear : null},planningDisplayCurrency=${planningDisplayCurrency},monthlyAverage=${historyMode ? monthlyAverage : null})} + '#bank-transaction-review'"
-         th:text="|${format.money(extras.actual)} booked|"></a>
-      <span th:unless="${extras.actual != null}">Booked amount unavailable</span>
-      <span th:text="| · ${format.money(extras.budget)} annual budget · ${extras.remaining == null ? 'remaining unavailable' : format.money(extras.remaining) + ' remaining after booked extras'}.|"></span>
-    </p>
-    <p th:if="${external != null}" class="mb-1">
-      <strong>External annual travel estimate:</strong>
-      <span th:text="|${format.money(external.amount)} PLN · ${external.evidence}|"></span>
-      <span class="text-secondary">Not booked spending. Excluded from variance and remaining budget.</span>
-    </p>
-    <p th:if="${income != null}" class="mb-1">
-      <strong>Normalized household income<span th:if="${historyMode}"> (period total)</span>:</strong>
-      <a th:if="${income.actual != null}"
-         th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${observationYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='ALL',kind='INCOME',from=${from},through=${through},budgetYear=${historyMode ? selectedYear : null},planningDisplayCurrency=${planningDisplayCurrency},monthlyAverage=${historyMode ? monthlyAverage : null})} + '#bank-transaction-review'"
-         th:text="${format.money(income.actual)}"></a>
-      <span th:if="${income.actual == null and income.missingFxCount == 0}">No observed amount.</span>
-      <span th:if="${income.missingFxCount > 0}" th:text="|Unavailable: ${income.missingFxCount} income bookings lack booking-date FX.|"></span>
-      <span class="text-secondary">No comparable household-income budget in Annual Costs.</span>
-    </p>
-  </div>
-</th:block></th:block>
 <div th:replace="~{fragments/app-footer :: buildFooter}"></div>
 </body>
 </html>

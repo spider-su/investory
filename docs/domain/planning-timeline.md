@@ -188,20 +188,23 @@ portfolio on demand and excludes purchases without enough remaining refundable a
 Spending links do not change source evidence, normalization exclusions or Planning approvals.
 
 From Annual Costs, open **Planned vs. actual**. The comparison reads the saved Annual Costs
-breakdown without creating one. Monthly budgets (including other planned monthly costs) multiply
-by the number of months in the selected month, year-to-date or full-year view. Annual extras have
-no monthly schedule: the month and year-to-date views show their actuals but do not include those
-linked extras in variance. Full-year variance includes the annual extras budget. Positive variance
-means overspend; only booked actual enters variance. Estimates are shown separately.
+breakdown without creating one. Month compares one month of recurring budget; year to date uses
+elapsed months, including the elapsed fraction of the current month. Annual compares the full
+plan and defaults the recurring table to arithmetic monthly equivalents. Household actuals include
+assigned, owner-confirmed estimates once. The evidence strip links to booked and estimated
+components and to unresolved rows. Comparison differences are unavailable if coverage or
+classification is incomplete. Annual extras use one full-year allowance and stay outside month
+and year-to-date differences. The cumulative breakdown uses net booked amounts by spending
+category, with estimates identified separately. Applicable off-account annual evidence enters
+completed annual totals once and is never allocated to months. PLN annual evidence uses a
+year-end FX reference in other display currencies, not a fabricated booking date. The combined
+total is unavailable if that conversion is unavailable.
 
-**Historical comparison** uses the selected plan year's saved amounts and category IDs against
-the preceding two years of available calendar periods. If the selected year is current, it also
-shows year-to-date. It prorates the current year's recurring budget by elapsed calendar months,
-including the elapsed fraction of the current month. Monthly averages divide imported totals by
-the same elapsed period; incomplete imports are flagged, not extrapolated. Annual extras stay
-in annual amounts even in monthly-average view, with no year-to-date variance. Confirmed spending,
-estimates and unresolved outflows remain separate, and the transaction links preserve the
-observation year, category, dates and evidence type without changing the budget.
+**Historical comparison** shows available annual household actuals from 2023 and the current
+year to date, even if a historical budget was not saved. Each saved year budget is linked
+separately from the read-only 2027 plan benchmark. Monthly averages divide both components by
+elapsed calendar months; incomplete observations are flagged and never extrapolated. Drilldowns
+preserve the booking year, category, dates and evidence type without changing the budget.
 
 Annual Costs can hold an explicit budget for one saved plan and calendar year. Set it with
 `PUT /api/v1/portfolios/{portfolioId}/retirement/plans/{planId}/annual-costs?year=...`, providing
@@ -310,8 +313,8 @@ against known evidence, then resolve the remaining review rows or leave them unr
 Separate recurring household spending, annual extras, rental operations, outside-household
 activity, and internal or compensating transfers. Keep rental and business funding out of booked
 ordinary household income. Annual extras use one plan amount regardless of descriptive category;
-only the observed total reduces the remaining budget. Coverage gaps and off-account estimates
-are not proof that the unused balance was unspent. Factual bookings establish observation even
+the normalized total reduces the remaining budget. The result is provisional when evidence is
+incomplete; off-account estimates are not booked cash. Factual bookings establish observation even
 if every booking in the period is excluded: normalized actuals can be zero while verified
 statement coverage is still incomplete.
 

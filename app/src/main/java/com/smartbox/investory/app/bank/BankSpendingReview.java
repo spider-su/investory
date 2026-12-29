@@ -897,7 +897,30 @@ public final class BankSpendingReview {
       boolean includeAnnualExtras,
       boolean hasObservationEvidence,
       Function<Entry, BigDecimal> convert) {
-    var months = BigDecimal.valueOf(plannedMonths);
+    return monitor(
+        budget,
+        report,
+        assignments,
+        categoryNames,
+        from,
+        through,
+        BigDecimal.valueOf(plannedMonths),
+        includeAnnualExtras,
+        hasObservationEvidence,
+        convert);
+  }
+
+  static SpendingComparisonReader.Comparison monitor(
+      SpendingBudget budget,
+      Report report,
+      Map<EntryId, Assignment> assignments,
+      Map<Long, String> categoryNames,
+      LocalDate from,
+      LocalDate through,
+      BigDecimal months,
+      boolean includeAnnualExtras,
+      boolean hasObservationEvidence,
+      Function<Entry, BigDecimal> convert) {
     var groups = new LinkedHashMap<Long, Bucket>();
     for (var group : budget.groups()) {
       var existing = groups.get(group.categoryId());
@@ -923,6 +946,7 @@ public final class BankSpendingReview {
             "Annual extras",
             "ANNUAL_EXTRA",
             includeAnnualExtras ? budget.annualExtras() : null);
+    var extraPurposes = new LinkedHashMap<Long, Bucket>();
     var unassigned = new Bucket(null, "Unassigned bank spending", "UNASSIGNED", null);
     var outside = new Bucket(null, "Outside household budget", "OUTSIDE_BUDGET", null);
     var all = new Bucket(null, "Total", "ALL_SPENDING", null);
@@ -964,11 +988,13 @@ public final class BankSpendingReview {
         missing++;
         if (purchase) grossAvailable = false;
       }
+      boolean needsAssignment = false;
       for (var allocation : amounts.entrySet()) {
         var assignment = assignments.get(allocation.getKey());
         Bucket bucket;
         if (assignment == null || !assignment.complete()) {
           bucket = unassigned;
+          needsAssignment = true;
         } else if (assignment.treatment() == Treatment.OUTSIDE_BUDGET) {
           bucket = outside;
         } else if (assignment.treatment() == Treatment.ANNUAL_EXTRA) {
@@ -986,7 +1012,21 @@ public final class BankSpendingReview {
                           null));
         }
         boolean isComparable = bucket != outside && (includeAnnualExtras || bucket != extras);
-        bucket.bookings++;
+        if (bucket != unassigned) bucket.bookings++;
+        if (bucket == extras) {
+          var purpose =
+              extraPurposes.computeIfAbsent(
+                  assignment.categoryId(),
+                  id ->
+                      new Bucket(
+                          id,
+                          id == null ? "Uncategorized" : categoryNames.getOrDefault(id, "Other"),
+                          id == null ? "ANNUAL_EXTRA_UNCATEGORIZED" : "ANNUAL_EXTRA",
+                          null));
+          purpose.bookings++;
+          if (converted == null) purpose.missing(estimated);
+          else purpose.add(converted.get(allocation.getKey()).negate(), estimated);
+        }
         if (converted != null) {
           var amount = converted.get(allocation.getKey()).negate();
           bucket.add(amount, estimated);
@@ -999,6 +1039,7 @@ public final class BankSpendingReview {
           if (isComparable) comparable.missing(estimated);
         }
       }
+      if (needsAssignment) unassigned.bookings++;
     }
     var rows = new ArrayList<>(groups.values());
     rows.add(other);
@@ -1027,7 +1068,14 @@ public final class BankSpendingReview {
         null,
         0,
         0,
-        observed);
+        observed,
+        List.of(),
+        null,
+        null,
+        null,
+        extraPurposes.values().stream().map(bucket -> bucket.row(hasObservations, bucket)).toList(),
+        List.of(),
+        0);
   }
 
   private static final class Bucket {

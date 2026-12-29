@@ -173,19 +173,19 @@ class AnnualCostsSpendingComparisonTest {
         .thenReturn(
             Optional.of(
                 new SpendingBudget("Saved", List.of(), new BigDecimal("120"), BigDecimal.ZERO)));
+    var travel =
+        new BankAnnualExtraEstimate.Item(2027, 2, new BigDecimal("40"), "Synthetic evidence");
     when(jdbc.query(
             contains("bank_review_annual_travel_estimate"),
             ArgumentMatchers.<RowMapper<BankAnnualExtraEstimate.Item>>any(),
             eq(1L),
             eq(2027)))
+        .thenReturn(List.of(travel))
         .thenReturn(
             List.of(
                 new BankAnnualExtraEstimate.Item(
-                    2027, 2, new BigDecimal("40"), "Synthetic evidence")))
-        .thenReturn(
-            List.of(
-                new BankAnnualExtraEstimate.Item(
-                    2027, 1, new BigDecimal("40"), "Synthetic evidence")));
+                    2027, 1, new BigDecimal("40"), "Synthetic evidence")))
+        .thenReturn(List.of(travel));
     var start = LocalDate.of(2027, 2, 1);
 
     var month =
@@ -194,6 +194,7 @@ class AnnualCostsSpendingComparisonTest {
     assertThat(month.total().actual()).isEqualByComparingTo("20");
     assertThat(month.total().variance()).isEqualByComparingTo("0");
     assertThat(month.annualExtras().actual()).isEqualByComparingTo("90");
+    assertThat(month.annualExtras().normalizedActual()).isEqualByComparingTo("90");
     assertThat(month.annualExtras().budget()).isEqualByComparingTo("120");
     assertThat(month.annualExtras().remaining()).isEqualByComparingTo("30");
     assertThat(month.annualExtras().through()).isEqualTo("2027-02-28");
@@ -217,8 +218,33 @@ class AnnualCostsSpendingComparisonTest {
     assertThat(full.total().variance()).isEqualByComparingTo("-25");
     assertThat(full.externalAnnualEstimate().amount()).isEqualByComparingTo("40");
     assertThat(full.externalAnnualEstimate().evidence()).isEqualTo("Synthetic evidence");
+    assertThat(full.annualExtras().normalizedActual())
+        .isEqualByComparingTo(full.annualExtras().actual().add(new BigDecimal("40")));
+    assertThat(full.annualExtras().normalizedRemaining())
+        .isEqualByComparingTo(
+            full.annualExtras().budget().subtract(full.annualExtras().normalizedActual()));
     assertThat(covered.externalAnnualEstimate()).isNull();
+    assertThat(covered.annualExtras().normalizedActual())
+        .isEqualByComparingTo(covered.annualExtras().actual());
     assertThat(covered.total()).isEqualTo(full.total());
+
+    var usd = CurrencyType.USD;
+    when(presentation.toDisplay(any(BigDecimal.class), eq(usd)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    when(fx.convertToBaseCurrency(any(BigDecimal.class), eq(usd), eq(currency), any()))
+        .thenAnswer(invocation -> ((BigDecimal) invocation.getArgument(0)).divide(BigDecimal.TWO));
+    var converted = reader.load(1, 1, usd, fullPeriod).orElseThrow();
+    assertThat(converted.externalAnnualEstimate().amount()).isEqualByComparingTo("20");
+    assertThat(converted.annualExtras().normalizedActual())
+        .isEqualByComparingTo(converted.annualExtras().actual().add(new BigDecimal("20")));
+    when(fx.convertToBaseCurrency(travel.amount(), usd, currency, december))
+        .thenThrow(
+            new com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException(
+                "No year-end rate"));
+    var missingRate = reader.load(1, 1, usd, fullPeriod).orElseThrow();
+    assertThat(missingRate.externalAnnualEstimate().evidence()).isEqualTo(travel.evidence());
+    assertThat(missingRate.annualExtras().actual()).isNotNull();
+    assertThat(missingRate.annualExtras().normalizedActual()).isNull();
   }
 
   @Test

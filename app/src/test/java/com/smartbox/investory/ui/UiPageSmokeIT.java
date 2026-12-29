@@ -201,6 +201,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
       page.locator("#spending-rule-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
       page.locator("#spending-rule-title").fill("Future synthetic purchase");
+      page.locator("#spending-rule-source-account").selectOption(newAccounts.getFirst());
+      page.locator("#spending-rule-operation").fill("Synthetic card purchase");
       page.locator("#bank-rule-form")
           .getByRole(
               AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Save for future imports"))
@@ -218,9 +220,22 @@ class UiPageSmokeIT extends FastDatabaseTest {
                   "Statement coverage is incomplete.", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
       PlaywrightAssertions.assertThat(
-              page.getByRole(AriaRole.ROW, new Page.GetByRoleOptions().setName("Annual extras"))
-                  .getByRole(AriaRole.LINK))
-          .hasText("5");
+              page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("5 booked")))
+          .isVisible();
+      PlaywrightAssertions.assertThat(page.locator("#spending-month")).isHidden();
+      var annualUrl = page.url();
+      page.locator("#spending-window").selectOption("MONTH");
+      PlaywrightAssertions.assertThat(page.locator("#spending-month")).isVisible();
+      assertThat(page.url()).isEqualTo(annualUrl);
+      page.locator("#spending-month").selectOption("1");
+      page.waitForURL("**month=1");
+      PlaywrightAssertions.assertThat(
+              page.getByText(
+                  "Period totals compare recurring costs only.",
+                  new Page.GetByTextOptions().setExact(false)))
+          .isVisible();
+      page.locator("#spending-window").selectOption("FULL_YEAR");
+      page.waitForURL("**window=FULL_YEAR");
 
       Path monitoringEvidence = Path.of("target", "ui-test-results", "spending-monitoring");
       Files.createDirectories(monitoringEvidence);
@@ -236,6 +251,16 @@ class UiPageSmokeIT extends FastDatabaseTest {
               .isVisible();
           assertThat(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
               .isEqualTo(true);
+          assertThat(
+                  page.evaluate(
+                      """
+              () => {
+                const [plan, next] = document.querySelectorAll('.iv-planning-summary__item');
+                return plan.querySelector('strong').getBoundingClientRect().right
+                  <= next.getBoundingClientRect().left + 1;
+              }
+              """))
+              .isEqualTo(true);
           if (viewport[0] == 390) {
             var table =
                 page.getByRole(
@@ -243,11 +268,15 @@ class UiPageSmokeIT extends FastDatabaseTest {
                     new Page.GetByRoleOptions().setName("Spending comparison table"));
             assertThat(
                     table.evaluate(
-                        "region => region.querySelector('th:nth-child(2)').getBoundingClientRect().left"
-                            + " < region.getBoundingClientRect().right"))
+                        """
+                        region => [...region.querySelectorAll('thead th')].every(heading =>
+                          heading.getBoundingClientRect().right <= region.getBoundingClientRect().right + 1
+                            && heading.scrollWidth <= heading.clientWidth + 1)
+                        """))
                 .isEqualTo(true);
             table.focus();
             PlaywrightAssertions.assertThat(table).isFocused();
+            table.evaluate("region => region.blur()");
           }
           page.screenshot(
               new Page.ScreenshotOptions()
@@ -257,9 +286,31 @@ class UiPageSmokeIT extends FastDatabaseTest {
                           "annual-costs-" + viewport[0] + "-" + theme + ".png")));
         }
       }
-      page.getByRole(AriaRole.ROW, new Page.GetByRoleOptions().setName("Annual extras"))
-          .getByRole(AriaRole.LINK)
+      var comparisonUrl = page.url();
+      assertThat(
+              page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Previous year"))
+                  .getAttribute("href"))
+          .contains("year=2024", "planId=", "selectedScenario=BASE", "planningDisplayCurrency=PLN");
+      page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Historical comparison"))
           .click();
+      var history =
+          page.getByRole(
+              AriaRole.REGION, new Page.GetByRoleOptions().setName("Historical spending totals"));
+      PlaywrightAssertions.assertThat(history).containsText("2025");
+      PlaywrightAssertions.assertThat(history).containsText("Incomplete evidence");
+      page.getByText("2025 annual extras breakdown (period amounts)").click();
+      PlaywrightAssertions.assertThat(
+              page.locator("details[open]")
+                  .filter(new Locator.FilterOptions().setHasText("2025 annual extras breakdown")))
+          .containsText("Synthetic personal costs");
+      page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Show annual amounts"))
+          .click();
+      PlaywrightAssertions.assertThat(
+              page.getByRole(
+                  AriaRole.LINK, new Page.GetByRoleOptions().setName("Show monthly averages")))
+          .isVisible();
+      assertThat(page.navigate(comparisonUrl).status()).isEqualTo(200);
+      page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("5 booked")).click();
       PlaywrightAssertions.assertThat(
               page.getByText("Spending drill-down", new Page.GetByTextOptions().setExact(false)))
           .isVisible();

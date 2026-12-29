@@ -1835,6 +1835,7 @@ public class AnnualBankReviewController {
     ALL_SPENDING,
     RECURRING,
     ANNUAL_EXTRA,
+    ANNUAL_EXTRA_UNCATEGORIZED,
     OUTSIDE_BUDGET,
     UNASSIGNED
   }
@@ -1967,6 +1968,10 @@ public class AnnualBankReviewController {
             assigned && assignment.treatment() == BankSpendingReview.Treatment.RECURRING;
         case ANNUAL_EXTRA ->
             assigned && assignment.treatment() == BankSpendingReview.Treatment.ANNUAL_EXTRA;
+        case ANNUAL_EXTRA_UNCATEGORIZED ->
+            assigned
+                && assignment.treatment() == BankSpendingReview.Treatment.ANNUAL_EXTRA
+                && assignment.categoryId() == null;
         case OUTSIDE_BUDGET ->
             assigned && assignment.treatment() == BankSpendingReview.Treatment.OUTSIDE_BUDGET;
       };
