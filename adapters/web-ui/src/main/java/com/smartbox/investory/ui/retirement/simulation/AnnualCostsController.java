@@ -33,6 +33,7 @@ public class AnnualCostsController {
   private static final List<String> DISTRIBUTION_COLORS =
       List.of("#376cd5", "#00916d", "#d37100", "#0891b2", "#a16207", "#8b5cf6", "#db2031");
   private static final String OTHER_DISTRIBUTION_COLOR = "#748094";
+  private static final int FIRST_SPENDING_HISTORY_YEAR = 2023;
 
   private final ProfileClient profiles;
   private final RetirementPlanClient plans;
@@ -115,6 +116,11 @@ public class AnnualCostsController {
       }
       var period = period(selectedYear, selectedMonth, window, today);
       model.addAttribute("comparisonPeriod", period);
+      model.addAttribute(
+          "comparisonDrillDownThrough",
+          period.observationThrough().isBefore(period.from())
+              ? period.through()
+              : period.observationThrough());
       comparison
           .load(portfolioId, selectedPlanId, currency, period)
           .ifPresent(
@@ -197,12 +203,13 @@ public class AnnualCostsController {
       LocalDate today,
       boolean monthlyAverage) {
     var result = new ArrayList<HistoryYear>();
-    int lastYear = budgetYear == today.getYear() ? budgetYear : budgetYear - 1;
-    for (int year = budgetYear - 2; year <= Math.min(lastYear, today.getYear()); year++) {
+    int firstYear = Math.min(budgetYear - 2, FIRST_SPENDING_HISTORY_YEAR);
+    int lastYear = Math.min(budgetYear, today.getYear());
+    for (int year = firstYear; year <= lastYear; year++) {
       boolean elapsed = year == today.getYear();
       var from = LocalDate.of(year, 1, 1);
       var through = elapsed ? today : LocalDate.of(year, 12, 31);
-      var period = new SpendingComparisonReader.Period(from, through, 12, true);
+      var period = new SpendingComparisonReader.Period(from, through, 12, true, today);
       var data = comparison.loadAgainstBudget(portfolioId, planId, currency, budgetYear, period);
       if (data.isPresent()) {
         result.add(
@@ -385,14 +392,14 @@ public class AnnualCostsController {
       case MONTH -> {
         var selected = YearMonth.of(year, month);
         yield new SpendingComparisonReader.Period(
-            selected.atDay(1), selected.atEndOfMonth(), 1, false);
+            selected.atDay(1), selected.atEndOfMonth(), 1, false, today);
       }
       case YEAR_TO_DATE -> {
         var through = year <= today.getYear() ? (year == today.getYear() ? today : last) : first;
         yield new SpendingComparisonReader.Period(
-            first, through, year > today.getYear() ? 0 : through.getMonthValue(), false);
+            first, through, year > today.getYear() ? 0 : through.getMonthValue(), false, today);
       }
-      case FULL_YEAR -> new SpendingComparisonReader.Period(first, last, 12, true);
+      case FULL_YEAR -> new SpendingComparisonReader.Period(first, last, 12, true, today);
     };
   }
 

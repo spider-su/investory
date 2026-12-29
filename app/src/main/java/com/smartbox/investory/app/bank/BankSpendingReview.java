@@ -135,7 +135,9 @@ public final class BankSpendingReview {
                     rs.getBoolean("normalized_merchant"),
                     rs.getString("operation_match"),
                     MatchMode.valueOf(rs.getString("operation_mode")),
-                    canonicalAmount(rs.getBigDecimal("maximum_amount"))),
+                    canonicalAmount(rs.getBigDecimal("maximum_amount")),
+                    rs.getBoolean("minimum_exclusive"),
+                    rs.getString("registered_purpose")),
                 enumValue(rs.getString("economic_kind"), Kind.class),
                 rs.getObject("rental_asset_id", Long.class),
                 enumValue(rs.getString("funding_purpose"), FundingPurpose.class)),
@@ -170,6 +172,8 @@ public final class BankSpendingReview {
             null,
             null,
             null,
+            null,
+            null,
             null));
   }
 
@@ -197,9 +201,12 @@ public final class BankSpendingReview {
     }
     var accountMatch = normalizedAccount(form.account());
     boolean merchantMode = Boolean.TRUE.equals(form.merchant());
-    var titleMatch = merchantMode ? merchant(form.title()) : normalizedTitle(form.title());
+    var titleMatch = merchantMode ? merchant(form.title()) : matchingTitle(form.title());
     var counterpartyMatch = normalizedTitle(form.counterpartyName());
     var operationMatch = normalizedTitle(form.operation());
+    var registeredPurpose =
+        form.registeredPurpose() == null ? null : form.registeredPurpose().strip();
+    if (registeredPurpose != null && registeredPurpose.isBlank()) registeredPurpose = null;
     var currency = normalizedTitle(form.currency());
     if (currency != null) {
       currency = currency.toUpperCase(Locale.ROOT);
@@ -215,18 +222,9 @@ public final class BankSpendingReview {
         && !accountMatch.matches("[0-9]{26}|[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}")) {
       throw new IllegalArgumentException("Use a valid counterparty account number");
     }
-    if (java.util.stream.Stream.of(titleMatch, counterpartyMatch, operationMatch)
+    if (java.util.stream.Stream.of(titleMatch, counterpartyMatch, operationMatch, registeredPurpose)
         .anyMatch(value -> value != null && value.length() > 500)) {
-      throw new IllegalArgumentException("Use up to 500 characters per rule text condition");
-    }
-    if (accountMatch == null
-        && titleMatch == null
-        && counterpartyMatch == null
-        && operationMatch == null
-        && form.sourceAccountId() == null
-        && currency == null
-        && (form.direction() == null || form.direction() == Direction.EITHER)) {
-      throw new IllegalArgumentException("Enter at least one match condition");
+      throw new IllegalArgumentException("Use up to 500 characters per rule text field");
     }
     if (form.categoryId() == null
         && form.treatment() == null
@@ -240,34 +238,49 @@ public final class BankSpendingReview {
     }
     var minimum = canonicalAmount(form.minimum());
     var maximum = canonicalAmount(form.maximum());
+    boolean minimumExclusive = Boolean.TRUE.equals(form.minimumExclusive());
+    int requiredOrder = minimumExclusive ? -1 : 0;
     if ((minimum != null && minimum.signum() <= 0)
         || (maximum != null && maximum.signum() <= 0)
-        || (minimum != null && maximum != null && minimum.compareTo(maximum) > 0)
+        || (minimumExclusive && minimum == null)
+        || (minimum != null && maximum != null && minimum.compareTo(maximum) > requiredOrder)
         || ((minimum != null || maximum != null) && currency == null)) {
       throw new IllegalArgumentException(
           "Use positive ordered amount bounds and select the booking currency");
     }
-    return new Rule(
-        0,
-        form.categoryId(),
-        accountMatch,
-        titleMatch,
-        form.treatment(),
-        minimum,
-        currency,
-        new Conditions(
-            coalesce(form.direction(), Direction.OUTGOING),
-            form.sourceAccountId(),
-            counterpartyMatch,
-            coalesce(form.counterpartyMode(), MatchMode.EXACT),
-            coalesce(form.titleMode(), MatchMode.EXACT),
-            merchantMode,
-            operationMatch,
-            coalesce(form.operationMode(), MatchMode.EXACT),
-            maximum),
-        form.economicKind(),
-        form.ruleRentalAssetId(),
-        form.ruleFundingPurpose());
+    var rule =
+        new Rule(
+            0,
+            form.categoryId(),
+            accountMatch,
+            titleMatch,
+            form.treatment(),
+            minimum,
+            currency,
+            new Conditions(
+                coalesce(form.direction(), Direction.OUTGOING),
+                form.sourceAccountId(),
+                counterpartyMatch,
+                coalesce(form.counterpartyMode(), MatchMode.EXACT),
+                coalesce(form.titleMode(), MatchMode.EXACT),
+                merchantMode,
+                operationMatch,
+                coalesce(form.operationMode(), MatchMode.EXACT),
+                maximum,
+                minimumExclusive,
+                registeredPurpose),
+            form.economicKind(),
+            form.ruleRentalAssetId(),
+            form.ruleFundingPurpose());
+    if (registeredPurpose != null && !rule.hasRegisteredPurposeEvidence()) {
+      throw new IllegalArgumentException(
+          "A registered purpose requires an account and an exact title or operation");
+    }
+    if (!rule.scoped()) {
+      throw new IllegalArgumentException(
+          "Use a counterparty account with an exact title or operation, a statement account with an exact operation, or exact counterparty name with title and exact operation");
+    }
+    return rule;
   }
 
   private static BigDecimal canonicalAmount(BigDecimal amount) {
@@ -281,8 +294,9 @@ public final class BankSpendingReview {
         INSERT INTO investory.bank_spending_rule
             (portfolio_id, category_id, account_match, title_match, treatment, minimum_amount, currency, active,
              direction, source_account_id, counterparty_match, counterparty_mode, title_mode, normalized_merchant,
-             operation_match, operation_mode, maximum_amount, economic_kind, rental_asset_id, funding_purpose)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+             operation_match, operation_mode, maximum_amount, economic_kind, rental_asset_id, funding_purpose,
+             minimum_exclusive, registered_purpose)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
         """,
         Long.class,
         portfolioId,
@@ -304,7 +318,9 @@ public final class BankSpendingReview {
         c.maximum(),
         name(rule.kind()),
         rule.rentalAssetId(),
-        name(rule.fundingPurpose()));
+        name(rule.fundingPurpose()),
+        c.minimumExclusive(),
+        c.registeredPurpose());
   }
 
   static RulePreview preview(
@@ -346,7 +362,9 @@ public final class BankSpendingReview {
               protectedIds.contains(id) || owned(facts, owned),
               true);
       String status;
-      if (!resolution.conflicts().isEmpty()) {
+      if (!effect) {
+        status = "Protected decision, relationship, or incompatible output";
+      } else if (!resolution.conflicts().isEmpty()) {
         status =
             "Conflicting rules " + resolution.conflicts().stream().filter(n -> n != 0).toList();
       } else if (!resolution.ruleIds().contains(0L)) {
@@ -361,8 +379,6 @@ public final class BankSpendingReview {
               protectedIds.contains(id) || owned(facts, owned),
               true)) {
         status = "Combined rule outputs cannot apply to this booking";
-      } else if (!effect) {
-        status = "Protected decision, relationship, or incompatible output";
       } else {
         status = "Eligible";
         matches.add(id);
@@ -413,7 +429,14 @@ public final class BankSpendingReview {
     long ruleId = identical.map(Rule::id).orElseGet(() -> insertRule(portfolioId, draft, remember));
     for (var id : preview.matches()) {
       apply(portfolioId, id, draft, ruleId);
-      audit(portfolioId, id, List.of(ruleId), "APPLIED", actor, preview.revision());
+      audit(
+          portfolioId,
+          id,
+          List.of(ruleId),
+          "APPLIED",
+          actor,
+          preview.revision(),
+          draft.explanation());
     }
   }
 
@@ -468,11 +491,22 @@ public final class BankSpendingReview {
       if (resolution.ruleIds().isEmpty()) continue;
       if (resolution.winner() == null
           || !eligible(resolution.winner(), facts, current, null, null, false, false)) {
-        audit(portfolioId, id, resolution.ruleIds(), "CONFLICT", actor, null);
+        audit(portfolioId, id, resolution.ruleIds(), "CONFLICT", actor, null, null);
         conflicts++;
       } else {
         apply(portfolioId, id, resolution.winner(), resolution.winner().id());
-        audit(portfolioId, id, resolution.ruleIds(), "APPLIED", actor, null);
+        audit(
+            portfolioId,
+            id,
+            resolution.ruleIds(),
+            "APPLIED",
+            actor,
+            null,
+            rules.stream()
+                .filter(rule -> resolution.ruleIds().contains(rule.id()))
+                .map(Rule::explanation)
+                .distinct()
+                .collect(Collectors.joining("; ")));
       }
     }
     return conflicts;
@@ -491,7 +525,7 @@ public final class BankSpendingReview {
     if (account != null && !account.matches("[0-9]{26}|[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}")) {
       account = null;
     }
-    var title = common(facts, row -> normalizedTitle(row.title()));
+    var title = common(facts, row -> matchingTitle(row.title()));
     boolean useMerchant = title == null;
     if (useMerchant) title = common(facts, row -> merchant(row.title()));
     var operation = common(facts, row -> normalizedTitle(row.operation()));
@@ -516,6 +550,8 @@ public final class BankSpendingReview {
         useMerchant && title != null,
         operation,
         MatchMode.EXACT,
+        null,
+        null,
         null,
         null,
         null,
@@ -609,12 +645,13 @@ public final class BankSpendingReview {
       List<Long> rules,
       String outcome,
       String actor,
-      String revision) {
+      String revision,
+      String explanation) {
     jdbc.update(
         """
         INSERT INTO investory.bank_spending_rule_application
-            (portfolio_id, statement_id, source_ordinal, rule_ids, outcome, actor, revision)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+            (portfolio_id, statement_id, source_ordinal, rule_ids, outcome, actor, revision, explanation)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         portfolioId,
         id.statementId(),
@@ -622,7 +659,8 @@ public final class BankSpendingReview {
         rules.toString(),
         outcome,
         actor,
-        revision);
+        revision,
+        explanation);
   }
 
   Map<String, String> importRuleConflicts(long portfolioId, int year) {
@@ -654,6 +692,40 @@ public final class BankSpendingReview {
         LocalDate.of(year, 12, 31));
   }
 
+  Map<String, String> ruleExplanations(long portfolioId, int year) {
+    return jdbc.query(
+        """
+        SELECT DISTINCT ON (e.statement_id, e.source_ordinal)
+               e.statement_id, e.source_ordinal, e.rule_ids, e.revision, e.explanation
+        FROM investory.bank_spending_rule_application e
+        JOIN investory.bank_ledger_transaction t USING (statement_id, source_ordinal)
+        LEFT JOIN investory.bank_review_decision d USING (statement_id, source_ordinal)
+        LEFT JOIN investory.bank_spending_assignment a USING (statement_id, source_ordinal)
+        WHERE e.portfolio_id = ? AND t.booking_date BETWEEN ? AND ? AND e.outcome = 'APPLIED'
+          AND (d.spending_rule_id IS NOT NULL OR a.rule_id IS NOT NULL)
+        ORDER BY e.statement_id, e.source_ordinal, e.id DESC
+        """,
+        rs -> {
+          var result = new HashMap<String, String>();
+          while (rs.next()) {
+            String provenance =
+                rs.getString("revision") == null ? "Import rules " : "Historical preview, rules ";
+            String explanation = rs.getString("explanation");
+            result.put(
+                rs.getLong("statement_id") + ":" + rs.getInt("source_ordinal"),
+                provenance
+                    + rs.getString("rule_ids")
+                    + (explanation == null
+                        ? " — previous rule conditions matched"
+                        : " — " + explanation));
+          }
+          return result;
+        },
+        portfolioId,
+        LocalDate.of(year, 1, 1),
+        LocalDate.of(year, 12, 31));
+  }
+
   static Rule match(
       List<Rule> rules,
       Set<String> ownedAccounts,
@@ -667,13 +739,15 @@ public final class BankSpendingReview {
 
   static Resolution resolve(List<Rule> rules, RuleFacts facts) {
     var matching = rules.stream().filter(rule -> matches(rule, facts)).toList();
-    int specificity = matching.stream().mapToInt(BankSpendingReview::specificity).max().orElse(-1);
+    var priority =
+        Comparator.comparing(Rule::evidenceTier).thenComparingInt(BankSpendingReview::specificity);
+    var highest = matching.stream().max(priority).orElse(null);
+    if (highest == null) return new Resolution(null, List.of(), List.of());
     var best =
         matching.stream()
-            .filter(rule -> specificity(rule) == specificity)
+            .filter(rule -> priority.compare(rule, highest) == 0)
             .sorted(Comparator.comparingLong(Rule::id))
             .toList();
-    if (best.isEmpty()) return new Resolution(null, List.of(), List.of());
     var ids = best.stream().map(Rule::id).toList();
     var winner = best.getFirst();
     for (var candidate : best.stream().skip(1).toList()) {
@@ -713,21 +787,25 @@ public final class BankSpendingReview {
     var conditions = rule.conditions();
     int sign = facts.amount().signum();
     var magnitude = facts.amount().abs();
-    return sign != 0
+    return rule.scoped()
+        && sign != 0
         && (conditions.direction() != Direction.OUTGOING || sign < 0)
         && (conditions.direction() != Direction.INCOMING || sign > 0)
         && (conditions.sourceAccountId() == null
             || conditions.sourceAccountId() == facts.accountId())
-        && (rule.account() == null || rule.account().equals(normalizedAccount(facts.account())))
+        && (rule.account() == null
+            || Objects.equals(
+                normalizedAccount(rule.account()), normalizedAccount(facts.account())))
         && textMatches(
             conditions.counterparty(), facts.counterparty(), conditions.counterpartyMode())
         && textMatches(
-            rule.title(),
-            conditions.merchant() ? merchant(facts.title()) : facts.title(),
+            conditions.merchant() ? merchant(rule.title()) : matchingTitle(rule.title()),
+            conditions.merchant() ? merchant(facts.title()) : matchingTitle(facts.title()),
             conditions.titleMode())
         && textMatches(conditions.operation(), facts.operation(), conditions.operationMode())
         && (rule.currency() == null || rule.currency().equals(facts.currency()))
-        && (rule.minimum() == null || magnitude.compareTo(rule.minimum()) >= 0)
+        && (rule.minimum() == null
+            || magnitude.compareTo(rule.minimum()) >= (conditions.minimumExclusive() ? 1 : 0))
         && (conditions.maximum() == null || magnitude.compareTo(conditions.maximum()) <= 0);
   }
 
@@ -762,14 +840,13 @@ public final class BankSpendingReview {
   }
 
   private static String normalizedAccount(String value) {
-    var normalized = normalizedTitle(value);
+    var normalized = normalizedText(value);
     return normalized == null ? null : MBankStatementParser.counterpartyAccount(normalized);
   }
 
   static String merchant(String value) {
-    var title = normalizedTitle(value);
+    var title = matchingTitle(value);
     if (title == null) return null;
-    title = title.replaceFirst(" (?:- )?(?:data|date)[: ]+\\d{4}-\\d{2}-\\d{2}$", "");
     return switch (title) {
       case "apple.com/bill", "itunes.com/bill" -> "apple.com/bill";
       case "spotify ab", "spotify premium" -> "spotify";
@@ -777,7 +854,29 @@ public final class BankSpendingReview {
     };
   }
 
+  private static String matchingTitle(String value) {
+    var title = normalizedTitle(value);
+    return title == null
+        ? null
+        : title.replaceFirst(" (?:- )?(?:data|date)[: ]+\\d{4}-\\d{2}-\\d{2}$", "");
+  }
+
   private static String normalizedTitle(String title) {
+    var text = normalizedText(title);
+    return text == null
+        ? null
+        : text.replace('ą', 'a')
+            .replace('ć', 'c')
+            .replace('ę', 'e')
+            .replace('ł', 'l')
+            .replace('ń', 'n')
+            .replace('ó', 'o')
+            .replace('ś', 's')
+            .replace('ź', 'z')
+            .replace('ż', 'z');
+  }
+
+  private static String normalizedText(String title) {
     if (title == null) return null;
     String normalized =
         Normalizer.normalize(title, Normalizer.Form.NFC)
@@ -1079,6 +1178,72 @@ public final class BankSpendingReview {
           null,
           null);
     }
+
+    private boolean exactTitle() {
+      return title != null && conditions.titleMode() == MatchMode.EXACT && !conditions.merchant();
+    }
+
+    private boolean exactOperation() {
+      return conditions.operation() != null && conditions.operationMode() == MatchMode.EXACT;
+    }
+
+    private boolean hasRegisteredPurposeEvidence() {
+      return (account != null || conditions.sourceAccountId() != null)
+          && (exactTitle() || exactOperation());
+    }
+
+    public boolean scoped() {
+      if (conditions.registeredPurpose() != null) return hasRegisteredPurposeEvidence();
+      return (account != null && (exactTitle() || exactOperation()))
+          || (conditions.sourceAccountId() != null && exactOperation())
+          || (conditions.direction() != Direction.EITHER
+              && conditions.counterparty() != null
+              && conditions.counterpartyMode() == MatchMode.EXACT
+              && title != null
+              && exactOperation());
+    }
+
+    private EvidenceTier evidenceTier() {
+      if (conditions.registeredPurpose() != null) return EvidenceTier.REGISTERED_PURPOSE;
+      if (account != null && exactTitle() && minimum == null && conditions.maximum() == null) {
+        return EvidenceTier.EXACT_ACCOUNT_TITLE;
+      }
+      return EvidenceTier.SCOPED_RULE;
+    }
+
+    public String explanation() {
+      var facts = new ArrayList<String>();
+      var c = conditions;
+      if (c.direction() != Direction.EITHER) {
+        facts.add(c.direction().name().toLowerCase(Locale.ROOT) + " direction");
+      }
+      if (account != null) facts.add("counterparty account");
+      if (c.sourceAccountId() != null) facts.add("statement account");
+      if (c.counterparty() != null) facts.add("counterparty name");
+      if (title != null) facts.add(c.merchant() ? "merchant alias" : "normalized title");
+      if (c.operation() != null) facts.add("statement operation");
+      if (currency != null) facts.add(currency + " currency");
+      if (minimum != null) {
+        facts.add("amount " + (c.minimumExclusive() ? "> " : "≥ ") + minimum.toPlainString());
+      }
+      if (c.maximum() != null) facts.add("amount ≤ " + c.maximum().toPlainString());
+      String tier =
+          switch (evidenceTier()) {
+            case REGISTERED_PURPOSE -> "Registered account/purpose";
+            case EXACT_ACCOUNT_TITLE -> "Exact account and title";
+            case SCOPED_RULE -> "Scoped rule";
+          };
+      return tier
+          + " matched "
+          + String.join(", ", facts)
+          + (c.registeredPurpose() == null ? "" : ". Recorded purpose: " + c.registeredPurpose());
+    }
+  }
+
+  private enum EvidenceTier {
+    SCOPED_RULE,
+    EXACT_ACCOUNT_TITLE,
+    REGISTERED_PURPOSE
   }
 
   public enum Direction {
@@ -1102,7 +1267,33 @@ public final class BankSpendingReview {
       boolean merchant,
       String operation,
       MatchMode operationMode,
-      BigDecimal maximum) {}
+      BigDecimal maximum,
+      boolean minimumExclusive,
+      String registeredPurpose) {
+    Conditions(
+        Direction direction,
+        Long sourceAccountId,
+        String counterparty,
+        MatchMode counterpartyMode,
+        MatchMode titleMode,
+        boolean merchant,
+        String operation,
+        MatchMode operationMode,
+        BigDecimal maximum) {
+      this(
+          direction,
+          sourceAccountId,
+          counterparty,
+          counterpartyMode,
+          titleMode,
+          merchant,
+          operation,
+          operationMode,
+          maximum,
+          false,
+          null);
+    }
+  }
 
   record RuleFacts(
       long accountId,
@@ -1145,7 +1336,9 @@ public final class BankSpendingReview {
       BigDecimal maximum,
       Kind economicKind,
       Long ruleRentalAssetId,
-      FundingPurpose ruleFundingPurpose) {}
+      FundingPurpose ruleFundingPurpose,
+      Boolean minimumExclusive,
+      String registeredPurpose) {}
 
   public record RulePreview(
       Rule rule,

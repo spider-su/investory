@@ -216,6 +216,7 @@ public class AnnualBankReviewController {
                 && filter.spendingBucket() == null
                 && filter.linkedCategoryId() == null
                 && filter.estimated() == null
+                && filter.normalized() == null
                 && unresolved > 0);
     model.addAttribute("bankCanWrite", canWrite);
     var categories = spendingReview.categories(profileId);
@@ -275,6 +276,17 @@ public class AnnualBankReviewController {
                 })
             .toList());
     model.addAttribute("ruleConflicts", spendingReview.importRuleConflicts(profileId, year));
+    model.addAttribute("ruleExplanations", spendingReview.ruleExplanations(profileId, year));
+    model.addAttribute(
+        "adjustmentEvidence",
+        report.adjustmentAllocations().entrySet().stream()
+            .collect(
+                Collectors.toMap(
+                    entry -> rowKey(entry.getKey()),
+                    entry ->
+                        entry.getValue().keySet().stream()
+                            .map(AnnualBankReviewController::rowKey)
+                            .collect(Collectors.joining(", ")))));
     if (canWrite) {
       model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
       model.addAttribute("ruleKinds", BankSpendingReview.RULE_KINDS);
@@ -341,7 +353,15 @@ public class AnnualBankReviewController {
                       effectiveExclusions.get(id));
                 })
             .filter(filter::matchesDetails)
-            .filter(row -> filter.matchesContext(decisions.get(parseId(row.key()))))
+            .filter(
+                row -> {
+                  var id = parseId(row.key());
+                  var allocations = report.adjustmentAllocations().get(id);
+                  if (row.kind() == Kind.RENTAL_REFUND && allocations != null) {
+                    id = allocations.keySet().iterator().next();
+                  }
+                  return filter.matchesContext(decisions.get(id));
+                })
             .toList();
     matchingRows =
         matchingRows.stream()
@@ -442,7 +462,8 @@ public class AnnualBankReviewController {
         JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
         JOIN investory.bank_ledger_account a ON a.id = s.account_id
         JOIN target x ON a.currency = x.currency AND t.booking_date <= x.booking_date
-        WHERE a.profile_id = ? AND d.kind = 'SPENDING' AND t.signed_amount <= -x.signed_amount
+        WHERE a.profile_id = ? AND d.kind IN ('SPENDING', 'RENTAL_COST')
+          AND t.signed_amount <= -x.signed_amount
           AND CASE WHEN ?::bigint IS NOT NULL THEN t.statement_id = ? AND t.source_ordinal = ?
                    ELSE strpos(lower(concat_ws(' ', t.booking_date::text, t.signed_amount::text,
                                               t.title, t.description)), ?) > 0 END
@@ -1152,6 +1173,20 @@ public class AnnualBankReviewController {
           HttpStatus.BAD_REQUEST,
           "Confirmed compensation groups cannot be changed one row at a time");
     }
+    boolean replacesAdjustment =
+        ids.stream()
+            .map(savedDecisions::get)
+            .anyMatch(decision -> decision != null && decision.originals().findAny().isPresent());
+    if (replacesAdjustment) {
+      var existing =
+          report(
+              year,
+              allRows,
+              savedDecisions,
+              ledger.accounts(profileId),
+              coverage(profileId, reviewYear(year)));
+      checkAdjustmentFamily(profileId, owned, existing.linkedBookings(Set.copyOf(ids)));
+    }
     if (classification.equals("RESET")) {
       checkLinkedOriginals(ids, savedDecisions);
       for (EntryId id : ids) {
@@ -1205,28 +1240,45 @@ public class AnnualBankReviewController {
     var effective = report(year, allRows, projected, accounts, coverage);
     if (effective.bookings().stream()
         .filter(row -> ids.contains(row.entry().id()))
-        .anyMatch(row -> row.kind() != kind)) {
+        .anyMatch(row -> row.kind() != kind && !(adjustment && row.kind() == Kind.RENTAL_REFUND))) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
           adjustment
-              ? "Choose an earlier spending booking in the same currency and verify the remaining adjustment amount."
+              ? "Choose an earlier purchase or rental cost in the same currency and verify the remaining adjustment amount."
               : "The selected bookings do not qualify for that classification. Check their signs and account details.");
     }
-    if (adjustment
-        && report(year, allRows, savedDecisions, accounts, coverage)
-            .adjustmentAllocations()
-            .keySet()
-            .stream()
-            .anyMatch(
-                id -> !ids.contains(id) && !effective.adjustmentAllocations().containsKey(id))) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_REQUEST,
-          "This would invalidate an existing adjustment. Review the other linked bookings first.");
+    if (adjustment) {
+      checkAdjustmentFamily(profileId, owned, effective.linkedBookings(Set.copyOf(ids)));
+      if (report(year, allRows, savedDecisions, accounts, coverage)
+          .adjustmentAllocations()
+          .keySet()
+          .stream()
+          .anyMatch(
+              id -> !ids.contains(id) && !effective.adjustmentAllocations().containsKey(id))) {
+        throw new ResponseStatusException(
+            HttpStatus.BAD_REQUEST,
+            "This would invalidate an existing adjustment. Review the other linked bookings first.");
+      }
     }
     for (EntryId id : ids) {
       BankReviewEvidence.saveDecision(jdbc, id, projected.get(id));
     }
     return spendingRedirect(profileId, year, planId);
+  }
+
+  private void checkAdjustmentFamily(
+      long profileId, Map<EntryId, Integer> years, Set<EntryId> family) {
+    var closed = BankReviewEvidence.closedYears(profileId, jdbc);
+    if (family.stream().map(years::get).anyMatch(closed::contains)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "An adjustment would affect a closed planning year");
+    }
+    if (BankReviewEvidence.normalizationExclusionIds(profileId, jdbc).stream()
+        .anyMatch(family::contains)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Review the linked normalization exclusion before changing this adjustment");
+    }
   }
 
   @PostMapping("/normalization")
@@ -1582,25 +1634,10 @@ public class AnnualBankReviewController {
   }
 
   private Map<EntryId, NormalizationExclusion> normalizationExclusions(long profileId) {
-    return jdbc.query(
-        """
-        SELECT e.statement_id, e.source_ordinal, e.reason
-        FROM investory.bank_review_normalization_exclusion e
-        JOIN investory.bank_ledger_transaction t USING (statement_id, source_ordinal)
-        JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
-        JOIN investory.bank_ledger_account a ON a.id = s.account_id
-        WHERE a.profile_id = ?
-        ORDER BY t.booking_date, e.statement_id, e.source_ordinal
-        """,
-        rs -> {
-          var exclusions = new LinkedHashMap<EntryId, NormalizationExclusion>();
-          while (rs.next()) {
-            var id = new EntryId(rs.getLong("statement_id"), rs.getInt("source_ordinal"));
-            exclusions.put(id, new NormalizationExclusion(id, rs.getString("reason")));
-          }
-          return exclusions;
-        },
-        profileId);
+    var exclusions = new LinkedHashMap<EntryId, NormalizationExclusion>();
+    BankReviewEvidence.normalizationExclusionReasons(profileId, jdbc)
+        .forEach((id, reason) -> exclusions.put(id, new NormalizationExclusion(id, reason)));
+    return exclusions;
   }
 
   private static Map<EntryId, NormalizationExclusion> effectiveExclusions(
@@ -1732,6 +1769,7 @@ public class AnnualBankReviewController {
     if (filter.rentalAssetId() != null) url.queryParam("rentalAssetId", filter.rentalAssetId());
     if (filter.fundingPurpose() != null) url.queryParam("fundingPurpose", filter.fundingPurpose());
     if (filter.estimated() != null) url.queryParam("estimated", filter.estimated());
+    if (filter.normalized() != null) url.queryParam("normalized", filter.normalized());
     return "redirect:"
         + url.fragment("bank-transaction-review").encode().buildAndExpand(queryText).toUriString();
   }
@@ -1844,6 +1882,7 @@ public class AnnualBankReviewController {
         case ESTIMATED_ALLOCATION -> "Estimated allocation";
         case RENTAL_RECEIPT -> "Rental receipt";
         case RENTAL_COST -> "Rental operating cost";
+        case RENTAL_REFUND -> "Rental operating cost refund";
         case BUSINESS_FUNDING -> "Business funding proxy";
         case CASH_WITHDRAWAL -> "Cash withdrawal";
         case ESTIMATED_WITHDRAWAL -> "Cash withdrawal (estimated household spending)";
@@ -1866,7 +1905,8 @@ public class AnnualBankReviewController {
       SimulationScenario selectedScenario,
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
-      Boolean estimated) {
+      Boolean estimated,
+      Boolean normalized) {
     public ReviewFilter(
         LocalDate from,
         LocalDate through,
@@ -1883,6 +1923,7 @@ public class AnnualBankReviewController {
           counterparty,
           description,
           unresolved,
+          null,
           null,
           null,
           null,
@@ -1934,6 +1975,7 @@ public class AnnualBankReviewController {
     boolean matchesDetails(ReviewRow row) {
       return (from == null || !row.bookingDate().isBefore(from))
           && (through == null || !row.bookingDate().isAfter(through))
+          && (!Boolean.TRUE.equals(normalized) || row.exclusion() == null)
           && (accountId == null || row.accountId() == accountId)
           && (contains(row.description(), description) || contains(row.title(), description))
           && (contains(row.counterpartyName(), counterparty)

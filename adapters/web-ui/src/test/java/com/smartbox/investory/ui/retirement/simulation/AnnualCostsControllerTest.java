@@ -1,13 +1,69 @@
 package com.smartbox.investory.ui.retirement.simulation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.smartbox.investory.retirement.api.RetirementPresentationApi;
+import com.smartbox.investory.retirement.api.model.SimulationScenario;
+import com.smartbox.investory.shared.currency.CurrencyType;
+import com.smartbox.investory.ui.profile.ProfileClient;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.springframework.ui.ExtendedModelMap;
 
 class AnnualCostsControllerTest {
+  @Test
+  void comparesHistoryFrom2023AgainstTheSelectedBudgetAndIncludes2027ToDate() {
+    var plans = mock(RetirementPlanClient.class);
+    var comparison = mock(SpendingComparisonReader.class);
+    var clock = Clock.fixed(Instant.parse("2027-02-10T12:00:00Z"), ZoneOffset.UTC);
+    var controller =
+        new AnnualCostsController(
+            mock(ProfileClient.class),
+            plans,
+            mock(AnnualCostsClient.class),
+            clock,
+            comparison,
+            mock(RetirementPresentationApi.class));
+    when(plans.resolvePlanId(1L, 2L)).thenReturn(Optional.of(2L));
+    var data = mock(SpendingComparisonReader.Comparison.class);
+    when(comparison.loadAgainstBudget(eq(1L), eq(2L), eq(CurrencyType.PLN), eq(2027), any()))
+        .thenReturn(Optional.of(data));
+    var model = new ExtendedModelMap();
+
+    controller.annualCosts(
+        1L,
+        2L,
+        2027,
+        SimulationScenario.BASE,
+        CurrencyType.PLN,
+        false,
+        true,
+        false,
+        SpendingComparisonReader.Window.FULL_YEAR,
+        null,
+        false,
+        model);
+
+    assertThat((List<?>) model.getAttribute("historyYears"))
+        .extracting(value -> ((AnnualCostsController.HistoryYear) value).year())
+        .containsExactly(2023, 2024, 2025, 2026, 2027);
+    var current =
+        (AnnualCostsController.HistoryYear)
+            ((List<?>) model.getAttribute("historyYears")).getLast();
+    assertThat(current.through()).isEqualTo("2027-02-10");
+    assertThat(current.elapsed()).isTrue();
+  }
+
   @Test
   void proratesRecurringBudgetThroughTodayWithoutMixingEstimatesOrAnnualExtrasIntoVariance() {
     var through = LocalDate.of(2028, 1, 16);

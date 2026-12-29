@@ -3,6 +3,7 @@ package com.smartbox.investory.ui.retirement.simulation;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.MonthDay;
 import java.util.List;
 import java.util.Optional;
 
@@ -19,7 +20,28 @@ public interface SpendingComparisonReader {
   }
 
   record Period(
-      LocalDate from, LocalDate through, int plannedMonths, boolean includeAnnualExtras) {}
+      LocalDate from,
+      LocalDate through,
+      int plannedMonths,
+      boolean includeAnnualExtras,
+      LocalDate asOf) {
+    public Period(
+        LocalDate from, LocalDate through, int plannedMonths, boolean includeAnnualExtras) {
+      this(from, through, plannedMonths, includeAnnualExtras, through.plusDays(1));
+    }
+
+    public LocalDate observationThrough() {
+      return through.isBefore(asOf) ? through : asOf;
+    }
+
+    public boolean completedFullYear() {
+      return includeAnnualExtras
+          && MonthDay.from(from).equals(MonthDay.of(1, 1))
+          && from.getYear() == through.getYear()
+          && MonthDay.from(through).equals(MonthDay.of(12, 31))
+          && asOf.isAfter(through);
+    }
+  }
 
   record Row(
       Long categoryId,
@@ -42,6 +64,17 @@ public interface SpendingComparisonReader {
 
   record CommitmentMatch(long categoryId, String label, LocalDate bookingDate) {}
 
+  record AnnualExtras(
+      LocalDate from,
+      LocalDate through,
+      BigDecimal actual,
+      BigDecimal budget,
+      BigDecimal remaining) {}
+
+  record ExternalAnnualEstimate(BigDecimal amount, String evidence) {}
+
+  record HouseholdIncome(BigDecimal actual, int missingFxCount) {}
+
   record Comparison(
       String planName,
       List<Row> rows,
@@ -59,7 +92,10 @@ public interface SpendingComparisonReader {
       int expectedAccounts,
       int fullyCoveredAccounts,
       boolean hasObservations,
-      List<CommitmentMatch> commitmentMatches) {
+      List<CommitmentMatch> commitmentMatches,
+      AnnualExtras annualExtras,
+      ExternalAnnualEstimate externalAnnualEstimate,
+      HouseholdIncome householdIncome) {
     public Comparison(
         String planName,
         List<Row> rows,
@@ -94,7 +130,10 @@ public interface SpendingComparisonReader {
           expectedAccounts,
           fullyCoveredAccounts,
           hasObservations,
-          List.of());
+          List.of(),
+          null,
+          null,
+          null);
     }
   }
 }

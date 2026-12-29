@@ -1,5 +1,6 @@
 package com.smartbox.investory.app.bank;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
@@ -199,7 +200,21 @@ final class BankBaselineManifest {
   }
 
   record SplitRefund(
-      String id, String evidence, boolean supersede, Booking refund, List<RefundLeg> allocations) {
+      String id,
+      String evidence,
+      boolean supersede,
+      Booking refund,
+      List<RefundLeg> allocations,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String cancellationReason) {
+    SplitRefund(
+        String id,
+        String evidence,
+        boolean supersede,
+        Booking refund,
+        List<RefundLeg> allocations) {
+      this(id, evidence, supersede, refund, allocations, null);
+    }
+
     SplitRefund {
       if (id == null
           || !id.matches("[A-Za-z0-9._-]{1,80}")
@@ -213,6 +228,26 @@ final class BankBaselineManifest {
         throw new IllegalArgumentException("A split refund needs evidence and 2 to 50 allocations");
       }
       allocations = List.copyOf(allocations);
+      if (cancellationReason != null) {
+        new Normalization(true, cancellationReason);
+        for (var leg : allocations) {
+          var original = leg.original();
+          if (original.signedAmount().signum() >= 0
+              || original.bookingDate().isAfter(refund.bookingDate())
+              || !original.currency().equals(refund.currency())) {
+            throw new IllegalArgumentException(
+                "Cancellation requires same-currency earlier debits");
+          }
+          if (leg.amount().compareTo(original.signedAmount().negate()) != 0) {
+            throw new IllegalArgumentException("Cancellation requires full refund allocations");
+          }
+        }
+        var total =
+            allocations.stream().map(RefundLeg::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (total.compareTo(refund.signedAmount()) != 0) {
+          throw new IllegalArgumentException("Cancellation requires a full balancing refund");
+        }
+      }
     }
   }
 
@@ -221,12 +256,13 @@ final class BankBaselineManifest {
       String evidence,
       BookingChange refund,
       List<BookingChange> originals,
-      Decision proposed) {}
+      Decision proposed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String cancellationReason) {}
 
   record BudgetAssignment(Long categoryId, BankSpendingReview.Treatment treatment) {
     BudgetAssignment {
       if (treatment == null
-          || (categoryId == null && treatment != BankSpendingReview.Treatment.OUTSIDE_BUDGET)
+          || (categoryId == null && treatment == BankSpendingReview.Treatment.RECURRING)
           || (categoryId != null && categoryId <= 0)) {
         throw new IllegalArgumentException(
             "Provide a valid treatment and existing category where required");
@@ -301,15 +337,19 @@ final class BankBaselineManifest {
       List<RefundChange> refunds,
       List<ReviewChange> reviews,
       List<BankRentalCoverage.Change> externalRentalCash,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY)
+          List<BankAnnualExtraEstimate.Change> annualTravelEstimates,
       List<String> conflicts) {
     Reconciliation {
       refunds = refunds == null ? List.of() : List.copyOf(refunds);
       reviews = reviews == null ? List.of() : List.copyOf(reviews);
       externalRentalCash = externalRentalCash == null ? List.of() : List.copyOf(externalRentalCash);
+      annualTravelEstimates =
+          annualTravelEstimates == null ? List.of() : List.copyOf(annualTravelEstimates);
     }
 
     Reconciliation(List<GroupChange> groups, List<String> conflicts) {
-      this(groups, List.of(), List.of(), List.of(), conflicts);
+      this(groups, List.of(), List.of(), List.of(), List.of(), conflicts);
     }
   }
 
@@ -318,13 +358,15 @@ final class BankBaselineManifest {
       List<Compensation> compensations,
       List<SplitRefund> splitRefunds,
       List<ReviewAction> reviewActions,
-      List<BankRentalCoverage.Action> externalRentalCash) {
+      List<BankRentalCoverage.Action> externalRentalCash,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY)
+          List<BankAnnualExtraEstimate.Action> annualTravelEstimates) {
     Manifest(String id, List<Compensation> compensations) {
-      this(id, compensations, List.of(), List.of(), List.of());
+      this(id, compensations, List.of(), List.of(), List.of(), List.of());
     }
 
     Manifest(String id, List<Compensation> compensations, List<SplitRefund> splitRefunds) {
-      this(id, compensations, splitRefunds, List.of(), List.of());
+      this(id, compensations, splitRefunds, List.of(), List.of(), List.of());
     }
 
     Manifest(
@@ -332,7 +374,16 @@ final class BankBaselineManifest {
         List<Compensation> compensations,
         List<SplitRefund> splitRefunds,
         List<ReviewAction> reviewActions) {
-      this(id, compensations, splitRefunds, reviewActions, List.of());
+      this(id, compensations, splitRefunds, reviewActions, List.of(), List.of());
+    }
+
+    Manifest(
+        String id,
+        List<Compensation> compensations,
+        List<SplitRefund> splitRefunds,
+        List<ReviewAction> reviewActions,
+        List<BankRentalCoverage.Action> externalRentalCash) {
+      this(id, compensations, splitRefunds, reviewActions, externalRentalCash, List.of());
     }
 
     Manifest {
@@ -340,11 +391,14 @@ final class BankBaselineManifest {
       splitRefunds = splitRefunds == null ? List.of() : List.copyOf(splitRefunds);
       reviewActions = reviewActions == null ? List.of() : List.copyOf(reviewActions);
       externalRentalCash = externalRentalCash == null ? List.of() : List.copyOf(externalRentalCash);
+      annualTravelEstimates =
+          annualTravelEstimates == null ? List.of() : List.copyOf(annualTravelEstimates);
       int count =
           compensations.size()
               + splitRefunds.size()
               + reviewActions.size()
-              + externalRentalCash.size();
+              + externalRentalCash.size()
+              + annualTravelEstimates.size();
       if (id == null || !id.matches("[A-Za-z0-9._-]{1,80}") || count == 0 || count > 100) {
         throw new IllegalArgumentException("A manifest needs an ID and 1 to 100 actions");
       }

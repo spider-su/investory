@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.smartbox.investory.app.bank.BankSpendingReview.Assignment;
 import com.smartbox.investory.app.bank.BankSpendingReview.Rule;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
+import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
@@ -546,7 +548,7 @@ class BankSpendingReviewTest {
                 "synthetic fee",
                 new BigDecimal("-20"),
                 "PLN"))
-        .isEqualTo(broad);
+        .isNull();
     assertThat(
             BankSpendingReview.match(
                 List.of(exact), Set.of(), account, "synthetic fee", new BigDecimal("-200"), "USD"))
@@ -564,6 +566,218 @@ class BankSpendingReviewTest {
             BankSpendingReview.match(
                 List.of(broad), Set.of(), account, "synthetic fee", new BigDecimal("200"), "PLN"))
         .isNull();
+  }
+
+  @Test
+  void exactAccountAndTitleOutrankAnAliasDespiteMoreMatchingFilters() {
+    var account = "0".repeat(26);
+    var exact = new Rule(1, 10, account, "oplata sklep", RECURRING, null, null);
+    var alias =
+        new Rule(
+            2,
+            11L,
+            account,
+            "sklep",
+            ANNUAL_EXTRA,
+            new BigDecimal("500"),
+            "PLN",
+            new BankSpendingReview.Conditions(
+                BankSpendingReview.Direction.OUTGOING,
+                7L,
+                "retail seller",
+                BankSpendingReview.MatchMode.EXACT,
+                BankSpendingReview.MatchMode.CONTAINS,
+                true,
+                "purchase",
+                BankSpendingReview.MatchMode.EXACT,
+                null),
+            Kind.SPENDING,
+            null,
+            null);
+    var raw = "  OpŁata\u00a0  SKLEP - Data: 2030-01-04";
+    var facts =
+        new BankSpendingReview.RuleFacts(
+            7, "PL " + account, "Retail Seller", raw, "Purchase", new BigDecimal("-501"), "PLN");
+    assertThat(BankSpendingReview.resolve(List.of(alias, exact), facts).winner()).isEqualTo(exact);
+    assertThat(facts.title()).isEqualTo(raw);
+  }
+
+  @Test
+  void aTitleAndThresholdWithoutCounterpartyEvidenceLeaveTheBookingForReview() {
+    var broad = new Rule(1, 10, null, "payment", ANNUAL_EXTRA, new BigDecimal("500"), "PLN");
+    assertThat(
+            BankSpendingReview.match(
+                List.of(broad), Set.of(), null, "PAYMENT", new BigDecimal("-501"), "PLN"))
+        .isNull();
+  }
+
+  @Test
+  void registeredPurposeOutranksExactAccountAndTitle() {
+    var account = "0".repeat(26);
+    var exact = new Rule(1, 10, account, "invoice", ANNUAL_EXTRA, null, null);
+    var registered =
+        new Rule(
+            2,
+            11L,
+            account,
+            null,
+            RECURRING,
+            null,
+            null,
+            new BankSpendingReview.Conditions(
+                BankSpendingReview.Direction.OUTGOING,
+                null,
+                null,
+                BankSpendingReview.MatchMode.EXACT,
+                BankSpendingReview.MatchMode.EXACT,
+                false,
+                "supplier invoice",
+                BankSpendingReview.MatchMode.EXACT,
+                null,
+                false,
+                "Owner verified the supplier account for monthly services"),
+            Kind.SPENDING,
+            null,
+            null);
+    var facts =
+        new BankSpendingReview.RuleFacts(
+            7, account, null, "Invoice", "Supplier invoice", new BigDecimal("-501"), "PLN");
+    var decision = BankSpendingReview.resolve(List.of(exact, registered), facts);
+    assertThat(decision.ruleIds()).containsExactly(2L);
+    assertThat(decision.winner().explanation())
+        .contains("Registered account/purpose", "statement operation", "Owner verified");
+  }
+
+  @Test
+  void retailRulesSeparateTheBoundaryWithoutClassifyingPayoutsFinancingOrOtherProcessors() {
+    for (String merchant : List.of("Allegro", "InPost")) {
+      var daily = retailRule(1, merchant, RECURRING, null, new BigDecimal("500"), false);
+      var extra = retailRule(2, merchant, ANNUAL_EXTRA, new BigDecimal("500"), null, true);
+      var rules = List.of(extra, daily);
+      assertThat(
+              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-500", "PLN"))
+                  .winner())
+          .isEqualTo(daily);
+      assertThat(
+              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-500.01", "PLN"))
+                  .winner())
+          .isEqualTo(extra);
+      assertThat(extra.explanation()).contains("outgoing", "counterparty name", "amount > 500");
+      assertThat(
+              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "501", "PLN"))
+                  .winner())
+          .isNull();
+      assertThat(
+              BankSpendingReview.resolve(rules, retail(merchant, "Financing", "-501", "PLN"))
+                  .winner())
+          .isNull();
+      assertThat(
+              BankSpendingReview.resolve(
+                      rules, retail("Unrelated processor", "Purchase", "-501", "PLN"))
+                  .winner())
+          .isNull();
+      assertThat(
+              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-501", "EUR"))
+                  .winner())
+          .isNull();
+    }
+  }
+
+  @Test
+  void ownerDecisionAndLinkedPurchaseTakePrecedenceOverRuleMatches() {
+    var ownedDecision = entry(1, "PLN", "-501");
+    var purchase = entry(2, "PLN", "-502");
+    var refund = entry(3, "PLN", "502");
+    var decisions =
+        Map.of(
+            ownedDecision.id(), new Decision(Kind.EXCEPTIONAL, null),
+            purchase.id(), new Decision(Kind.SPENDING, null),
+            refund.id(), new Decision(Kind.REFUND, purchase.id()));
+    var report =
+        AnnualBankCashFlows.review(2030, List.of(ownedDecision, purchase, refund), decisions);
+    var preview =
+        BankSpendingReview.preview(
+            1,
+            2030,
+            retailRule(0, "Allegro", ANNUAL_EXTRA, new BigDecimal("500"), null, true),
+            List.of(retailBooking(ownedDecision), retailBooking(purchase), retailBooking(refund)),
+            report,
+            decisions,
+            Map.of(),
+            List.of(),
+            Set.of(),
+            Set.of());
+    assertThat(preview.matches()).isEmpty();
+    assertThat(preview.details())
+        .extracting(BankSpendingReview.PreviewRow::status)
+        .containsExactly(
+            "Protected decision, relationship, or incompatible output",
+            "Protected decision, relationship, or incompatible output");
+    assertThat(report.adjustmentOriginals()).containsEntry(refund.id(), purchase.id());
+  }
+
+  private static LedgerTransaction retailBooking(Entry entry) {
+    var transaction =
+        new ExternalBankTransaction(
+            null,
+            null,
+            null,
+            entry.bookingDate(),
+            null,
+            null,
+            entry.amount(),
+            entry.currency(),
+            "Allegro",
+            null,
+            "Purchase",
+            null,
+            null);
+    return new LedgerTransaction(
+        entry.id().statementId(),
+        entry.id().sourceOrdinal(),
+        7,
+        transaction,
+        "Zakup zamówienia",
+        null,
+        null);
+  }
+
+  private static BankSpendingReview.RuleFacts retail(
+      String merchant, String operation, String amount, String currency) {
+    return new BankSpendingReview.RuleFacts(
+        7, null, merchant, "Zakup zamówienia", operation, new BigDecimal(amount), currency);
+  }
+
+  private static Rule retailRule(
+      long id,
+      String merchant,
+      BankSpendingReview.Treatment treatment,
+      BigDecimal minimum,
+      BigDecimal maximum,
+      boolean minimumExclusive) {
+    return new Rule(
+        id,
+        10L,
+        null,
+        "zakup",
+        treatment,
+        minimum,
+        "PLN",
+        new BankSpendingReview.Conditions(
+            BankSpendingReview.Direction.OUTGOING,
+            null,
+            merchant,
+            BankSpendingReview.MatchMode.EXACT,
+            BankSpendingReview.MatchMode.STARTS_WITH,
+            false,
+            "purchase",
+            BankSpendingReview.MatchMode.EXACT,
+            maximum,
+            minimumExclusive,
+            null),
+        Kind.SPENDING,
+        null,
+        null);
   }
 
   private static Entry entry(int ordinal, String currency, String amount) {

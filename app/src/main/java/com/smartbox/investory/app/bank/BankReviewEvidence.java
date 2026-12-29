@@ -15,14 +15,53 @@ import com.smartbox.investory.shared.currency.CurrencyType;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 final class BankReviewEvidence {
   private BankReviewEvidence() {}
+
+  static List<Integer> closedYears(long portfolioId, JdbcTemplate jdbc) {
+    return jdbc.queryForList(
+        """
+        SELECT planning_year FROM investory.retirement_planning_years
+        WHERE portfolio_id = ? AND status = 'CLOSED'
+        """,
+        Integer.class,
+        portfolioId);
+  }
+
+  static Set<EntryId> normalizationExclusionIds(long portfolioId, JdbcTemplate jdbc) {
+    return normalizationExclusionReasons(portfolioId, jdbc).keySet();
+  }
+
+  static Map<EntryId, String> normalizationExclusionReasons(long portfolioId, JdbcTemplate jdbc) {
+    return jdbc.query(
+        """
+        SELECT e.statement_id, e.source_ordinal, e.reason
+        FROM investory.bank_review_normalization_exclusion e
+        JOIN investory.bank_ledger_transaction t USING (statement_id, source_ordinal)
+        JOIN investory.bank_ledger_statement s ON s.id = t.statement_id
+        JOIN investory.bank_ledger_account a ON a.id = s.account_id
+        WHERE a.profile_id = ?
+        ORDER BY t.booking_date, e.statement_id, e.source_ordinal
+        """,
+        rs -> {
+          var exclusions = new LinkedHashMap<EntryId, String>();
+          while (rs.next()) {
+            exclusions.put(
+                new EntryId(rs.getLong("statement_id"), rs.getInt("source_ordinal")),
+                rs.getString("reason"));
+          }
+          return java.util.Collections.unmodifiableMap(exclusions);
+        },
+        portfolioId);
+  }
 
   static BigDecimal convert(Entry entry, CurrencyType target, CurrencyConversion fx) {
     CurrencyType source;

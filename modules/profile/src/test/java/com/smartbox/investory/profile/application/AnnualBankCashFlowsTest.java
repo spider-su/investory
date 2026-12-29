@@ -26,6 +26,28 @@ import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
   @Test
+  void rentalRefundOffsetsRentalCostsWithoutFundingHouseholdOrIncreasingRent() {
+    var cost = entry(1, "main", null, "2026-01-31", "-85");
+    var refund = entry(2, "main", null, "2026-02-03", "24");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(cost, refund),
+            Map.of(
+                cost.id(),
+                Decision.rental(Kind.RENTAL_COST, 10),
+                refund.id(),
+                new Decision(Kind.REFUND, cost.id())));
+    assertThat(report.adjustmentOriginals()).containsEntry(refund.id(), cost.id());
+    assertThat(report.spendingAmounts(report.bookings().getLast())).isEmpty();
+    assertThat(report.totals().get("PLN").rentalOperatingCosts()).isEqualByComparingTo("61");
+    assertThat(report.totals().get("PLN").rentalReceipts()).isZero();
+    assertThat(report.totals().get("PLN").spending()).isZero();
+    assertThat(report.monthlyBreakdowns().getLast().flows().rentalCostCash())
+        .isEqualByComparingTo("24");
+  }
+
+  @Test
   void lateReciprocalEvidenceTakesPrecedenceOverRuleButNotManualDecision() {
     var debit = entry(1, "main", "secondary", "2026-01-02", "-30");
     var credit = entry(2, "secondary", "main", "2026-01-03", "30");

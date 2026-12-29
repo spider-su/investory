@@ -244,14 +244,25 @@ each portion reduces the original's spending category on the refund's booking da
 still shows one booked credit. A split is blocked if it would affect a closed year, a manually
 excluded set of linked bookings, or another confirmed adjustment.
 
+Set `cancellationReason` on a split refund to exclude a fully cancelled purchase family from
+normalized household comparisons. Every allocation must cover the full same-currency debit,
+and the refund must balance the entire listed family. The dry-run shows prior exclusions and
+blocks changes to a manually excluded family. Previously owner-reviewed purchases require
+explicit `supersede`. Apply records the refund links and normalization reason together; the
+original debit and credit amounts, dates and statement totals stay intact.
+
 `reviewActions` accepts individual booking changes with the same immutable evidence, action ID,
 and optional `supersede`. Supply one or more of `kind`, `assignment` (`categoryId` and `treatment`),
 or `normalization` (`excluded` and, when excluding, `reason`). The dry-run shows each prior
-decision, assignment, and explicit exclusion. Assignments use existing portfolio categories.
+decision, assignment, and explicit exclusion. Recurring assignments need an existing portfolio
+category. An `ANNUAL_EXTRA` can omit `categoryId` or use it as a descriptive label without
+creating a second budget.
 Individual actions cannot replace one leg of a confirmed compensation, invalidate a linked
 adjustment, or change an automatic match on an unlisted booking.
 
 `RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
+A confirmed refund linked to rental costs reduces operating costs on the refund's booking date.
+Its originals must belong to the same holding; it is neither rent received nor a household refund.
 `BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
 Only the first two purposes contribute to the booked household funding balance. Use
 `ESTIMATED_WITHDRAWAL` with an existing `RECURRING` spending category and explicit confirmation
@@ -271,6 +282,14 @@ the full immutable `coveredBy` booking identity, same month and currency, with t
 confirmed spending or rental classification. An imported booking covers at most one item.
 The previous evidence and the replacement are audited. No evidence is created for other years.
 
+`annualTravelEstimates` accepts `item` (`year`, `sourceAccountId`, positive PLN `amount`, and
+`evidence`) and optional `supersedeManual`. There is one estimate per portfolio and year. Register
+the source account before recording external evidence. Estimate amounts stay separate from
+observed spending and variance, with no synthetic bookings or month allocation. Any imported
+booking or verified statement coverage from that source during the year suppresses the whole
+estimate: the system cannot safely allocate the balance of an annual estimate to uncovered months.
+The dry-run shows whether it is suppressed and rejects changes for a closed Planning year.
+
 `OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
 refunds visible in cash totals and in their own comparison row, but out of household variance,
 the approved recurring baseline, and staging into Planning. A category is optional for this
@@ -278,8 +297,19 @@ treatment; it is not inferred from an unassigned booking.
 
 Valid refunds, reimbursements and reversals count on their booking dates. The comparison uses
 booking-date FX into the plan's display currency and marks affected totals unavailable when rates
-are missing. It does not annualize partial coverage, hide unassigned spending, treat unclassified
-outflows as actual spending, apply normalization exclusions, or modify plans and approvals.
+are missing. Normalized actuals respect explicit normalization exclusions and their linked
+booking families; excluded activity remains in factual Bank Review. The comparison does not
+annualize partial coverage, hide unassigned spending, treat unclassified outflows as actual
+spending, or modify plans and approvals.
+
+For each new statement, verify the registered account and coverage, preview any new rules
+against known evidence, then resolve the remaining review rows or leave them unresolved.
+Separate recurring household spending, annual extras, rental operations, outside-household
+activity, and internal or compensating transfers. Keep rental and business funding out of booked
+ordinary household income. Annual extras use one plan amount regardless of descriptive category;
+only the observed total reduces the remaining budget. Coverage gaps and off-account estimates
+are not proof that the unused balance was unspent.
+
 For transfer-based estimates, only owner-confirmed allocations to uncovered owned accounts
 qualify.
 Register the destination with its booking currency and an owned role such as **Everyday
@@ -289,21 +319,32 @@ link** and select a category and treatment to save both decisions together.
 Verified reciprocal transfers are excluded; unresolved allocation decisions remain in review.
 
 Owners can combine direction, statement account, counterparty account/name, title or normalized
-merchant, statement operation, booking currency and inclusive absolute amount bounds in
-**import rules**. All populated conditions must match. Text supports exact, prefix and substring
-matches with Unicode, case and whitespace normalization. Merchant mode also recognizes a small
-set of aliases and explicitly labeled date suffixes; source statement fields are unchanged.
+merchant, statement operation, booking currency and absolute amount bounds in **import rules**.
+All populated conditions must match. Amounts are inclusive by default; the minimum can instead
+be exclusive. Text matches normalize Unicode, Polish letters, case and whitespace. Matching titles
+also ignores explicitly labeled bank date suffixes; merchant mode additionally recognizes a small
+set of aliases. Source statement fields are unchanged.
 Selection in the transaction workspace can suggest shared conditions without creating a rule.
 
 Rules may set economic classification, spending category, budget treatment, rental holding or
 funding purpose. Outputs must be compatible with the booking and domain classification; a rule
 cannot invent an owned transfer, adjustment, compensation or confirmed estimate. Recurring
 spending needs a category; annual extras and outside-budget spending can be linked by treatment
-alone. More matching
-constraints take precedence; exact text outranks prefix, then substring, at the same condition
-count. Equally specific rules with incompatible outputs leave the booking for review. Explicit
-decisions, existing links and owned relationships take precedence. Application provenance and
-conflicts are recorded against the original booking.
+alone. Existing owner decisions and evidenced relationships, including adjustments, precede
+import rules. An adjustment inherits spending treatment from its evidence-linked purchase(s).
+A registered purpose needs an account and an exact title or operation; it precedes exact
+counterparty account and title rules without amount bounds, then other scoped rules. Within
+each tier, more matching constraints take precedence; exact text outranks prefix, then
+substring, at the same condition count. A title, counterparty name or amount alone must not
+classify bookings, and conflicting equally specific rules leave a booking for review. Existing
+rules that are too broad no longer apply automatically. Application provenance, explanations
+and conflicts are recorded against the original booking.
+
+To separate eligible retail purchases by size, configure outgoing PLN rules for the known
+counterparty and purchase-specific title and operation. Set an exclusive minimum of 500 PLN
+for annual extras and an inclusive maximum of 500 PLN for daily spending. Use positive
+purchase evidence, not a processor name alone; payouts, financing and unrelated processors
+must not match. No merchant policy is created automatically.
 
 Saving a rule affects newly imported statements, not existing rows or reimports. For an explicit
 historical year, preview proposed outputs alongside current decisions, skipped rows and totals by
