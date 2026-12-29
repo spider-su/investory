@@ -61,11 +61,14 @@ public class RetirementAnnualCostsService implements RetirementAnnualCostsApi {
     return costYears
         .findByPlanIdAndYear(planId, year)
         .map(
-            saved ->
-                new SpendingBudget(
-                    plan.getName(),
-                    costGroups(saved.getId()),
-                    plan.getAnnualDiscretionaryExpenses()));
+            saved -> {
+              var costs = annualCosts(plan, saved);
+              return new SpendingBudget(
+                  costs.planName(),
+                  costs.groups(),
+                  costs.annualExtras(),
+                  costs.otherMonthlyCosts());
+            });
   }
 
   @Override

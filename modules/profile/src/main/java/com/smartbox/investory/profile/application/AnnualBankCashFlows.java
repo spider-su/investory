@@ -18,6 +18,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public final class AnnualBankCashFlows {
+  private static final int TRANSFER_MATCH_DAYS = 3;
 
   private static final Comparator<Entry> BOOKING_ORDER =
       Comparator.comparing(Entry::bookingDate)
@@ -149,8 +150,14 @@ public final class AnnualBankCashFlows {
     return candidates.getOrDefault(TransferKey.of(entry, true), List.of()).stream()
         .filter(
             other ->
-                Math.abs(ChronoUnit.DAYS.between(entry.bookingDate(), other.bookingDate())) <= 3)
+                Math.abs(ChronoUnit.DAYS.between(entry.bookingDate(), other.bookingDate()))
+                    <= TRANSFER_MATCH_DAYS)
         .toList();
+  }
+
+  public static LocalDate transferEvidenceThrough(LocalDate through) {
+    // The other leg must also be checked for competing matches.
+    return through.plusDays(2L * TRANSFER_MATCH_DAYS);
   }
 
   private static Kind adjustment(

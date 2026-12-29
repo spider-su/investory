@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Year;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -77,6 +78,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
       PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
           .isVisible();
+      page.getByText("Register an account or transfer destination").click();
       page.locator("input[name='account']").fill("00000000000000000000000000");
       page.getByText("Register", new Page.GetByTextOptions().setExact(true)).click();
       assertThat(URI.create(page.url()).getPath()).isEqualTo(URI.create(reviewUrl).getPath());
@@ -115,23 +117,30 @@ class UiPageSmokeIT extends FastDatabaseTest {
                       .click());
       assertThat(imported.status()).isEqualTo(302);
       PlaywrightAssertions.assertThat(
+              page.getByText(
+                  "1 new bookings, 0 duplicate bookings.",
+                  new Page.GetByTextOptions().setExact(false)))
+          .isVisible();
+      PlaywrightAssertions.assertThat(
               page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
+      page.locator("#bank-planning-title").click();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("#bank-transaction-review tbody");
       assertThat(booked.textContent())
-          .contains("Synthetic purchase", "Needs review", "MT00 AAAA 0000 0000 0000 0000 0000 000");
+          .contains("Synthetic purchase", "Needs review")
+          .doesNotContain("MT00 AAAA 0000 0000 0000 0000 0000 000");
       var scopes =
           page.getByRole(
               AriaRole.NAVIGATION, new Page.GetByRoleOptions().setName("Transaction scope"));
-      PlaywrightAssertions.assertThat(scopes.getByText("Unclassified 1"))
+      PlaywrightAssertions.assertThat(scopes.getByText("Needs classification 1"))
           .hasAttribute("aria-current", "true");
       scopes.getByText("All 1").click();
       page.locator("#bank-filter-description").fill("synthetic");
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Filter transactions"))
           .click();
-      scopes.getByText("Unclassified 1").click();
-      PlaywrightAssertions.assertThat(scopes.getByText("Unclassified 1"))
+      scopes.getByText("Needs classification 1").click();
+      PlaywrightAssertions.assertThat(scopes.getByText("Needs classification 1"))
           .hasAttribute("aria-current", "true");
       PlaywrightAssertions.assertThat(page.locator("#bank-filter-description"))
           .hasValue("synthetic");
@@ -156,21 +165,21 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .isVisible();
       PlaywrightAssertions.assertThat(page.locator("#bank-filter-description"))
           .hasValue("synthetic");
-      page.locator("input[name='selected']").check();
-      page.locator("select[name='classification']").selectOption("SPENDING");
-      page.getByText("Apply to selected rows", new Page.GetByTextOptions().setExact(true)).click();
-      PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
-
       page.locator("#new-spending-category").fill("Synthetic personal costs");
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add category")).click();
+      scopes.getByText("All 1").click();
       page.locator("input[name='selected']").check();
+      page.locator("select[name='classification']").selectOption("SPENDING");
       page.locator("#bank-spending-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
       page.locator("#bank-spending-treatment").selectOption("ANNUAL_EXTRA");
-      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Save spending link"))
+      page.getByRole(AriaRole.CHECKBOX, new Page.GetByRoleOptions().setName("Save spending link"))
+          .check();
+      page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Apply to selected rows"))
           .click();
       PlaywrightAssertions.assertThat(booked).containsText("Synthetic personal costs");
       PlaywrightAssertions.assertThat(booked).containsText("Annual extra");
+      PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
 
       page.locator("#spending-rule-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
@@ -183,19 +192,65 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(
               page.navigate(baseUrl() + "/portfolios/2/simulation/annual-costs?year=2025").status())
           .isEqualTo(200);
-      page.getByText("Compare with linked bank spending").click();
+      page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Planned vs. actual"))
+          .click();
       PlaywrightAssertions.assertThat(
               page.getByText(
                   "Statement coverage is incomplete.", new Page.GetByTextOptions().setExact(false)))
           .isVisible();
       PlaywrightAssertions.assertThat(
-              page.getByRole(
-                  AriaRole.ROW,
-                  new Page.GetByRoleOptions().setName("Annual extras (all linked categories)")))
-          .containsText("5.00");
+              page.getByRole(AriaRole.ROW, new Page.GetByRoleOptions().setName("Annual extras"))
+                  .getByRole(AriaRole.LINK))
+          .hasText("5");
 
+      Path monitoringEvidence = Path.of("target", "ui-test-results", "spending-monitoring");
+      Files.createDirectories(monitoringEvidence);
+      for (var viewport : List.of(new int[] {1440, 1000}, new int[] {390, 844})) {
+        page.setViewportSize(viewport[0], viewport[1]);
+        for (var theme : List.of("light", "dark")) {
+          page.evaluate("(theme) => localStorage.setItem('investory.theme', theme)", theme);
+          assertThat(page.reload().status()).isEqualTo(200);
+          PlaywrightAssertions.assertThat(page.locator("html")).hasAttribute("data-theme", theme);
+          PlaywrightAssertions.assertThat(
+                  page.getByRole(
+                      AriaRole.HEADING, new Page.GetByRoleOptions().setName("Planned vs. actual")))
+              .isVisible();
+          assertThat(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+              .isEqualTo(true);
+          if (viewport[0] == 390) {
+            var table =
+                page.getByRole(
+                    AriaRole.REGION,
+                    new Page.GetByRoleOptions().setName("Spending comparison table"));
+            assertThat(
+                    table.evaluate(
+                        "region => region.querySelector('th:nth-child(2)').getBoundingClientRect().left"
+                            + " < region.getBoundingClientRect().right"))
+                .isEqualTo(true);
+            table.focus();
+            PlaywrightAssertions.assertThat(table).isFocused();
+          }
+          page.screenshot(
+              new Page.ScreenshotOptions()
+                  .setFullPage(true)
+                  .setPath(
+                      monitoringEvidence.resolve(
+                          "annual-costs-" + viewport[0] + "-" + theme + ".png")));
+        }
+      }
+      page.getByRole(AriaRole.ROW, new Page.GetByRoleOptions().setName("Annual extras"))
+          .getByRole(AriaRole.LINK)
+          .click();
+      PlaywrightAssertions.assertThat(
+              page.getByText("Spending drill-down", new Page.GetByTextOptions().setExact(false)))
+          .isVisible();
+      PlaywrightAssertions.assertThat(booked).containsText("Synthetic purchase");
+
+      assertThat(page.url())
+          .contains("spendingBucket=ANNUAL_EXTRA", "planId=", "selectedScenario=BASE");
+      assertThat(page.navigate(reviewUrl + "?scope=ALL").status()).isEqualTo(200);
       page.setViewportSize(390, 844);
-      scopes.getByText("Unclassified 0").click();
+      scopes.getByText("Needs classification 0").click();
       PlaywrightAssertions.assertThat(
               page.getByText("No unclassified transactions for these filters."))
           .isVisible();
@@ -209,6 +264,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
       page.setViewportSize(1440, 1000);
 
+      page.locator("#bank-summary-title").click();
       var export = page.waitForDownload(() -> page.getByText("Export totals CSV").click());
       assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,0,0,true");
       var normalized = page.waitForDownload(() -> page.getByText("Export normalized CSV").click());
@@ -228,6 +284,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .click();
       PlaywrightAssertions.assertThat(booked.locator("tr")).hasCount(1);
       page.locator("input[name='selected']").check();
+      page.getByText("Adjust normalized totals").click();
       page.locator("input[name='normalizationReason']").fill("One-off synthetic purchase");
       page.getByRole(
               AriaRole.BUTTON,
@@ -235,6 +292,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .click();
       PlaywrightAssertions.assertThat(booked).containsText("One-off synthetic purchase");
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+      page.locator("#bank-summary-title").click();
       var factualAfterExclusion =
           page.waitForDownload(() -> page.getByText("Export totals CSV").click());
       assertThat(Files.readString(factualAfterExclusion.path()))
@@ -244,6 +302,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(Files.readString(normalizedAfterExclusion.path()))
           .contains("2025,PLN,0,0,0,0,0,true");
 
+      page.locator("#bank-approvals-title").click();
       page.locator("#bank-incomplete-reason").fill("Only January is covered");
       var approved =
           page.waitForResponse(
@@ -258,6 +317,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(page.locator("#incomplete-approvals details").first())
           .containsText("Only January is covered");
       page.locator("input[name='selected']").check();
+      page.getByText("Adjust normalized totals").click();
       page.getByRole(
               AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Restore to normalized totals"))
           .click();

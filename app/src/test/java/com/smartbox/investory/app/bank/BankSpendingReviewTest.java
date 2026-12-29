@@ -11,6 +11,9 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.Group;
+import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi.SpendingBudget;
+import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -20,39 +23,249 @@ import org.junit.jupiter.api.Test;
 
 class BankSpendingReviewTest {
   @Test
-  void comparesNetRecurringAndAnnualExtrasWithoutCountingTransfersOrOtherCurrencies() {
-    var utilities = entry(1, "PLN", "-100");
-    var dental = entry(2, "PLN", "-500");
-    var refund = entry(3, "PLN", "20");
-    var unmapped = entry(4, "PLN", "-30");
-    var foreign = entry(5, "USD", "-10");
-    var exceptional = entry(6, "PLN", "-80");
-    var decisions =
-        Map.of(
-            utilities.id(), new Decision(Kind.SPENDING, null),
-            dental.id(), new Decision(Kind.SPENDING, null),
-            refund.id(), new Decision(Kind.REFUND, utilities.id()),
-            unmapped.id(), new Decision(Kind.SPENDING, null),
-            foreign.id(), new Decision(Kind.SPENDING, null),
-            exceptional.id(), new Decision(Kind.EXCEPTIONAL, null));
+  void estimateIsSeparateAndDisappearsWhenAReciprocalTransferIsVerified() {
+    var confirmed =
+        new Entry(
+            new EntryId(1, 1),
+            "source",
+            "destination",
+            LocalDate.of(2030, 1, 2),
+            "PLN",
+            new BigDecimal("-80"));
+    var notConfirmed =
+        new Entry(
+            new EntryId(1, 2),
+            "source",
+            "destination",
+            LocalDate.of(2030, 1, 3),
+            "PLN",
+            new BigDecimal("-40"));
+    var reciprocal =
+        new Entry(
+            new EntryId(2, 1),
+            "destination",
+            "source",
+            LocalDate.of(2030, 1, 3),
+            "PLN",
+            new BigDecimal("80"));
+    var decisions = Map.of(confirmed.id(), new Decision(Kind.ESTIMATED_ALLOCATION, null));
+    var budget =
+        new SpendingBudget(
+            "Budget",
+            List.of(new Group(1L, "Groceries", new BigDecimal("50"), 0, 10L, "Groceries")),
+            BigDecimal.ZERO,
+            BigDecimal.ZERO);
+    var assignments = Map.of(confirmed.id(), new Assignment(10L, RECURRING, null));
+    var from = LocalDate.of(2030, 1, 1);
+    var through = LocalDate.of(2030, 1, 31);
+    var estimates =
+        AnnualBankCashFlows.review(
+            2030, List.of(confirmed, notConfirmed), decisions, Set.of("destination"));
+    var result =
+        BankSpendingReview.monitor(
+            budget,
+            estimates,
+            assignments,
+            Map.of(10L, "Groceries"),
+            from,
+            through,
+            1,
+            false,
+            true,
+            Entry::amount);
+    assertThat(result.total().actual()).isEqualByComparingTo("0");
+    assertThat(result.total().estimated()).isEqualByComparingTo("80");
+    assertThat(result.total().variance()).isEqualByComparingTo("30");
+    assertThat(result.unclassifiedOutflow()).isEqualByComparingTo("40");
+    var verified =
+        AnnualBankCashFlows.review(
+            2030, List.of(confirmed, notConfirmed, reciprocal), decisions, Set.of());
+    var updated =
+        BankSpendingReview.monitor(
+            budget,
+            verified,
+            assignments,
+            Map.of(10L, "Groceries"),
+            from,
+            through,
+            1,
+            false,
+            true,
+            Entry::amount);
+    assertThat(updated.total().estimated()).isEqualByComparingTo("0");
+    assertThat(updated.total().actual()).isEqualByComparingTo("0");
+  }
+
+  @Test
+  void comparesBookedPeriodUsingSharedCategoriesAndKeepsUnscheduledExtrasSeparate() {
+    var purchase = entry(1, "PLN", "-100");
+    var refund = entry(2, "PLN", "20");
+    var unassigned = entry(3, "PLN", "-30");
+    var extra = entry(4, "PLN", "-50");
+    var other = entry(5, "PLN", "-60");
+    var february =
+        new Entry(
+            new EntryId(1, 6),
+            "synthetic",
+            null,
+            LocalDate.of(2030, 2, 1),
+            "PLN",
+            new BigDecimal("-200"));
     var report =
         AnnualBankCashFlows.review(
-            2030, List.of(utilities, dental, refund, unmapped, foreign, exceptional), decisions);
-
-    var totals =
-        BankSpendingReview.actuals(
-            report,
-            decisions,
+            2030,
+            List.of(purchase, refund, unassigned, extra, other, february),
             Map.of(
-                utilities.id(), new Assignment(10L, RECURRING, null),
-                dental.id(), new Assignment(11L, ANNUAL_EXTRA, null),
-                exceptional.id(), new Assignment(10L, RECURRING, null)),
-            "PLN");
-    assertThat(totals.recurring()).containsExactlyEntriesOf(Map.of(10L, new BigDecimal("80")));
-    assertThat(totals.extras()).containsExactlyEntriesOf(Map.of(11L, new BigDecimal("500")));
-    assertThat(totals.unmappedCount()).isEqualTo(1);
-    assertThat(totals.unmappedAmount()).isEqualByComparingTo("30");
-    assertThat(totals.otherCurrencyCount()).isEqualTo(1);
+                purchase.id(),
+                new Decision(Kind.SPENDING, null),
+                refund.id(),
+                new Decision(Kind.REFUND, purchase.id()),
+                unassigned.id(),
+                new Decision(Kind.SPENDING, null),
+                extra.id(),
+                new Decision(Kind.SPENDING, null),
+                other.id(),
+                new Decision(Kind.SPENDING, null),
+                february.id(),
+                new Decision(Kind.SPENDING, null)));
+    var budget =
+        new SpendingBudget(
+            "Plan",
+            List.of(new Group(1L, "Utilities", new BigDecimal("70"), 0, 10L, "Utilities")),
+            new BigDecimal("500"),
+            new BigDecimal("15"));
+    var comparison =
+        BankSpendingReview.monitor(
+            budget,
+            report,
+            Map.of(
+                purchase.id(),
+                new Assignment(10L, RECURRING, null),
+                unassigned.id(),
+                new Assignment(null, ANNUAL_EXTRA, null),
+                extra.id(),
+                new Assignment(10L, ANNUAL_EXTRA, null),
+                other.id(),
+                new Assignment(11L, RECURRING, null)),
+            Map.of(10L, "Utilities", 11L, "Unbudgeted"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
+            true,
+            Entry::amount);
+
+    assertThat(comparison.rows())
+        .filteredOn(row -> Long.valueOf(10).equals(row.categoryId()))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.actual()).isEqualByComparingTo("80");
+              assertThat(row.variance()).isEqualByComparingTo("10");
+            });
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Annual extras"))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.actual()).isEqualByComparingTo("50");
+              assertThat(row.planned()).isNull();
+            });
+    assertThat(comparison.total().planned()).isEqualByComparingTo("85");
+    assertThat(comparison.total().actual()).isEqualByComparingTo("220");
+    assertThat(comparison.total().variance()).isEqualByComparingTo("85");
+    assertThat(comparison.unassignedCount()).isEqualTo(1);
+    assertThat(comparison.grossActual()).isEqualByComparingTo("240");
+  }
+
+  @Test
+  void fullYearCountsTheAnnualExtrasBudgetAndBookedExtrasOnce() {
+    var insurance = entry(1, "PLN", "-1000");
+    var dental = entry(2, "PLN", "-500");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(insurance, dental),
+            Map.of(
+                insurance.id(), new Decision(Kind.SPENDING, null),
+                dental.id(), new Decision(Kind.SPENDING, null)));
+    var comparison =
+        BankSpendingReview.monitor(
+            new SpendingBudget(
+                "Base",
+                List.of(
+                    new Group(
+                        1L, "Living expenses", new BigDecimal("16000"), 0, 10L, "Living expenses")),
+                new BigDecimal("60000"),
+                BigDecimal.ZERO),
+            report,
+            Map.of(
+                insurance.id(), new Assignment(11L, ANNUAL_EXTRA, null),
+                dental.id(), new Assignment(12L, ANNUAL_EXTRA, null)),
+            Map.of(10L, "Living expenses", 11L, "Insurance", 12L, "Dental"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 12, 31),
+            12,
+            true,
+            true,
+            Entry::amount);
+
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Living expenses"))
+        .singleElement()
+        .satisfies(row -> assertThat(row.planned()).isEqualByComparingTo("192000"));
+    assertThat(comparison.rows())
+        .filteredOn(row -> row.label().equals("Annual extras"))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.planned()).isEqualByComparingTo("60000");
+              assertThat(row.actual()).isEqualByComparingTo("1500");
+            });
+    assertThat(comparison.total().planned()).isEqualByComparingTo("252000");
+    assertThat(comparison.total().actual()).isEqualByComparingTo("1500");
+  }
+
+  @Test
+  void missingBookingFxMakesOnlyTheAffectedAmountsUnavailable() {
+    var local = entry(1, "PLN", "-100");
+    var foreign = entry(2, "USD", "-10");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(local, foreign),
+            Map.of(
+                local.id(),
+                new Decision(Kind.SPENDING, null),
+                foreign.id(),
+                new Decision(Kind.SPENDING, null)));
+    var comparison =
+        BankSpendingReview.monitor(
+            new SpendingBudget("Plan", List.of(), BigDecimal.ZERO, BigDecimal.ZERO),
+            report,
+            Map.of(
+                local.id(), new Assignment(10L, RECURRING, null),
+                foreign.id(), new Assignment(null, ANNUAL_EXTRA, null)),
+            Map.of(10L, "Utilities"),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
+            true,
+            entry -> {
+              if (entry.currency().equals("USD")) {
+                throw new CurrencyConversionUnavailableException("Missing USD rate");
+              }
+              return entry.amount();
+            });
+
+    assertThat(comparison.missingFxCount()).isEqualTo(1);
+    assertThat(comparison.total().actual()).isNull();
+    assertThat(comparison.total().variance()).isNull();
+    assertThat(comparison.rows())
+        .filteredOn(row -> "Utilities".equals(row.label()))
+        .singleElement()
+        .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("100"));
   }
 
   @Test
