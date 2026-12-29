@@ -3,6 +3,10 @@ package com.smartbox.investory.app.bank;
 import static com.smartbox.investory.app.bank.BankSpendingReview.Treatment.ANNUAL_EXTRA;
 import static com.smartbox.investory.app.bank.BankSpendingReview.Treatment.RECURRING;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.smartbox.investory.app.bank.BankSpendingReview.Assignment;
 import com.smartbox.investory.app.bank.BankSpendingReview.Rule;
@@ -22,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 class BankSpendingReviewTest {
   @Test
@@ -650,37 +655,148 @@ class BankSpendingReviewTest {
 
   @Test
   void retailRulesSeparateTheBoundaryWithoutClassifyingPayoutsFinancingOrOtherProcessors() {
-    for (String merchant : List.of("Allegro", "InPost")) {
-      var daily = retailRule(1, merchant, RECURRING, null, new BigDecimal("500"), false);
-      var extra = retailRule(2, merchant, ANNUAL_EXTRA, new BigDecimal("500"), null, true);
-      var rules = List.of(extra, daily);
-      assertThat(
-              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-500", "PLN"))
-                  .winner())
-          .isEqualTo(daily);
-      assertThat(
-              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-500.01", "PLN"))
-                  .winner())
+    for (String operation :
+        List.of("BLIK ZAKUP E-COMMERCE", "ZAKUP PRZY U\u017bYCIU KARTY", "BLIK ZAKUP")) {
+      String merchant = operation.equals("BLIK ZAKUP") ? "InPost" : "Allegro";
+      String title = merchant + " synthetic retail order";
+      var bound = new BigDecimal("500");
+      var daily = recipe(title, operation, null, RECURRING, null, bound);
+      var extra = recipe(title, operation, null, ANNUAL_EXTRA, bound, null);
+      var rules = List.of(daily, extra);
+      assertThat(resolveRecipe(rules, 7, null, title, operation, "-500", "PLN")).isEqualTo(daily);
+      assertThat(resolveRecipe(rules, 7, null, title, operation, "-500.01", "PLN"))
           .isEqualTo(extra);
-      assertThat(extra.explanation()).contains("outgoing", "counterparty name", "amount > 500");
-      assertThat(
-              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "501", "PLN"))
-                  .winner())
+      assertThat(extra.explanation()).contains("outgoing", "statement account", "amount > 500");
+      assertThat(resolveRecipe(rules, 7, null, title, operation, "501", "PLN")).isNull();
+      assertThat(resolveRecipe(rules, 7, null, title, "Financing", "-501", "PLN")).isNull();
+      assertThat(resolveRecipe(rules, 7, null, merchant + " financing", operation, "-501", "PLN"))
           .isNull();
-      assertThat(
-              BankSpendingReview.resolve(rules, retail(merchant, "Financing", "-501", "PLN"))
-                  .winner())
+      assertThat(resolveRecipe(rules, 7, null, "Other processor", operation, "-501", "PLN"))
           .isNull();
-      assertThat(
-              BankSpendingReview.resolve(
-                      rules, retail("Unrelated processor", "Purchase", "-501", "PLN"))
-                  .winner())
-          .isNull();
-      assertThat(
-              BankSpendingReview.resolve(rules, retail(merchant, "Purchase", "-501", "EUR"))
-                  .winner())
-          .isNull();
+      assertThat(resolveRecipe(rules, 7, null, null, operation, "-501", "PLN")).isNull();
+      assertThat(resolveRecipe(rules, 7, null, title, null, "-501", "PLN")).isNull();
+      assertThat(resolveRecipe(rules, 8, null, title, operation, "-501", "PLN")).isNull();
+      assertThat(resolveRecipe(rules, 7, null, title, operation, "-501", "EUR")).isNull();
     }
+  }
+
+  @Test
+  void trainingAndSchoolRecipesRequireExactPurposeSpecificEvidence() {
+    var trainingTitle = "GYMSPACE synthetic training";
+    var cardOperation = "BLIK ZAKUP E-COMMERCE";
+    var training = recipe(trainingTitle, cardOperation, null, ANNUAL_EXTRA, null, null);
+    assertThat(
+            resolveRecipe(List.of(training), 7, null, trainingTitle, cardOperation, "-700", "PLN"))
+        .isEqualTo(training);
+    assertThat(resolveRecipe(List.of(training), 7, null, "GYMSPACE", cardOperation, "-700", "PLN"))
+        .isNull();
+    assertThat(
+            resolveRecipe(
+                List.of(training), 7, null, trainingTitle, "BLIK correction", "700", "PLN"))
+        .isNull();
+
+    var school = "0".repeat(26);
+    var tuition = recipe("Synthetic school tuition", "Transfer", school, RECURRING, null, null);
+    var lunch = recipe("Synthetic school lunch", "Transfer", school, RECURRING, null, null);
+    var rules = List.of(tuition, lunch);
+    assertThat(
+            resolveRecipe(rules, 7, school, "Synthetic school tuition", "Transfer", "-900", "PLN"))
+        .isEqualTo(tuition);
+    assertThat(resolveRecipe(rules, 7, school, "Synthetic school lunch", "Transfer", "-350", "PLN"))
+        .isEqualTo(lunch);
+    assertThat(resolveRecipe(rules, 7, school, "Synthetic school trip", "Transfer", "-900", "PLN"))
+        .isNull();
+    assertThat(resolveRecipe(rules, 7, null, "Synthetic school tuition", "Transfer", "-900", "PLN"))
+        .isNull();
+  }
+
+  @Test
+  void retailRefundReducesOnlyTheLinkedPurchasesTreatment() {
+    var title = "Allegro synthetic retail order";
+    var operation = "BLIK ZAKUP E-COMMERCE";
+    var extra = recipe(title, operation, null, ANNUAL_EXTRA, new BigDecimal("500"), null);
+    var purchase = entry(1, "PLN", "-550");
+    var refund = entry(2, "PLN", "100");
+    var unlinked = entry(3, "PLN", "100");
+    var rule = resolveRecipe(List.of(extra), 7, null, title, operation, "-550", "PLN");
+    assertThat(resolveRecipe(List.of(extra), 7, null, title, operation, "100", "PLN")).isNull();
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(purchase, refund, unlinked),
+            Map.of(
+                purchase.id(), new Decision(rule.kind(), null),
+                refund.id(), new Decision(Kind.REFUND, purchase.id())));
+    var january = LocalDate.of(2030, 1, 1);
+    var comparison =
+        BankSpendingReview.monitor(
+            new SpendingBudget("Plan", List.of(), new BigDecimal("1000"), BigDecimal.ZERO),
+            report,
+            Map.of(purchase.id(), new Assignment(rule.categoryId(), rule.treatment(), null)),
+            Map.of(),
+            january,
+            january.plusDays(30),
+            1,
+            true,
+            true,
+            Entry::amount);
+    assertThat(comparison.rows())
+        .filteredOn(row -> "ANNUAL_EXTRA".equals(row.drillDownBucket()))
+        .singleElement()
+        .satisfies(row -> assertThat(row.actual()).isEqualByComparingTo("450"));
+    assertThat(report.adjustmentOriginals()).containsOnlyKeys(refund.id());
+  }
+
+  private static Rule recipe(
+      String title,
+      String operation,
+      String counterpartyAccount,
+      BankSpendingReview.Treatment treatment,
+      BigDecimal minimum,
+      BigDecimal maximum) {
+    var jdbc = mock(JdbcTemplate.class);
+    when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(7L))).thenReturn(true);
+    when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1L), eq(10L))).thenReturn(true);
+    when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq("PLN"))).thenReturn(true);
+    return new BankSpendingReview(jdbc)
+        .draftRule(
+            1,
+            new BankSpendingReview.RuleForm(
+                treatment == RECURRING ? 10L : null,
+                counterpartyAccount,
+                title,
+                treatment,
+                minimum,
+                "PLN",
+                BankSpendingReview.Direction.OUTGOING,
+                7L,
+                null,
+                BankSpendingReview.MatchMode.EXACT,
+                BankSpendingReview.MatchMode.EXACT,
+                false,
+                operation,
+                BankSpendingReview.MatchMode.EXACT,
+                maximum,
+                Kind.SPENDING,
+                null,
+                null,
+                minimum != null,
+                null));
+  }
+
+  private static Rule resolveRecipe(
+      List<Rule> rules,
+      long source,
+      String account,
+      String title,
+      String operation,
+      String amount,
+      String currency) {
+    return BankSpendingReview.resolve(
+            rules,
+            new BankSpendingReview.RuleFacts(
+                source, account, null, title, operation, new BigDecimal(amount), currency))
+        .winner();
   }
 
   @Test

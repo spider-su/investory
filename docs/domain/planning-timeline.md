@@ -345,16 +345,45 @@ classify bookings, and conflicting equally specific rules leave a booking for re
 rules that are too broad no longer apply automatically. Application provenance, explanations
 and conflicts are recorded against the original booking.
 
-To separate eligible retail purchases by size, configure outgoing PLN rules for the known
-counterparty and purchase-specific title and operation. Set an exclusive minimum of 500 PLN
-for annual extras and an inclusive maximum of 500 PLN for daily spending. Use positive
-purchase evidence, not a processor name alone; payouts, financing and unrelated processors
-must not match. No merchant policy is created automatically.
-
 Saving a rule affects newly imported statements, not existing rows or reimports. For an explicit
 historical year, preview proposed outputs alongside current decisions, skipped rows and totals by
 booking currency. Apply requires the unchanged preview and records the actor and rule even if it
 was not enabled for future imports. Owners can still make manual corrections.
+
+### Preview recipes for the household baseline
+
+In **Annual Bank Review → Spending categories and import rules**, select the registered
+**Statement account** that supplied the evidence. Set **Direction** to `OUTGOING`,
+**Classification** to `SPENDING`, and **Booking currency** to `PLN` for the PLN bookings below.
+Use `EXACT` for **Title or merchant** and **Statement operation**; leave **Match known merchant
+aliases** off. Copy the exact, owner-verified title/descriptor and operation from local statement
+evidence; do not copy private booking data into this guide. Use one preview per distinct account,
+title and operation combination. Where present and stable, also enter the exact verified
+counterparty account/name. Do not substitute a processor's account or name for evidence of the
+underlying purchase.
+
+| Policy | Positive evidence to require | Budget treatment |
+| --- | --- | --- |
+| GYMSPACE | Exact descriptor confirmed as a personal training purchase and exact `BLIK ZAKUP E-COMMERCE` where verified. A missing counterparty account is fine only with the registered statement account and both exact fields. | `ANNUAL_EXTRA`, no amount bounds. Optionally choose an existing education/training category as a label. |
+| Allegro / InPost | Exact descriptor verified as an eligible outgoing retail purchase, plus exact operation. Observed candidates: Allegro `BLIK ZAKUP E-COMMERCE` or `ZAKUP PRZY UŻYCIU KARTY`; InPost `BLIK ZAKUP`. These operation labels alone do not establish retail purpose. | Two otherwise identical rules: `ANNUAL_EXTRA` with **Minimum amount** `500` and **Strictly above minimum** checked; `RECURRING` in the existing daily-shopping category with **Maximum amount** `500` and no minimum. |
+| School | Verified school's exact counterparty account and separate exact titles and operations for approved tuition and school lunches. Generic transfer or school-only text is not enough to distinguish fee types. | `RECURRING` in the existing school category. No rule for trips, supplies, extracurriculars, or other education payments. |
+
+Click **Preview matches in [year]**, not **Save for future imports** or **Apply previewed
+matches**. Check every candidate against the statement evidence, including skipped rows and
+known negatives. Repeat for each available year before considering future use; the on-screen
+preview lists only the first 100 detail rows, so do not approve a rule based on a truncated list.
+Keep the same verified conditions for later months. If a descriptor changes or any required
+field is missing, leave that booking in review rather than widening the rule.
+
+Incoming payouts and corrections do not match outgoing purchase rules. Financing and unrelated
+processor debits must differ in at least one required field. The rule form cannot inspect
+invoices, certify registration purpose, or distinguish two rows with identical matching fields
+but different true purposes. **Registered purpose** is an explanation, not a separate booking
+check. If financing, payout, or an unrelated processor can share the same exact evidence,
+do not use that recipe for automatic classification; use individual review. Link a verified
+refund to its original booking(s) so it inherits their treatment, even in another month.
+An unlinked incoming row stays outside this recipe; never classify it as a refund by name,
+operation or amount alone. Owner decisions remain protected.
 
 ## Forward simulation boundary
 
