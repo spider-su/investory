@@ -78,7 +78,8 @@ final class BankReviewEvidence {
                         : new EntryId(target, rs.getInt("related_source_ordinal")),
                     List.of(),
                     rs.getObject("rental_asset_id", Long.class),
-                    purpose == null ? null : FundingPurpose.valueOf(purpose)));
+                    purpose == null ? null : FundingPurpose.valueOf(purpose),
+                    rs.getObject("spending_rule_id", Long.class)));
             var original = rs.getObject("original_statement_id", Long.class);
             if (original != null) {
               split
@@ -131,7 +132,8 @@ final class BankReviewEvidence {
         ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
             related_statement_id = excluded.related_statement_id,
             related_source_ordinal = excluded.related_source_ordinal,
-            rental_asset_id = excluded.rental_asset_id, funding_purpose = excluded.funding_purpose
+            rental_asset_id = excluded.rental_asset_id, funding_purpose = excluded.funding_purpose,
+            spending_rule_id = NULL
         """,
         id.statementId(),
         id.sourceOrdinal(),

@@ -210,6 +210,9 @@ public class AnnualBankReviewController {
                 && filter.kind() == null
                 && filter.rentalAssetId() == null
                 && filter.fundingPurpose() == null
+                && filter.spendingBucket() == null
+                && filter.linkedCategoryId() == null
+                && filter.estimated() == null
                 && unresolved > 0);
     model.addAttribute("bankCanWrite", canWrite);
     var categories = spendingReview.categories(profileId);
@@ -268,7 +271,13 @@ public class AnnualBankReviewController {
                       status);
                 })
             .toList());
-    if (canWrite) model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
+    model.addAttribute("ruleConflicts", spendingReview.importRuleConflicts(profileId, year));
+    if (canWrite) {
+      model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
+      model.addAttribute("ruleKinds", BankSpendingReview.RULE_KINDS);
+      model.addAttribute("ruleDirections", BankSpendingReview.Direction.values());
+      model.addAttribute("ruleModes", BankSpendingReview.MatchMode.values());
+    }
     model.addAttribute("comparisonPlanId", planId);
     model.addAttribute("comparisonCurrency", portfolio.localCurrency());
     RetirementAnnualCostsApi.SpendingBudget fundingBudget = null;
@@ -673,8 +682,36 @@ public class AnnualBankReviewController {
     var period = reviewYear(year);
     try {
       var result = ledger.importWithStatus(profileId, accountId, file.getBytes());
+      int ruleConflicts = 0;
       if (result.newlyImported()) {
-        spendingReview.applyRules(profileId, result.statementId(), ownedAccountNumbers(profileId));
+        var all = rows(profileId);
+        var saved = decisions(profileId);
+        var accounts = ledger.accounts(profileId);
+        var kinds = new HashMap<EntryId, Kind>();
+        all.stream()
+            .filter(row -> row.statementId() == result.statementId())
+            .map(row -> row.transaction().bookingDate().getYear())
+            .distinct()
+            .forEach(
+                bookingYear ->
+                    kinds.putAll(
+                        BankSpendingReview.bookingKinds(
+                            report(
+                                bookingYear,
+                                all,
+                                saved,
+                                accounts,
+                                coverage(profileId, Year.of(bookingYear))))));
+        ruleConflicts =
+            spendingReview.applyRules(
+                profileId,
+                result.statementId(),
+                all,
+                kinds,
+                saved,
+                ownedAccountNumbers(profileId),
+                normalizationExclusions(profileId).keySet(),
+                authentication.getName());
       }
       var assignments = spendingReview.assignments(profileId);
       var current = report(profileId, year, coverage(profileId, period));
@@ -706,7 +743,12 @@ public class AnnualBankReviewController {
       redirect.addFlashAttribute(
           "bankImportResult",
           new ImportFeedback(
-              result, autoLinked, transfers, current.needsReview().size(), needsLinks));
+              result,
+              autoLinked,
+              transfers,
+              current.needsReview().size(),
+              needsLinks,
+              ruleConflicts));
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }
@@ -826,28 +868,20 @@ public class AnnualBankReviewController {
   public String createSpendingRule(
       @PathVariable long profileId,
       @PathVariable int year,
-      @RequestParam long categoryId,
-      @RequestParam(required = false) String account,
-      @RequestParam(required = false) String title,
-      @RequestParam(required = false) BankSpendingReview.Treatment treatment,
-      @RequestParam(required = false) BigDecimal minimum,
+      @ModelAttribute BankSpendingReview.RuleForm rule,
       @RequestParam(required = false) Long planId,
-      Authentication authentication) {
+      Authentication authentication,
+      RedirectAttributes redirect) {
     checkWrite(profileId, authentication);
     reviewYear(year);
     try {
-      spendingReview.createRule(
-          profileId,
-          categoryId,
-          account,
-          title,
-          treatment,
-          minimum,
-          portfolio(profileId).localCurrency().name());
+      spendingReview.createRule(profileId, rule);
+      redirect.addFlashAttribute("bankRuleNotice", "Rule saved for future imports only");
     } catch (IllegalArgumentException e) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+      redirect.addFlashAttribute("bankRuleError", e.getMessage());
+      redirect.addFlashAttribute("ruleDraft", rule);
     }
-    return spendingRedirect(profileId, year, planId);
+    return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
   }
 
   @PostMapping("/spending-rules/{ruleId}/disable")
@@ -870,11 +904,7 @@ public class AnnualBankReviewController {
   public String retrospectiveRule(
       @PathVariable long profileId,
       @PathVariable int year,
-      @RequestParam long categoryId,
-      @RequestParam(required = false) String account,
-      @RequestParam(required = false) String title,
-      @RequestParam(required = false) BankSpendingReview.Treatment treatment,
-      @RequestParam(required = false) BigDecimal minimum,
+      @ModelAttribute BankSpendingReview.RuleForm rule,
       @RequestParam(required = false) String revision,
       @RequestParam(defaultValue = "false") boolean remember,
       @RequestParam(required = false) Long planId,
@@ -882,26 +912,13 @@ public class AnnualBankReviewController {
       RedirectAttributes redirect) {
     checkWrite(profileId, authentication);
     var period = reviewYear(year);
+    redirect.addFlashAttribute("ruleDraft", rule);
     try {
-      if (treatment == null)
-        throw new IllegalArgumentException("Choose a treatment for retrospective rules");
-      var draft =
-          spendingReview.draftRule(
-              profileId,
-              categoryId,
-              account,
-              title,
-              treatment,
-              minimum,
-              portfolio(profileId).localCurrency().name());
+      var draft = spendingReview.draftRule(profileId, rule);
       var allRows = rows(profileId);
+      var saved = decisions(profileId);
       var report =
-          report(
-              year,
-              allRows,
-              decisions(profileId),
-              ledger.accounts(profileId),
-              coverage(profileId, period));
+          report(year, allRows, saved, ledger.accounts(profileId), coverage(profileId, period));
       var preview =
           BankSpendingReview.preview(
               profileId,
@@ -909,9 +926,11 @@ public class AnnualBankReviewController {
               draft,
               allRows,
               report,
+              saved,
               spendingReview.assignments(profileId),
               spendingReview.activeRules(profileId),
-              ownedAccountNumbers(profileId));
+              ownedAccountNumbers(profileId),
+              normalizationExclusions(profileId).keySet());
       if (revision == null) {
         redirect.addFlashAttribute("rulePreview", preview);
       } else if (!revision.equals(preview.revision())) {
@@ -919,13 +938,43 @@ public class AnnualBankReviewController {
         redirect.addFlashAttribute(
             "bankRuleError", "Matches changed. Check the refreshed preview before applying.");
       } else {
-        spendingReview.applyPreview(profileId, preview, remember);
+        spendingReview.applyPreview(profileId, preview, remember, authentication.getName());
         redirect.addFlashAttribute(
             "bankRuleNotice", "Rule applied to " + preview.matches().size() + " bookings");
       }
     } catch (IllegalArgumentException e) {
       TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
       redirect.addFlashAttribute("bankRuleError", e.getMessage());
+      redirect.addFlashAttribute("ruleDraft", rule);
+    }
+    return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
+  }
+
+  @PostMapping("/spending-rules/suggest")
+  public String suggestRule(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam(defaultValue = "") List<String> selected,
+      @RequestParam(required = false) Long planId,
+      Authentication authentication,
+      RedirectAttributes redirect) {
+    checkWrite(profileId, authentication);
+    reviewYear(year);
+    var rows = rows(profileId);
+    try {
+      var ids = Set.copyOf(selectedInYear(selected, bookingYears(rows), year));
+      var sample =
+          rows.stream()
+              .filter(row -> ids.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+              .toList();
+      redirect.addFlashAttribute("ruleDraft", BankSpendingReview.suggestRule(sample));
+      redirect.addFlashAttribute(
+          "bankRuleNotice",
+          "Rule draft from common selection. Review its conditions and choose outputs.");
+    } catch (IllegalArgumentException | ResponseStatusException e) {
+      redirect.addFlashAttribute(
+          "bankRuleError",
+          e instanceof ResponseStatusException failure ? failure.getReason() : e.getMessage());
     }
     return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
   }
@@ -1674,6 +1723,7 @@ public class AnnualBankReviewController {
       url.queryParam("selectedScenario", filter.selectedScenario());
     if (filter.rentalAssetId() != null) url.queryParam("rentalAssetId", filter.rentalAssetId());
     if (filter.fundingPurpose() != null) url.queryParam("fundingPurpose", filter.fundingPurpose());
+    if (filter.estimated() != null) url.queryParam("estimated", filter.estimated());
     return "redirect:"
         + url.fragment("bank-transaction-review").encode().buildAndExpand(queryText).toUriString();
   }
@@ -1705,7 +1755,8 @@ public class AnnualBankReviewController {
       long autoLinked,
       long automaticTransfers,
       int needsClassification,
-      long needsAssignment) {}
+      long needsAssignment,
+      int ruleConflicts) {}
 
   public enum ReviewScope {
     ALL("All"),
@@ -1806,7 +1857,8 @@ public class AnnualBankReviewController {
       SpendingBucket spendingBucket,
       SimulationScenario selectedScenario,
       Long rentalAssetId,
-      FundingPurpose fundingPurpose) {
+      FundingPurpose fundingPurpose,
+      Boolean estimated) {
     public ReviewFilter(
         LocalDate from,
         LocalDate through,
@@ -1823,6 +1875,7 @@ public class AnnualBankReviewController {
           counterparty,
           description,
           unresolved,
+          null,
           null,
           null,
           null,
@@ -1846,7 +1899,8 @@ public class AnnualBankReviewController {
 
     boolean matchesClassification(ReviewRow row) {
       Kind effectiveKind = scope == null && Boolean.TRUE.equals(unresolved) ? Kind.REVIEW : kind;
-      return effectiveKind == null || row.kind() == effectiveKind;
+      return (effectiveKind == null || row.kind() == effectiveKind)
+          && (estimated == null || row.kind().estimated() == estimated);
     }
 
     boolean matchesSpending(Kind kind, BankSpendingReview.Assignment assignment) {

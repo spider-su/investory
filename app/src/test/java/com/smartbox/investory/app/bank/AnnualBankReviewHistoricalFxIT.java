@@ -73,6 +73,183 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private ObjectMapper json;
 
   @Test
+  void configurableRulePreviewProtectsManualDecisionsAndAuditsExplicitBackfill() throws Exception {
+    var day = LocalDate.of(2084, 2, 9);
+    long account =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+        VALUES (1, 'synthetic-rule-account', 'PLN') RETURNING id
+        """,
+            Long.class);
+    long statement =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 250, 140, 3) RETURNING id
+        """,
+            Long.class,
+            account,
+            "d".repeat(64),
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, title,
+           signed_amount, balance_after, counterparty_name)
+        VALUES (?, 1, ?, ?, 'Synthetic international card operation', 'First purchase', -35, 215, 'Store'),
+               (?, 2, ?, ?, 'Synthetic international card operation', 'Manual decision', -40, 175, 'Store'),
+               (?, 3, ?, ?, 'Synthetic transfer', 'Different operation', -35, 140, 'Store')
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind)
+        VALUES (?, 2, 'EXCEPTIONAL')
+        """,
+        statement);
+    String url = "/portfolios/1/annual-bank-review/2084/spending-rules";
+    var suggested =
+        mvc.perform(
+                post(url + "/suggest")
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .param("selected", statement + ":1", statement + ":2"))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(suggested.get("ruleDraft"))
+        .isInstanceOfSatisfying(
+            BankSpendingReview.RuleForm.class,
+            rule -> {
+              assertThat(rule.operation()).isEqualTo("synthetic international card operation");
+              assertThat(rule.sourceAccountId()).isEqualTo(account);
+              assertThat(rule.title()).isNull();
+            });
+    var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
+    params.add("operation", " SYNTHETIC  INTERNATIONAL CARD OPERATION ");
+    params.add("sourceAccountId", Long.toString(account));
+    params.add("direction", "OUTGOING");
+    params.add("currency", "PLN");
+    params.add("economicKind", "SPENDING");
+    params.add("treatment", "ANNUAL_EXTRA");
+    mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf()).params(params))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_spending_assignment WHERE statement_id = ?",
+                Integer.class,
+                statement))
+        .isZero();
+    var previewFlash =
+        mvc.perform(
+                post(url + "/retrospective")
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .params(params))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(previewFlash.get("rulePreview"))
+        .isInstanceOfSatisfying(
+            BankSpendingReview.RulePreview.class,
+            preview -> {
+              assertThat(preview.details())
+                  .extracting(BankSpendingReview.PreviewRow::status)
+                  .containsExactly(
+                      "Eligible", "Protected decision, relationship, or incompatible output");
+              assertThat(preview.totals().get("PLN")).isEqualByComparingTo("35");
+            });
+    mvc.perform(
+            get("/portfolios/1/annual-bank-review/2084")
+                .with(user("admin").roles("ADMIN"))
+                .flashAttrs(previewFlash))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Rule match preview")))
+        .andExpect(content().string(containsString("Protected decision")));
+    var preview = (BankSpendingReview.RulePreview) previewFlash.get("rulePreview");
+    mvc.perform(
+            post(url + "/retrospective")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .params(params)
+                .param("revision", preview.revision()))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            jdbc.queryForList(
+                "SELECT kind FROM investory.bank_review_decision WHERE statement_id = ? ORDER BY source_ordinal",
+                String.class,
+                statement))
+        .containsExactly("SPENDING", "EXCEPTIONAL");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("ANNUAL_EXTRA");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT actor FROM investory.bank_spending_rule_application WHERE statement_id = ? AND outcome = 'APPLIED'",
+                String.class,
+                statement))
+        .isEqualTo("admin");
+    params.set("treatment", "RECURRING");
+    mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf()).params(params))
+        .andExpect(status().is3xxRedirection());
+    long next =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 140, 115, 1) RETURNING id
+        """,
+            Long.class,
+            account,
+            "c".repeat(64),
+            day.plusDays(1),
+            day.plusDays(1));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic international card operation', -25, 115)
+        """,
+        next,
+        day.plusDays(1),
+        day.plusDays(1));
+    var spending = new BankSpendingReview(jdbc);
+    var imported = ledger.transactions(1, day.plusDays(1), day.plusDays(1));
+    assertThat(
+            spending.applyRules(
+                1,
+                next,
+                imported,
+                java.util.Map.of(),
+                java.util.Map.of(),
+                java.util.Set.of(),
+                java.util.Set.of(),
+                "admin"))
+        .isEqualTo(1);
+    assertThat(spending.importRuleConflicts(1, 2084)).containsKey(next + ":1");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM investory.bank_review_decision WHERE statement_id = ?",
+                Integer.class,
+                next))
+        .isZero();
+  }
+
+  @Test
   void manifestConfirmsAndExplicitlyReplacesWithdrawalEstimate() throws Exception {
     var day = LocalDate.of(2083, 1, 8);
     String checksum = "e".repeat(64);

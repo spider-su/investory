@@ -23,6 +23,90 @@ import org.junit.jupiter.api.Test;
 
 class BankSpendingReviewTest {
   @Test
+  void configuredConditionsAreConjunctiveAndEqualSpecificityConflictsAreVisible() {
+    var match =
+        new BankSpendingReview.Conditions(
+            BankSpendingReview.Direction.OUTGOING,
+            7L,
+            " cafe\u0301 ",
+            BankSpendingReview.MatchMode.EXACT,
+            BankSpendingReview.MatchMode.STARTS_WITH,
+            false,
+            " card\u00a0payment ",
+            BankSpendingReview.MatchMode.EXACT,
+            new BigDecimal("50"));
+    var specific =
+        new Rule(
+            3,
+            10L,
+            null,
+            "store",
+            ANNUAL_EXTRA,
+            new BigDecimal("20"),
+            "PLN",
+            match,
+            Kind.SPENDING,
+            null,
+            null);
+    var rival =
+        new Rule(
+            4,
+            11L,
+            null,
+            "store",
+            RECURRING,
+            new BigDecimal("20"),
+            "PLN",
+            match,
+            Kind.SPENDING,
+            null,
+            null);
+    var broad = new Rule(1, 99, null, "store terminal", null, null, null);
+    var facts =
+        new BankSpendingReview.RuleFacts(
+            7, null, "CAFÉ", "Store terminal", "CARD PAYMENT", new BigDecimal("-30"), "PLN");
+    assertThat(BankSpendingReview.resolve(List.of(broad, specific), facts).winner())
+        .isEqualTo(specific);
+    assertThat(BankSpendingReview.resolve(List.of(specific, rival), facts).conflicts())
+        .containsExactly(3L, 4L);
+    var wrongOperation =
+        new BankSpendingReview.RuleFacts(
+            7, null, "CAFÉ", "Store terminal", "TRANSFER", new BigDecimal("-30"), "PLN");
+    assertThat(BankSpendingReview.resolve(List.of(specific), wrongOperation).winner()).isNull();
+    var overMaximum =
+        new BankSpendingReview.RuleFacts(
+            7, null, "CAFÉ", "Store terminal", "CARD PAYMENT", new BigDecimal("-51"), "PLN");
+    assertThat(BankSpendingReview.resolve(List.of(specific), overMaximum).winner()).isNull();
+  }
+
+  @Test
+  void annualExtraTreatmentDoesNotRequireARecurringCategory() {
+    var booked = entry(1, "PLN", "-35");
+    var result =
+        BankSpendingReview.monitor(
+            new SpendingBudget("Plan", List.of(), new BigDecimal("100"), BigDecimal.ZERO),
+            AnnualBankCashFlows.review(
+                2030, List.of(booked), Map.of(booked.id(), new Decision(Kind.SPENDING, null))),
+            Map.of(booked.id(), new Assignment(null, ANNUAL_EXTRA, 1L)),
+            Map.of(),
+            LocalDate.of(2030, 1, 1),
+            LocalDate.of(2030, 1, 31),
+            1,
+            false,
+            true,
+            Entry::amount);
+    assertThat(result.unassignedCount()).isZero();
+    assertThat(result.rows())
+        .filteredOn(row -> "ANNUAL_EXTRA".equals(row.drillDownBucket()))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.actual()).isEqualByComparingTo("35");
+              assertThat(row.variance()).isNull();
+            });
+  }
+
+  @Test
   void keepsExplicitOutsideBudgetCashOutOfHouseholdVariance() {
     var household = entry(1, "PLN", "-40");
     var outside = entry(2, "PLN", "-55");
@@ -304,7 +388,7 @@ class BankSpendingReviewTest {
                 purchase.id(),
                 new Assignment(10L, RECURRING, null),
                 unassigned.id(),
-                new Assignment(null, ANNUAL_EXTRA, null),
+                new Assignment(null, RECURRING, null),
                 extra.id(),
                 new Assignment(10L, ANNUAL_EXTRA, null),
                 other.id(),
@@ -407,7 +491,7 @@ class BankSpendingReviewTest {
             report,
             Map.of(
                 local.id(), new Assignment(10L, RECURRING, null),
-                foreign.id(), new Assignment(null, ANNUAL_EXTRA, null)),
+                foreign.id(), new Assignment(null, RECURRING, null)),
             Map.of(10L, "Utilities"),
             LocalDate.of(2030, 1, 1),
             LocalDate.of(2030, 1, 31),
@@ -453,7 +537,7 @@ class BankSpendingReviewTest {
                 "synthetic fee",
                 new BigDecimal("-200"),
                 "PLN"))
-        .isNull();
+        .isEqualTo(exact);
     assertThat(
             BankSpendingReview.match(
                 List.of(exact, broad),

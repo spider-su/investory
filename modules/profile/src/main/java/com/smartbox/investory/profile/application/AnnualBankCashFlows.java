@@ -60,23 +60,30 @@ public final class AnnualBankCashFlows {
             .filter(entry -> entry.bookingDate().getYear() == year)
             .map(Entry::account)
             .collect(Collectors.toSet());
+    var automaticKinds = new HashMap<EntryId, Kind>();
+    for (var entry : rows) {
+      if (!eligibleTransfer(entry, decisions, nonOwnedAccounts)) continue;
+      var matches = matches(entry, transferCandidates);
+      if (matches.size() == 1 && matches(matches.getFirst(), transferCandidates).size() == 1) {
+        automaticKinds.put(entry.id(), Kind.OWNED_TRANSFER);
+      } else if (entry.amount().signum() < 0
+          && investmentAccounts.contains(entry.counterpartyAccount())) {
+        automaticKinds.put(entry.id(), Kind.INVESTMENT_FUNDING);
+      } else if (decisions.containsKey(entry.id())
+          && decisions.get(entry.id()).kind() == Kind.ESTIMATED_ALLOCATION
+          && matches.isEmpty()
+          && ownedAccountsWithoutCoverage.contains(entry.counterpartyAccount())
+          && !accountsWithBookings.contains(entry.counterpartyAccount())) {
+        automaticKinds.put(entry.id(), Kind.ESTIMATED_ALLOCATION);
+      }
+    }
     var totals = new TreeMap<String, Totals>();
     var needsReview = new ArrayList<EntryId>();
     var bookings = new ArrayList<ClassifiedBooking>();
     var adjustmentAllocations = new HashMap<EntryId, Map<EntryId, BigDecimal>>();
     for (Entry entry : rows) {
       Kind kind =
-          kind(
-              entry,
-              decisions,
-              byId,
-              transferCandidates,
-              alreadyRefunded,
-              adjustmentAllocations,
-              ownedAccountsWithoutCoverage,
-              accountsWithBookings,
-              nonOwnedAccounts,
-              investmentAccounts);
+          kind(entry, decisions, byId, automaticKinds, alreadyRefunded, adjustmentAllocations);
       if (entry.bookingDate().getYear() == year) {
         bookings.add(new ClassifiedBooking(entry, kind));
         totals.compute(
@@ -95,30 +102,12 @@ public final class AnnualBankCashFlows {
       Entry current,
       Map<EntryId, Decision> decisions,
       Map<EntryId, Entry> byId,
-      Map<TransferKey, List<Entry>> candidates,
+      Map<EntryId, Kind> automaticKinds,
       Map<EntryId, BigDecimal> alreadyRefunded,
-      Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations,
-      Set<String> ownedAccountsWithoutCoverage,
-      Set<String> accountsWithBookings,
-      Set<String> nonOwnedAccounts,
-      Set<String> investmentAccounts) {
+      Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations) {
+    Kind automatic = automaticKinds.get(current.id());
+    if (automatic != null) return automatic;
     Decision decision = decisions.get(current.id());
-    if (eligibleTransfer(current, decisions, nonOwnedAccounts)) {
-      var matches = matches(current, candidates);
-      if (matches.size() == 1 && matches(matches.getFirst(), candidates).size() == 1) {
-        return Kind.OWNED_TRANSFER;
-      }
-      if (current.amount().signum() < 0
-          && investmentAccounts.contains(current.counterpartyAccount())) {
-        return Kind.INVESTMENT_FUNDING;
-      }
-      if (decision != null
-          && matches.isEmpty()
-          && ownedAccountsWithoutCoverage.contains(current.counterpartyAccount())
-          && !accountsWithBookings.contains(current.counterpartyAccount())) {
-        return Kind.ESTIMATED_ALLOCATION;
-      }
-    }
     if (decision == null) {
       return Kind.REVIEW;
     }
@@ -144,7 +133,14 @@ public final class AnnualBankCashFlows {
           current.amount().signum() != 0 ? decision.kind() : Kind.REVIEW;
       case COMPENSATION -> current.amount().signum() != 0 ? Kind.COMPENSATION : Kind.REVIEW;
       case REFUND, REIMBURSEMENT, REVERSAL ->
-          adjustment(current, decision, decisions, byId, alreadyRefunded, adjustmentAllocations);
+          adjustment(
+              current,
+              decision,
+              decisions,
+              byId,
+              automaticKinds,
+              alreadyRefunded,
+              adjustmentAllocations);
       case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION -> Kind.REVIEW;
     };
   }
@@ -153,6 +149,7 @@ public final class AnnualBankCashFlows {
       Entry entry, Map<EntryId, Decision> decisions, Set<String> nonOwnedAccounts) {
     Decision decision = decisions.get(entry.id());
     return (decision == null
+            || decision.spendingRuleId() != null
             || (decision.kind() == Kind.ESTIMATED_ALLOCATION && entry.amount().signum() < 0))
         && entry.counterpartyAccount() != null
         && !entry.account().equals(entry.counterpartyAccount())
@@ -180,6 +177,7 @@ public final class AnnualBankCashFlows {
       Decision decision,
       Map<EntryId, Decision> decisions,
       Map<EntryId, Entry> byId,
+      Map<EntryId, Kind> automaticKinds,
       Map<EntryId, BigDecimal> alreadyRefunded,
       Map<EntryId, Map<EntryId, BigDecimal>> adjustmentAllocations) {
     if (current.amount().signum() <= 0) return Kind.REVIEW;
@@ -205,6 +203,7 @@ public final class AnnualBankCashFlows {
       if (original == null
           || originalDecision == null
           || originalDecision.kind() != Kind.SPENDING
+          || automaticKinds.containsKey(original.id())
           || original.amount().signum() >= 0
           || !original.currency().equals(current.currency())
           || original.bookingDate().isAfter(current.bookingDate())
@@ -281,13 +280,23 @@ public final class AnnualBankCashFlows {
       EntryId related,
       List<Allocation> allocations,
       Long rentalAssetId,
-      FundingPurpose fundingPurpose) {
+      FundingPurpose fundingPurpose,
+      Long spendingRuleId) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
     }
 
     public Decision(Kind kind, EntryId related) {
       this(kind, related, List.of(), null, null);
+    }
+
+    public Decision(
+        Kind kind,
+        EntryId related,
+        List<Allocation> allocations,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose) {
+      this(kind, related, allocations, rentalAssetId, fundingPurpose, null);
     }
 
     public Decision(Kind kind, EntryId related, List<Allocation> allocations) {

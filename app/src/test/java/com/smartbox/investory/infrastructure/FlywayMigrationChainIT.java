@@ -13,6 +13,7 @@ import com.smartbox.investory.app.bank.AnnualBankReviewController.ReviewFilter;
 import com.smartbox.investory.app.bank.AnnualCostsSpendingComparison;
 import com.smartbox.investory.app.bank.BankFundingReview;
 import com.smartbox.investory.app.bank.BankReviewPlanningBridge;
+import com.smartbox.investory.app.bank.BankSpendingReview.RuleForm;
 import com.smartbox.investory.app.bank.BankSpendingReview.RulePreview;
 import com.smartbox.investory.app.bank.BankSpendingReview.Treatment;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals;
@@ -301,39 +302,30 @@ class FlywayMigrationChainIT {
             jdbc.queryForObject(
                 "SELECT investory.ensure_spending_category(2, 'Synthetic foreign category')",
                 Long.class);
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1, 2026, foreignCategory, null, "Receipt", null, null, null, null));
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1,
-                    2026,
-                    utilitiesId,
-                    null,
-                    "Receipt",
-                    Treatment.ANNUAL_EXTRA,
-                    new BigDecimal("10"),
-                    null,
-                    null));
+        var ruleReviewer = new TestingAuthenticationToken("synthetic-rule-reviewer", "unused");
+        when(authorization.canWriteScoped(1L, ruleReviewer)).thenReturn(true);
+        var ruleError = new RedirectAttributesModelMap();
         review.createSpendingRule(
             1,
             2026,
-            utilitiesId,
-            "pl00 0000 0000 0000 0000 0000 0001",
-            " RECEIPT ",
-            Treatment.RECURRING,
+            spendingRule(foreignCategory, null, "Receipt", null),
             null,
+            ruleReviewer,
+            ruleError);
+        assertEquals(
+            "Spending category is not available in this portfolio",
+            ruleError.getFlashAttributes().get("bankRuleError"));
+        review.createSpendingRule(
+            1,
+            2026,
+            spendingRule(
+                utilitiesId,
+                "pl00 0000 0000 0000 0000 0000 0001",
+                " RECEIPT ",
+                Treatment.RECURRING),
             null,
-            null);
-        assertThrows(
-            ResponseStatusException.class,
-            () ->
-                review.createSpendingRule(
-                    1, 2026, utilitiesId, null, "Receipt", null, null, null, null));
+            ruleReviewer,
+            new RedirectAttributesModelMap());
         jdbc.update(
             """
             INSERT INTO investory.bank_spending_rule (portfolio_id, category_id, title_match)
@@ -342,7 +334,7 @@ class FlywayMigrationChainIT {
             foreignCategory);
         var priorFile =
             new MockMultipartFile("file", csv.replace("2026-", "2023-").getBytes(cp1250));
-        review.upload(1, 2023, account, priorFile, null);
+        review.upload(1, 2023, account, priorFile, ruleReviewer);
         long imported =
             ledger.transactions(1, start.minusYears(3), end.minusYears(3)).getFirst().statementId();
         assertEquals(
@@ -410,15 +402,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            " RECEIPT ",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, " RECEIPT ", Treatment.RECURRING),
             null,
             false,
             77L,
-            null,
+            ruleReviewer,
             previewModel);
         var preview = (RulePreview) previewModel.getFlashAttributes().get("rulePreview");
         assertEquals(1, preview.matches().size());
@@ -428,15 +416,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            "receipt",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, "receipt", Treatment.RECURRING),
             preview.revision(),
             false,
             77L,
-            null,
+            ruleReviewer,
             applied);
         assertEquals(
             "Rule applied to 1 bookings", applied.getFlashAttributes().get("bankRuleNotice"));
@@ -444,15 +428,11 @@ class FlywayMigrationChainIT {
         review.retrospectiveRule(
             1,
             2026,
-            utilitiesId,
-            matchAccount,
-            "receipt",
-            Treatment.RECURRING,
-            null,
+            spendingRule(utilitiesId, matchAccount, "receipt", Treatment.RECURRING),
             preview.revision(),
             false,
             77L,
-            null,
+            ruleReviewer,
             repeated);
         var refreshed = (RulePreview) repeated.getFlashAttributes().get("rulePreview");
         assertTrue(refreshed.matches().isEmpty());
@@ -892,13 +872,10 @@ class FlywayMigrationChainIT {
         review.createSpendingRule(
             1,
             2022,
-            utilitiesId,
-            "mt00 aaaa 0000 0000 0000 0000 0000 000",
-            "Receipt",
+            spendingRule(utilitiesId, "mt00 aaaa 0000 0000 0000 0000 0000 000", "Receipt", null),
             null,
-            null,
-            null,
-            null);
+            ruleReviewer,
+            new RedirectAttributesModelMap());
         ledger.registerAccount(1, "mt00 aaaa 0000 0000 0000 0000 0000 000", "PLN");
         byte[] ownedTransferFile =
             csv.replace("2026-", "2022-")
@@ -906,7 +883,8 @@ class FlywayMigrationChainIT {
                     "00000000000000000000000001;Receipt",
                     "MT00 AAAA 0000 0000 0000 0000 0000 000;Receipt")
                 .getBytes(cp1250);
-        review.upload(1, 2022, account, new MockMultipartFile("file", ownedTransferFile), null);
+        review.upload(
+            1, 2022, account, new MockMultipartFile("file", ownedTransferFile), ruleReviewer);
         long transferStatement =
             ledger.transactions(1, start.minusYears(4), end.minusYears(4)).getFirst().statementId();
         assertEquals(
@@ -1221,6 +1199,13 @@ class FlywayMigrationChainIT {
         connection.rollback();
       }
     }
+  }
+
+  private static RuleForm spendingRule(
+      long category, String account, String title, Treatment treatment) {
+    return new RuleForm(
+        category, account, title, treatment, null, null, null, null, null, null, null, false, null,
+        null, null, null, null, null);
   }
 
   private static long insertCompletedImport(Statement statement, String checksum, String fileName)

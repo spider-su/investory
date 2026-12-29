@@ -81,7 +81,12 @@
           </div>
           <p class="text-secondary">Variance = comparable booked actual minus planned. Estimates are shown separately. Positive means overspend. A dash means unavailable or not budgeted.</p>
           <p th:text="|Booked before adjustments: ${comparison.grossActual == null ? 'unavailable' : format.money(comparison.grossActual)}; after adjustments: ${total.actual == null ? 'unavailable' : format.money(total.actual)}.|"></p>
-          <p th:text="|${comparison.unassignedCount} bookings lack category or treatment (net ${comparison.unassignedAmount == null ? 'unavailable' : format.money(comparison.unassignedAmount)}). ${comparison.unclassifiedCount} need classification (outflows ${comparison.unclassifiedOutflow == null ? 'unavailable' : format.money(comparison.unclassifiedOutflow)}).|"></p>
+          <p><a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},scope='ALL',spendingBucket='UNASSIGNED',estimated=false,from=${comparisonPeriod.from},through=${comparisonPeriod.through})} + '#bank-transaction-review'"
+                th:text="|${comparison.unassignedCount} bookings lack category or treatment|"></a>
+            <span th:text="|(net ${comparison.unassignedAmount == null ? 'unavailable' : format.money(comparison.unassignedAmount)}).|"></span>
+            <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},scope='NEEDS_CLASSIFICATION',from=${comparisonPeriod.from},through=${comparisonPeriod.through})} + '#bank-transaction-review'"
+               th:text="|${comparison.unclassifiedCount} need classification|"></a>
+            <span th:text="|(outflows ${comparison.unclassifiedOutflow == null ? 'unavailable' : format.money(comparison.unclassifiedOutflow)}).|"></span></p>
           <p th:if="${comparison.estimatedCount > 0 or comparison.uncertainEstimateCount > 0}" th:text="|${comparison.estimatedCount} owner-confirmed allocations are estimated, not booked spending. ${comparison.uncertainEstimateCount} previously confirmed allocations need review and are excluded.|"></p>
         </div>
         <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${comparisonPeriod.from},through=${comparisonPeriod.through})}">Open Bank Review</a>
@@ -143,11 +148,11 @@
                     <td class="text-end" th:text="${format.money(row.planned)}"></td>
                     <td class="text-end" th:text="${format.money(row.committed)}"></td>
                     <td class="text-end">
-                      <a th:if="${row.actualMonth != null}" th:text="${format.money(row.actualMonth)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.monthPeriod.from},through=${tracking.monthPeriod.through},spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})}"></a>
+                      <a th:if="${row.actualMonth != null}" th:text="${format.money(row.actualMonth)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.monthPeriod.from},through=${tracking.monthPeriod.through},scope='ALL',estimated=false,spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})} + '#bank-transaction-review'"></a>
                       <span th:if="${row.actualMonth == null}">&mdash;</span>
                     </td>
                     <td class="text-end">
-                      <a th:if="${row.actualYtd != null}" th:text="${format.money(row.actualYtd)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.ytdPeriod.from},through=${tracking.ytdPeriod.through},spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})}"></a>
+                      <a th:if="${row.actualYtd != null}" th:text="${format.money(row.actualYtd)}" th:href="@{/portfolios/{id}/annual-bank-review/{year}(id=${portfolioId},year=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},from=${tracking.ytdPeriod.from},through=${tracking.ytdPeriod.through},scope='ALL',estimated=false,spendingBucket='RECURRING',linkedCategoryId=${row.categoryId})} + '#bank-transaction-review'"></a>
                       <span th:if="${row.actualYtd == null}">&mdash;</span>
                     </td>
                     <td class="text-end" th:text="${format.money(row.plannedYtd)}"></td>
@@ -203,11 +208,16 @@
   <td class="text-end" th:text="${row.planned == null ? '—' : format.money(row.planned)}"></td>
   <td class="text-end">
     <a th:if="${row.bookings > 0 and row.drillDownBucket != null}"
-       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},scope='ALL',linkedCategoryId=${row.categoryId},spendingBucket=${row.drillDownBucket},from=${comparisonPeriod.from},through=${comparisonPeriod.through})} + '#bank-transaction-review'"
+       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},scope='ALL',estimated=false,linkedCategoryId=${row.categoryId},spendingBucket=${row.drillDownBucket},from=${comparisonPeriod.from},through=${comparisonPeriod.through})} + '#bank-transaction-review'"
        th:text="${row.actual == null ? 'Unavailable' : format.money(row.actual)}"></a>
     <span th:unless="${row.bookings > 0 and row.drillDownBucket != null}" th:text="${row.actual == null ? '—' : format.money(row.actual)}"></span>
   </td>
-  <td class="text-end" th:text="${row.estimated == null ? '—' : format.money(row.estimated)}"></td>
+  <td class="text-end">
+    <a th:if="${row.estimated != null and row.estimated.signum() != 0 and row.drillDownBucket != null}"
+       th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario},scope='ALL',estimated=true,linkedCategoryId=${row.categoryId},spendingBucket=${row.drillDownBucket},from=${comparisonPeriod.from},through=${comparisonPeriod.through})} + '#bank-transaction-review'"
+       th:text="${format.money(row.estimated)}"></a>
+    <span th:unless="${row.estimated != null and row.estimated.signum() != 0 and row.drillDownBucket != null}" th:text="${row.estimated == null ? '—' : format.money(row.estimated)}"></span>
+  </td>
   <td class="text-end" th:classappend="${row.status()}" th:text="${row.variance == null ? '—' : format.money(row.variance)}"></td>
   <td class="text-end" th:classappend="${row.status()}" th:text="${row.utilization == null ? '—' : row.utilization.toPlainString() + '%'}"></td>
 </th:block></th:block>

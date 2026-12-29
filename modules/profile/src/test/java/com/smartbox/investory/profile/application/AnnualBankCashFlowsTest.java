@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -24,6 +25,42 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
+  @Test
+  void lateReciprocalEvidenceTakesPrecedenceOverRuleButNotManualDecision() {
+    var debit = entry(1, "main", "secondary", "2026-01-02", "-30");
+    var credit = entry(2, "secondary", "main", "2026-01-03", "30");
+    var automatic = new Decision(Kind.SPENDING, null, List.of(), null, null, 2L);
+    var manual = new Decision(Kind.SPENDING, null);
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, credit), Map.of(debit.id(), automatic))
+                .bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(Kind.OWNED_TRANSFER, Kind.OWNED_TRANSFER);
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, credit), Map.of(debit.id(), manual))
+                .bookings())
+        .extracting(AnnualBankCashFlows.ClassifiedBooking::kind)
+        .containsExactly(Kind.SPENDING, Kind.REVIEW);
+  }
+
+  @Test
+  void lateReciprocalEvidenceDoesNotLeaveARefundWithoutItsPurchase() {
+    var debit = entry(1, "main", "secondary", "2026-01-02", "-30");
+    var credit = entry(2, "secondary", "main", "2026-01-03", "30");
+    var refund = entry(3, "main", null, "2026-01-04", "5");
+    var decisions =
+        Map.of(
+            debit.id(), new Decision(Kind.SPENDING, null, List.of(), null, null, 2L),
+            refund.id(), new Decision(Kind.REFUND, debit.id()));
+    assertThat(
+            AnnualBankCashFlows.review(2026, List.of(debit, refund), decisions)
+                .adjustmentAllocations())
+        .containsKey(refund.id());
+    var reconciled = AnnualBankCashFlows.review(2026, List.of(debit, credit, refund), decisions);
+    assertThat(reconciled.adjustmentAllocations()).isEmpty();
+    assertThat(reconciled.needsReview()).containsExactly(refund.id());
+  }
+
   @Test
   void separatesMonthlyFlowsWithoutReassigningCrossYearBookings() {
     var purchase = entry(1, "main", null, "2026-12-31", "-50");

@@ -38,6 +38,7 @@
       <div th:if="${bankImportResult != null}" class="alert alert-info" role="status" th:with="statement=${bankImportResult.statement}">
         <p th:text="|${statement.newlyImported ? statement.bookingCount : 0} new bookings, ${statement.newlyImported ? 0 : statement.bookingCount} duplicate bookings. Verified statement: ${statement.from} to ${statement.through}.|"></p>
         <p th:text="|${bankImportResult.autoLinked} rule-linked bookings in this statement; ${bankImportResult.automaticTransfers} automatically recognized transfer or investment-funding bookings in ${year}.|"></p>
+        <p th:if="${bankImportResult.ruleConflicts > 0}" th:text="|${bankImportResult.ruleConflicts} import rule conflicts need review.|"></p>
         <p class="mb-0" th:text="|${year} backlog: ${bankImportResult.needsClassification} need classification, ${bankImportResult.needsAssignment} need category/treatment.|"></p>
       </div>
       <form th:if="${bankCanWrite and !accounts.isEmpty()}" class="row g-2 align-items-end" method="post" enctype="multipart/form-data"
@@ -208,6 +209,14 @@
           <label class="form-label" for="bank-filter-description">Description or title</label>
           <input id="bank-filter-description" class="form-control" name="description" th:value="${filter.description}">
         </div>
+        <div class="col-12 col-sm-6 col-lg-3">
+          <label class="form-label" for="bank-filter-estimated">Spending evidence</label>
+          <select id="bank-filter-estimated" class="form-select" name="estimated">
+            <option value="">All</option>
+            <option value="false" th:selected="${filter.estimated == false}">Exclude estimates</option>
+            <option value="true" th:selected="${filter.estimated == true}">Estimates only</option>
+          </select>
+        </div>
         <div class="col-12 col-lg-auto d-flex flex-wrap align-items-end gap-2">
           <button class="btn btn-outline-primary" type="submit">Filter transactions</button>
           <a class="btn btn-link" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario})}">Clear filters</a>
@@ -238,6 +247,7 @@
       <input type="hidden" name="spendingBucket" th:value="${filter.spendingBucket}">
       <input type="hidden" name="rentalAssetId" th:value="${filter.rentalAssetId}">
       <input type="hidden" name="fundingPurpose" th:value="${filter.fundingPurpose}">
+      <input type="hidden" name="estimated" th:value="${filter.estimated}">
       <div id="bank-off-page-selection"></div>
       <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
         <span id="bank-selection-count" role="status">0 selected</span>
@@ -300,10 +310,14 @@
             <option th:each="treatment : ${spendingTreatments}" th:value="${treatment.name()}" th:text="${treatment.label()}"></option>
           </select>
           <label class="form-check"><input class="form-check-input" type="checkbox" name="rememberRule" value="true"> Remember exact account and title for future imports (one spending booking)</label>
-          <label class="form-label" for="bank-remember-minimum">Minimum outflow (required for annual extras)</label>
+          <label class="form-label" for="bank-remember-minimum">Minimum outflow (optional)</label>
           <input class="form-control" id="bank-remember-minimum" name="minimumRuleAmount" type="number" min="0.01" step="0.01">
         </fieldset>
-        <div><button class="btn btn-primary" type="submit">Apply to selected rows</button></div>
+        <div class="d-flex flex-wrap gap-2">
+          <button class="btn btn-primary" type="submit">Apply to selected rows</button>
+          <button class="btn btn-outline-secondary" type="submit" formnovalidate
+                  th:formaction="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/suggest(id=${profileId},y=${year})}">Suggest rule from selection</button>
+        </div>
         <details class="col-12">
           <summary>Adjust normalized totals</summary>
           <label class="form-label" for="bank-normalization-reason">Exclusion reason (optional)</label>
@@ -355,6 +369,8 @@
           </td>
           <td class="text-end text-nowrap" th:text="${row.amount + ' ' + row.currency}"></td>
           <td th:with="decision=${bankDecisions.get(row.key)}"><span class="badge" th:classappend="${row.kind.name() == 'REVIEW' ? 'bg-yellow-lt' : 'bg-secondary-lt'}" th:text="${row.classification()}"></span>
+            <div class="small text-warning" th:if="${ruleConflicts.containsKey(row.key)}" th:text="|Review rule conflict ${ruleConflicts.get(row.key)}|"></div>
+            <div class="small text-secondary" th:if="${decision != null and decision.spendingRuleId != null}" th:text="|Rule #${decision.spendingRuleId}|"></div>
             <div class="small text-secondary" th:if="${decision != null and decision.rentalAssetId != null}" th:text="${rentalNames.get(decision.rentalAssetId)}"></div>
             <div class="small text-secondary" th:if="${decision != null and decision.fundingPurpose != null}" th:text="${decision.fundingPurpose.name()}"></div>
             <th:block th:if="${bankCanWrite}">
@@ -378,16 +394,16 @@
       </table>
     </div>
     <nav th:if="${reviewPageCount > 1}" class="d-flex flex-wrap gap-3 align-items-center px-3 py-2" aria-label="Transaction pages">
-      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},page=${reviewPage - 1})}">Previous page</a>
+      <a th:if="${reviewPage > 1}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},page=${reviewPage - 1})}">Previous page</a>
       <span th:text="|Page ${reviewPage} of ${reviewPageCount}|"></span>
-      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},page=${reviewPage + 1})}">Next page</a>
+      <a th:if="${reviewPage < reviewPageCount}" th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${profileId},y=${year},planId=${comparisonPlanId},selectedScenario=${filter.selectedScenario},from=${filter.from},through=${filter.through},accountId=${filter.accountId},kind=${filter.kind},counterparty=${filter.counterparty},description=${filter.description},scope=${reviewScope},linkedCategoryId=${filter.linkedCategoryId},spendingBucket=${filter.spendingBucket},rentalAssetId=${filter.rentalAssetId},fundingPurpose=${filter.fundingPurpose},estimated=${filter.estimated},page=${reviewPage + 1})}">Next page</a>
     </nav>
   </section>
 
   <section th:if="${bankCanWrite}" class="card mb-3" aria-labelledby="bank-spending-rules-title">
     <div class="card-body">
       <h3 id="bank-spending-rules-title" class="h2">Spending categories and import rules</h3>
-      <p class="text-secondary">Import rules link new outgoing bookings without classifying them. Preview a rule to link already-classified spending in the selected review year. Existing links, owned transfers and conflicts are skipped.</p>
+      <p class="text-secondary">All filled conditions must match. Saving affects new imports only. Preview the selected year before applying to old bookings. Existing decisions, linked transactions and unresolved rule conflicts are protected.</p>
       <p th:if="${bankRuleError != null}" class="alert alert-danger" role="alert" th:text="${bankRuleError}"></p>
       <p th:if="${bankRuleNotice != null}" class="alert alert-success" role="status" th:text="${bankRuleNotice}"></p>
       <form class="d-flex flex-wrap align-items-end gap-2 mb-3" method="post"
@@ -397,52 +413,134 @@
           <input class="form-control" id="new-spending-category" name="name" maxlength="120" required></div>
         <button class="btn btn-outline-primary" type="submit">Add category</button>
       </form>
-      <form th:unless="${spendingCategories.isEmpty()}" class="row g-2 align-items-end" method="post"
+      <form id="bank-rule-form" class="row g-2 align-items-end" method="post"
             th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules(id=${profileId},y=${year})}">
         <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
-        <div class="col-md-4"><label class="form-label" for="spending-rule-category">Category</label>
-          <select class="form-select" id="spending-rule-category" name="categoryId" required>
-            <option value="">Select category</option>
-            <option th:each="category : ${spendingCategories}" th:value="${category.id}" th:text="${category.name}"></option>
-          </select></div>
-        <div class="col-md-4"><label class="form-label" for="spending-rule-account">Counterparty account</label>
-          <input class="form-control" id="spending-rule-account" name="account" maxlength="100"></div>
-        <div class="col-md-4"><label class="form-label" for="spending-rule-title">Exact title</label>
-          <input class="form-control" id="spending-rule-title" name="title" maxlength="500"></div>
-        <div class="col-md-4"><label class="form-label" for="spending-rule-treatment">Budget treatment (optional)</label>
-          <select class="form-select" id="spending-rule-treatment" name="treatment">
-            <option value="">Leave treatment unset</option>
-            <option th:each="treatment : ${spendingTreatments}" th:value="${treatment.name()}" th:text="${treatment.label()}"></option>
-          </select></div>
-        <div class="col-md-4"><label class="form-label" for="spending-rule-minimum" th:text="|Minimum outflow (${comparisonCurrency})|"></label>
-          <input class="form-control" id="spending-rule-minimum" name="minimum" type="number" min="0.01" step="0.01"></div>
-        <div class="col-md-4"><button class="btn btn-outline-primary" type="submit">Add import rule</button></div>
-        <div class="col-12"><button class="btn btn-outline-secondary" type="submit"
-          th:formaction="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/retrospective(id=${profileId},y=${year})}" th:text="|Preview matches in ${year}|"></button></div>
+        <fieldset class="col-12">
+          <legend class="h4">Match conditions</legend>
+          <div class="row g-2">
+            <div class="col-md-4"><label class="form-label" for="spending-rule-direction">Direction</label>
+              <select class="form-select" id="spending-rule-direction" name="direction">
+                <option th:each="direction : ${ruleDirections}" th:value="${direction}" th:text="${direction}" th:selected="${direction == ruleDraft?.direction}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-source-account">Statement account</label>
+              <select class="form-select" id="spending-rule-source-account" name="sourceAccountId">
+                <option value="">Any account</option>
+                <option th:each="account : ${accounts}" th:value="${account.id}" th:selected="${account.id == ruleDraft?.sourceAccountId}" th:text="|${account.displayName ?: 'Account ' + account.id} (${account.currency})|"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-account">Counterparty account (exact)</label>
+              <input class="form-control" id="spending-rule-account" name="account" maxlength="100" th:value="${ruleDraft?.account}"></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-counterparty">Counterparty name</label>
+              <input class="form-control" id="spending-rule-counterparty" name="counterpartyName" maxlength="500" th:value="${ruleDraft?.counterpartyName}">
+              <select class="form-select mt-1" aria-label="Counterparty name match" name="counterpartyMode">
+                <option th:each="mode : ${ruleModes}" th:value="${mode}" th:text="${mode}" th:selected="${mode == ruleDraft?.counterpartyMode}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-title">Title or merchant</label>
+              <input class="form-control" id="spending-rule-title" name="title" maxlength="500" th:value="${ruleDraft?.title}">
+              <select class="form-select mt-1" aria-label="Title match" name="titleMode">
+                <option th:each="mode : ${ruleModes}" th:value="${mode}" th:text="${mode}" th:selected="${mode == ruleDraft?.titleMode}"></option>
+              </select>
+              <label class="form-check mt-1"><input class="form-check-input" type="checkbox" name="merchant" value="true" th:checked="${ruleDraft?.merchant == true}"> Normalize known merchant aliases and date suffixes</label>
+            </div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-operation">Statement operation</label>
+              <input class="form-control" id="spending-rule-operation" name="operation" maxlength="500" th:value="${ruleDraft?.operation}">
+              <select class="form-select mt-1" aria-label="Statement operation match" name="operationMode">
+                <option th:each="mode : ${ruleModes}" th:value="${mode}" th:text="${mode}" th:selected="${mode == ruleDraft?.operationMode}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-currency">Booking currency (required with amount)</label>
+              <input class="form-control" id="spending-rule-currency" name="currency" maxlength="3" th:value="${ruleDraft?.currency}"></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-minimum">Minimum amount</label>
+              <input class="form-control" id="spending-rule-minimum" name="minimum" type="number" min="0.000001" step="any" th:value="${ruleDraft?.minimum}"></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-maximum">Maximum amount</label>
+              <input class="form-control" id="spending-rule-maximum" name="maximum" type="number" min="0.000001" step="any" th:value="${ruleDraft?.maximum}"></div>
+          </div>
+        </fieldset>
+        <fieldset class="col-12">
+          <legend class="h4">Outputs</legend>
+          <div class="row g-2">
+            <div class="col-md-4"><label class="form-label" for="spending-rule-kind">Classification</label>
+              <select class="form-select" id="spending-rule-kind" name="economicKind">
+                <option value="">No change</option>
+                <option th:each="kind : ${ruleKinds}" th:value="${kind}" th:text="${kind}" th:selected="${kind == ruleDraft?.economicKind}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-category">Category</label>
+              <select class="form-select" id="spending-rule-category" name="categoryId">
+                <option value="">No change</option>
+                <option th:each="category : ${spendingCategories}" th:value="${category.id}" th:text="${category.name}" th:selected="${category.id == ruleDraft?.categoryId}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-treatment">Budget treatment</label>
+              <select class="form-select" id="spending-rule-treatment" name="treatment">
+                <option value="">No change</option>
+                <option th:each="treatment : ${spendingTreatments}" th:value="${treatment}" th:text="${treatment.label()}" th:selected="${treatment == ruleDraft?.treatment}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-rental">Rental holding</label>
+              <select class="form-select" id="spending-rule-rental" name="ruleRentalAssetId">
+                <option value="">No change</option>
+                <option th:each="holding : ${rentalOptions}" th:value="${holding.id}" th:text="${holding.name}" th:selected="${holding.id == ruleDraft?.ruleRentalAssetId}"></option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label" for="spending-rule-purpose">Funding purpose</label>
+              <select class="form-select" id="spending-rule-purpose" name="ruleFundingPurpose">
+                <option value="">No change</option>
+                <option th:each="purpose : ${fundingPurposes}" th:value="${purpose}" th:text="${purpose}" th:selected="${purpose == ruleDraft?.ruleFundingPurpose}"></option>
+              </select></div>
+          </div>
+        </fieldset>
+        <div class="col-12 d-flex flex-wrap gap-2 mt-3">
+          <button class="btn btn-outline-primary" type="submit">Save for future imports</button>
+          <button class="btn btn-outline-secondary" type="submit"
+            th:formaction="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/retrospective(id=${profileId},y=${year})}" th:text="|Preview matches in ${year}|"></button>
+        </div>
       </form>
-      <form th:if="${rulePreview != null}" class="border rounded p-3 my-3" method="post"
-            th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/retrospective(id=${profileId},y=${year})}">
-        <input type="hidden" name="categoryId" th:value="${rulePreview.rule.categoryId}">
-        <input type="hidden" name="account" th:value="${rulePreview.rule.account}">
-        <input type="hidden" name="title" th:value="${rulePreview.rule.title}">
-        <input type="hidden" name="treatment" th:value="${rulePreview.rule.treatment}">
-        <input type="hidden" name="minimum" th:value="${rulePreview.rule.minimum}">
-        <input type="hidden" name="revision" th:value="${rulePreview.revision}">
-        <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+      <div th:if="${rulePreview != null}" class="border rounded p-3 mt-3">
         <p th:text="|${rulePreview.matches.size()} eligible bookings in ${year}; ${rulePreview.conflicts} skipped.|"></p>
-        <p th:each="total : ${rulePreview.totals}" th:text="|${total.value.toPlainString()} ${total.key} total outflow|"></p>
-        <label class="form-check"><input class="form-check-input" type="checkbox" name="remember" value="true" th:disabled="${rulePreview.futureConflict}"> Also remember for future imports</label>
-        <p th:if="${rulePreview.futureConflict}">An active rule overlaps this match. Disable it before remembering this rule.</p>
-        <button class="btn btn-primary" type="submit" th:disabled="${rulePreview.matches.isEmpty()}">Apply previewed matches</button>
-        <small class="text-secondary">Enter an account, an exact title, or both. A treatment requires both; annual extras also require a minimum outflow.</small>
-      </form>
+        <p th:each="total : ${rulePreview.totals}" th:text="|${total.value.toPlainString()} ${total.key} total absolute amount|"></p>
+        <p th:with="rule=${rulePreview.rule}">Proposed:
+          <span th:if="${rule.kind != null}" th:text="${rule.kind}"></span>
+          <span th:if="${rule.categoryId != null}" th:text="${spendingCategoryNames.get(rule.categoryId)}"></span>
+          <span th:if="${rule.treatment != null}" th:text="${rule.treatment.label()}"></span>
+          <span th:if="${rule.rentalAssetId != null}" th:text="${rentalNames.get(rule.rentalAssetId)}"></span>
+          <span th:if="${rule.fundingPurpose != null}" th:text="${rule.fundingPurpose}"></span>
+        </p>
+        <div class="table-responsive mb-2" role="region" aria-label="Rule match preview" tabindex="0">
+          <table class="table table-sm mb-0">
+            <thead><tr><th>Booking</th><th>Amount</th><th>Current</th><th>Result</th></tr></thead>
+            <tbody><tr th:each="row, iteration : ${rulePreview.details}" th:if="${iteration.index &lt; 100}">
+              <td><span th:text="|${row.date} · ${row.key}|"></span><small class="d-block text-break" th:text="${row.title}"></small></td>
+              <td class="text-nowrap" th:text="|${row.amount} ${row.currency}|"></td>
+              <td><span th:text="${row.kind}"></span>
+                <small class="d-block" th:if="${row.assignment != null}">
+                  <span th:if="${row.assignment.categoryId != null}" th:text="${spendingCategoryNames.get(row.assignment.categoryId)}"></span>
+                  <span th:if="${row.assignment.treatment != null}" th:text="${row.assignment.treatment.label()}"></span>
+                </small>
+                <small class="d-block" th:if="${row.decision?.rentalAssetId != null}" th:text="${rentalNames.get(row.decision.rentalAssetId)}"></small>
+                <small class="d-block" th:if="${row.decision?.fundingPurpose != null}" th:text="${row.decision.fundingPurpose}"></small>
+              </td>
+              <td th:text="${row.status}"></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p th:if="${rulePreview.details.size() > 100}" class="text-secondary">Showing the first 100 rows; apply includes all eligible matches.</p>
+        <label class="form-check"><input class="form-check-input" form="bank-rule-form" type="checkbox" name="remember" value="true"> Also remember for future imports</label>
+        <button class="btn btn-primary" form="bank-rule-form" type="submit" name="revision"
+                th:value="${rulePreview.revision}" th:disabled="${rulePreview.matches.isEmpty()}"
+                th:formaction="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/retrospective(id=${profileId},y=${year})}">Apply previewed matches</button>
+      </div>
       <ul th:unless="${spendingRules.isEmpty()}" class="list-group mt-3">
         <li th:each="rule : ${spendingRules}" class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
           <div>
-            <strong th:text="|#${rule.id} · ${spendingCategoryNames.get(rule.categoryId)}|"></strong>
-            <span th:if="${rule.title != null}" th:text="|Title: ${rule.title}|"></span>
+            <strong th:text="|#${rule.id} · ${rule.conditions.direction}|"></strong>
+            <span th:if="${rule.conditions.sourceAccountId != null}" th:text="|Account: ${rule.conditions.sourceAccountId}|"></span>
+            <span th:if="${rule.title != null}" th:text="|Title: ${rule.conditions.titleMode} ${rule.title}|"></span>
+            <span th:if="${rule.conditions.counterparty != null}" th:text="|Name: ${rule.conditions.counterpartyMode} ${rule.conditions.counterparty}|"></span>
+            <span th:if="${rule.conditions.operation != null}" th:text="|Operation: ${rule.conditions.operationMode} ${rule.conditions.operation}|"></span>
+            <span th:if="${rule.currency != null}" th:text="${rule.currency}"></span>
+            <span th:if="${rule.kind != null}" th:text="${rule.kind}"></span>
+            <span th:if="${rule.categoryId != null}" th:text="${spendingCategoryNames.get(rule.categoryId)}"></span>
             <span th:if="${rule.treatment != null}" th:text="${rule.treatment.label()}"></span>
             <span th:if="${rule.minimum != null}" th:text="|Minimum: ${format.moneyInput(rule.minimum)} ${rule.currency}|"></span>
+            <span th:if="${rule.conditions.maximum != null}" th:text="|Maximum: ${format.moneyInput(rule.conditions.maximum)} ${rule.currency}|"></span>
+            <span th:if="${rule.rentalAssetId != null}" th:text="${rentalNames.get(rule.rentalAssetId)}"></span>
+            <span th:if="${rule.fundingPurpose != null}" th:text="${rule.fundingPurpose}"></span>
             <details th:if="${rule.account != null}"><summary>Counterparty account</summary><span th:text="${rule.account}"></span></details>
           </div>
           <form method="post" th:action="@{/portfolios/{id}/annual-bank-review/{y}/spending-rules/{ruleId}/disable(id=${profileId},y=${year},ruleId=${rule.id})}">

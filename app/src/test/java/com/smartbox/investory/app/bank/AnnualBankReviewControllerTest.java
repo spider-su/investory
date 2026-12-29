@@ -124,20 +124,7 @@ class AnnualBankReviewControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(
-            () ->
-                controller.retrospectiveRule(
-                    71,
-                    2025,
-                    1,
-                    null,
-                    "shop",
-                    BankSpendingReview.Treatment.RECURRING,
-                    null,
-                    null,
-                    false,
-                    null,
-                    null,
-                    null))
+            () -> controller.retrospectiveRule(71, 2025, null, null, false, null, null, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     assertThatThrownBy(
@@ -173,8 +160,7 @@ class AnnualBankReviewControllerTest {
     assertThatThrownBy(() -> controller.assignSpending(71, 2025, null, null, null, null, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
-    assertThatThrownBy(
-            () -> controller.createSpendingRule(71, 2025, 1, null, null, null, null, null, null))
+    assertThatThrownBy(() -> controller.createSpendingRule(71, 2025, null, null, null, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("403");
     verifyNoInteractions(ledger, jdbc, portfolios, fx, planning, approvals, annualCosts);

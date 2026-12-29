@@ -279,16 +279,27 @@ Select only the confirmed outflows, choose the estimate classification, then che
 link** and select a category and treatment to save both decisions together.
 Verified reciprocal transfers are excluded; unresolved allocation decisions remain in review.
 
-Owners can set up **import rules** using a counterparty account, an exact title (case and
-whitespace normalized), or both. A rule can set treatment only with both fields. An annual-extra
-rule also needs a positive minimum outflow in the currency shown when saving it. Only one
-matching rule can link a new outgoing booking. New rules cannot overlap active ones. Conflicts and
-known owned counterparties are left alone; positive bookings are never linked by a rule. The rule
-number is shown on linked bookings. Rules do not set the accounting classification or run again for reimports. Owners can
-preview a treatment rule for an explicit historical year, see eligible counts and exact outflow
-totals by booking currency, and apply it to matching classified spending without overwriting
-existing links or explicit owner clears. Changes to the preview require reconfirmation. The applied rule is recorded
-even if it was not enabled for future imports; owners can correct links manually.
+Owners can combine direction, statement account, counterparty account/name, title or normalized
+merchant, statement operation, booking currency and inclusive absolute amount bounds in
+**import rules**. All populated conditions must match. Text supports exact, prefix and substring
+matches with Unicode, case and whitespace normalization. Merchant mode also recognizes a small
+set of aliases and explicitly labeled date suffixes; source statement fields are unchanged.
+Selection in the transaction workspace can suggest shared conditions without creating a rule.
+
+Rules may set economic classification, spending category, budget treatment, rental holding or
+funding purpose. Outputs must be compatible with the booking and domain classification; a rule
+cannot invent an owned transfer, adjustment, compensation or confirmed estimate. Recurring
+spending needs a category; annual extras and outside-budget spending can be linked by treatment
+alone. More matching
+constraints take precedence; exact text outranks prefix, then substring, at the same condition
+count. Equally specific rules with incompatible outputs leave the booking for review. Explicit
+decisions, existing links and owned relationships take precedence. Application provenance and
+conflicts are recorded against the original booking.
+
+Saving a rule affects newly imported statements, not existing rows or reimports. For an explicit
+historical year, preview proposed outputs alongside current decisions, skipped rows and totals by
+booking currency. Apply requires the unchanged preview and records the actor and rule even if it
+was not enabled for future imports. Owners can still make manual corrections.
 
 ## Forward simulation boundary
 
