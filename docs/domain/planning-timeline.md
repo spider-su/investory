@@ -321,17 +321,24 @@ Unallocated recurring plan amounts stay in planned totals but have no category a
 variance. Recurring booked drilldowns remain available when purchases and refunds net to zero.
 For a split refund in a normalized spending drilldown, Bank Review keeps the full factual
 booking visible and shows the credit allocated to the selected scope in the comparison currency.
+Linked refunds inherit category and treatment from their original purchases. Follow the links
+in an exception group to edit the originals, even when they were booked in another year.
 
 Use **Annual Bank Review → Import** to preview the existing account, currency, exact statement
 dates, new bookings and duplicates. Preview does not register accounts or write bookings.
+If a later import changes the preview, review the updated counts and confirm again before
+any bookings are added.
 Overlaps are accepted only if the shared booking occurrences and balances match verified evidence;
-conflicting or unverified overlaps stop import. Duplicate occurrences keep their first statement
+conflicting or unverified overlaps stop import, as do repeated bookings whose identities cannot
+be matched in running-balance order. Duplicate occurrences keep their first statement
 identity and retain a source-ordinal link from the later statement for manifest lookup. New
 occurrences keep their ordinal in the source file. Coverage is the union of
 verified dates per account: it leaves gaps visible and does not use booking dates as statement
 boundaries.
 
-Review the remaining budget exceptions or leave genuinely ambiguous bookings unresolved. Use
+Review the remaining budget exceptions or leave genuinely ambiguous bookings unresolved.
+Accepting a rule group applies only to bookings in the previewed transaction filters, across
+all pages of those results. Use
 **Advanced details** for factual cash, funding, account administration and Planning year closing.
 Separate recurring household spending, annual extras, rental operations, outside-household
 activity, and internal or compensating transfers. Keep rental and business funding out of booked

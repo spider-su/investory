@@ -862,7 +862,8 @@ class BankSpendingReviewTest {
                 Map.of(),
                 List.of(rule),
                 Set.of(),
-                Set.of())
+                Set.of(),
+                "")
             .getFirst();
     var after =
         BankSpendingReview.reviewActive(
@@ -873,7 +874,8 @@ class BankSpendingReviewTest {
                 Map.of(),
                 List.of(rule),
                 Set.of(),
-                Set.of())
+                Set.of(),
+                "")
             .getFirst();
     assertThat(before.eligible()).containsExactly(first.id(), second.id());
     assertThat(after.eligible()).containsExactly(first.id());
@@ -910,7 +912,8 @@ class BankSpendingReviewTest {
                 Map.of(),
                 List.of(legacy),
                 Set.of(),
-                Set.of())
+                Set.of(),
+                "")
             .getFirst();
     assertThat(group.eligible()).isEmpty();
     assertThat(group.proposed().kind()).isNull();

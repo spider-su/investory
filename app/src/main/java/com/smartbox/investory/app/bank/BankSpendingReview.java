@@ -470,7 +470,8 @@ public final class BankSpendingReview {
       Map<EntryId, Assignment> assignments,
       List<Rule> active,
       Set<String> ownedAccounts,
-      Set<EntryId> excluded) {
+      Set<EntryId> excluded,
+      String scope) {
     if (active.isEmpty()) return List.of();
     var kinds = bookingKinds(report);
     var protectedIds = protectedIds(decisions, excluded);
@@ -542,7 +543,16 @@ public final class BankSpendingReview {
                       .distinct()
                       .toList();
               return new ActiveRuleGroup(
-                  previewRevision(portfolioId + "|" + key + "|" + groupRows),
+                  previewRevision(
+                      scope.length()
+                          + ":"
+                          + scope
+                          + "|"
+                          + portfolioId
+                          + "|"
+                          + key
+                          + "|"
+                          + groupRows),
                   key.accountId(),
                   key.currency(),
                   key.merchant(),

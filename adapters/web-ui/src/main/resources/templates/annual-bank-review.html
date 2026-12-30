@@ -49,6 +49,11 @@
   <section class="card mb-3" id="bank-import" aria-labelledby="bank-import-title">
     <div class="card-body">
       <h3 id="bank-import-title" class="h2">Import a statement</h3>
+      <div th:if="${bankStaleImportPreview != null}" class="alert alert-warning" role="alert"
+           th:with="statement=${bankStaleImportPreview}">
+        <p>The import preview changed. No bookings were added. Select the file again to confirm the updated preview.</p>
+        <p class="mb-0" th:text="|${statement.accountName ?: 'Account ' + statement.accountId} (${statement.currency}), ${statement.from} to ${statement.through}: ${statement.newBookings} new bookings, ${statement.duplicateBookings} duplicate bookings.|"></p>
+      </div>
       <div th:if="${bankImportResult != null}" class="alert alert-info" role="status" th:with="statement=${bankImportResult.statement}">
         <p th:text="|${statement.newBookings} new bookings, ${statement.duplicateBookings()} duplicate bookings. Verified statement: ${statement.from} to ${statement.through}.|"></p>
         <p th:text="|${bankImportResult.autoLinked} matched approved rules; ${bankImportResult.automaticTransfers} matched as transfers or investment funding in ${year}.|"></p>
@@ -59,6 +64,7 @@
       <form id="bank-statement-form" th:if="${bankCanWrite and !accounts.isEmpty()}" class="row g-2 align-items-end" method="post" enctype="multipart/form-data"
             th:attr="data-preview-url=@{/portfolios/{id}/annual-bank-review/{y}/statements/preview(id=${profileId},y=${year})}"
             th:action="@{/portfolios/{id}/annual-bank-review/{y}/statements(id=${profileId},y=${year})}">
+        <input type="hidden" name="previewRevision">
         <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
         <input th:if="${filter.selectedScenario != null}" type="hidden" name="selectedScenario" th:value="${filter.selectedScenario}">
         <div class="col-12 col-md-4"><label class="form-label">
@@ -285,7 +291,7 @@
               th:action="@{/portfolios/{id}/annual-bank-review/{y}/review/accept-rule-group(id=${profileId},y=${year})}">
           <input type="hidden" name="revision" th:value="${group.revision}">
           <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
-          <input th:if="${filter.selectedScenario != null}" type="hidden" name="selectedScenario" th:value="${filter.selectedScenario}">
+          <input th:each="criterion : ${activeRuleFilters}" type="hidden" th:name="${criterion.key}" th:value="${criterion.value}">
           <button class="btn btn-sm btn-outline-primary" th:text="|Accept ${#lists.size(group.eligible)} suggestions|"></button>
         </form>
       </article>
@@ -296,6 +302,7 @@
           th:action="@{/portfolios/{id}/annual-bank-review/{y}/review(id=${profileId},y=${year})}">
       <h4 class="h3 mb-1">Classify selected transactions</h4>
       <input th:if="${comparisonPlanId != null}" type="hidden" name="planId" th:value="${comparisonPlanId}">
+      <input th:if="${filter.booking != null}" type="hidden" name="booking" th:value="${filter.booking}">
       <input type="hidden" name="from" th:value="${filter.from}"><input type="hidden" name="through" th:value="${filter.through}">
       <input type="hidden" name="accountId" th:value="${filter.accountId}"><input type="hidden" name="kind" th:value="${filter.kind}">
       <input type="hidden" name="counterparty" th:value="${filter.counterparty}"><input type="hidden" name="description" th:value="${filter.description}">
@@ -420,7 +427,11 @@
         <li th:each="group : ${reviewGroups}" class="border rounded p-2 my-2">
           <strong th:text="|Account ${group.accountId} · ${group.counterparty ?: group.title ?: 'Unknown counterparty'}|"></strong>
           <p class="mb-1 text-secondary" th:text="|${group.operation} · ${group.status} · ${format.moneyInput(group.gross)} ${group.currency} gross (${format.moneyInput(group.net)} net)|"></p>
-          <button type="button" class="btn btn-sm btn-outline-secondary" th:attr="data-bank-group=${#strings.listJoin(group.keys, ',')}" th:text="|Select ${#lists.size(group.keys)}|"></button>
+          <button th:unless="${group.inherited}" type="button" class="btn btn-sm btn-outline-secondary" th:attr="data-bank-group=${#strings.listJoin(group.keys, ',')}" th:text="|Select ${group.count}|"></button>
+          <div th:if="${group.inherited}" class="small">
+            <span th:text="|${group.count} linked bookings. Refunds inherit the original purchase category and treatment. Edit the original purchase:|"></span>
+            <a th:each="original : ${group.originals}" class="d-inline-block me-2" th:href="@{${original.url}}" th:text="${original.label}"></a>
+          </div>
         </li>
       </ul>
     </details>
@@ -458,7 +469,10 @@
             <div class="small text-warning" th:if="${ruleConflicts.containsKey(row.key)}" th:text="|Review rule conflict ${ruleConflicts.get(row.key)}|"></div>
             <div class="small text-secondary" th:if="${ruleExplanations.containsKey(row.key)}" th:text="${ruleExplanations.get(row.key)}"></div>
             <div class="small text-secondary" th:if="${!ruleExplanations.containsKey(row.key) and decision != null and decision.spendingRuleId != null}" th:text="|Rule #${decision.spendingRuleId}|"></div>
-            <div class="small text-secondary" th:if="${adjustmentEvidence.containsKey(row.key)}" th:text="|Adjustment inherits spending treatment from linked purchase row(s) ${adjustmentEvidence.get(row.key)}|"></div>
+            <div class="small text-secondary" th:if="${adjustmentLinks.containsKey(row.key)}">
+              Adjustment inherits treatment from:
+              <a th:each="original : ${adjustmentLinks.get(row.key)}" class="d-inline-block me-2" th:href="@{${original.url}}" th:text="${original.label}"></a>
+            </div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'OWNED_TRANSFER'}">Transfer evidence: uniquely matched reciprocal booking.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'INVESTMENT_FUNDING' and (decision == null or decision.spendingRuleId != null)}">Account evidence: outgoing to a registered investment account.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'ESTIMATED_ALLOCATION'}">Account evidence: owner-confirmed allocation to an owned account without statement coverage.</div>

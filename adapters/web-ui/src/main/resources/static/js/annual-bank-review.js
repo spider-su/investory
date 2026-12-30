@@ -18,11 +18,11 @@
     const preview = document.getElementById("bank-preview-statement");
     const output = document.getElementById("bank-statement-preview");
     const submit = document.getElementById("bank-import-statement");
+    const revision = importForm.elements.previewRevision;
     let pending;
-    let verified = false;
     function resetPreview() {
       pending?.abort();
-      verified = false;
+      revision.value = "";
       submit.disabled = true;
       output.hidden = true;
     }
@@ -31,7 +31,7 @@
     importForm.elements.file.addEventListener("change", resetPreview);
     importForm.elements.accountId.addEventListener("change", resetPreview);
     importForm.addEventListener("submit", event => {
-      if (!verified) event.preventDefault();
+      if (!revision.value) event.preventDefault();
     });
     preview.addEventListener("click", async () => {
       if (!importForm.reportValidity()) return;
@@ -56,7 +56,7 @@
         const account = data.accountName || `Account ${data.accountId}`;
         output.textContent = `${account} (${data.currency}), ${data.from} to ${data.through}: `
           + `${data.newBookings} new bookings, ${data.duplicateBookings} duplicate bookings.`;
-        verified = true;
+        revision.value = data.revision;
         submit.disabled = false;
       } catch (error) {
         if (!request.signal.aborted) output.textContent = "Preview failed. Try again before importing.";

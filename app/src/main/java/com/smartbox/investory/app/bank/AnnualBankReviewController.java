@@ -11,6 +11,7 @@ import com.smartbox.investory.config.AuthorizationService;
 import com.smartbox.investory.config.TimeConfig;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.MBankStatementParser;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Breakdown;
@@ -33,6 +34,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -265,17 +267,6 @@ public class AnnualBankReviewController {
     model.addAttribute(
         "ownedTransferCount",
         report.bookings().stream().filter(row -> row.kind() == Kind.OWNED_TRANSFER).count());
-    boolean unclassifiedOnly =
-        Boolean.TRUE.equals(filter.unresolved())
-            || (filter.unresolved() == null
-                && filter.kind() == null
-                && filter.rentalAssetId() == null
-                && filter.fundingPurpose() == null
-                && filter.spendingBucket() == null
-                && filter.linkedCategoryId() == null
-                && filter.estimated() == null
-                && filter.normalized() == null
-                && unresolved > 0);
     model.addAttribute("bankCanWrite", canWrite);
     var categories = spendingReview.categories(profileId);
     var categoryNames =
@@ -283,12 +274,7 @@ public class AnnualBankReviewController {
             .collect(
                 Collectors.toMap(
                     BankSpendingReview.Category::id, BankSpendingReview.Category::name));
-    var scope =
-        filter.scope() != null
-                && (filter.scope() != ReviewScope.NEEDS_CLASSIFICATION
-                    || (filter.rentalAssetId() == null && filter.fundingPurpose() == null))
-            ? filter.scope()
-            : unclassifiedOnly ? ReviewScope.NEEDS_CLASSIFICATION : ReviewScope.ALL;
+    var scope = effectiveScope(filter, unresolved);
     model.addAttribute("unclassifiedOnly", scope == ReviewScope.NEEDS_CLASSIFICATION);
     model.addAttribute("reviewScope", scope.name());
     model.addAttribute("reviewScopes", ReviewScope.values());
@@ -335,16 +321,8 @@ public class AnnualBankReviewController {
             .toList());
     model.addAttribute("ruleConflicts", spendingReview.importRuleConflicts(profileId, year));
     model.addAttribute("ruleExplanations", spendingReview.ruleExplanations(profileId, year));
-    model.addAttribute(
-        "adjustmentEvidence",
-        report.adjustmentAllocations().entrySet().stream()
-            .collect(
-                Collectors.toMap(
-                    entry -> rowKey(entry.getKey()),
-                    entry ->
-                        entry.getValue().keySet().stream()
-                            .map(AnnualBankReviewController::rowKey)
-                            .collect(Collectors.joining(", ")))));
+    var adjustmentLinks = adjustmentLinks(profileId, rows, report);
+    model.addAttribute("adjustmentLinks", adjustmentLinks);
     var activeRules =
         canWrite ? spendingReview.activeRules(profileId) : List.<BankSpendingReview.Rule>of();
     if (canWrite) {
@@ -383,46 +361,8 @@ public class AnnualBankReviewController {
               decisions,
               assignments));
     }
-    var classifications =
-        report.bookings().stream()
-            .collect(
-                Collectors.toMap(
-                    booking -> booking.entry().id(), AnnualBankCashFlows.ClassifiedBooking::kind));
-    var singleOriginals = report.adjustmentOriginals();
     var matchingRows =
-        rows.stream()
-            .filter(row -> row.transaction().bookingDate().getYear() == year)
-            .map(
-                row -> {
-                  var id = new EntryId(row.statementId(), row.sourceOrdinal());
-                  var transaction = row.transaction();
-                  var kind = classifications.get(id);
-                  return new ReviewRow(
-                      rowKey(id),
-                      row.accountId(),
-                      transaction.bookingDate(),
-                      transaction.remittanceInformation(),
-                      row.title(),
-                      transaction.counterpartyName(),
-                      transaction.counterpartyAccount(),
-                      row.rawCounterpartyAccount(),
-                      transaction.amount().toPlainString(),
-                      transaction.currency(),
-                      kind,
-                      assignments.get(singleOriginals.getOrDefault(id, id)),
-                      effectiveExclusions.get(id));
-                })
-            .filter(filter::matchesDetails)
-            .filter(
-                row -> {
-                  var id = parseId(row.key());
-                  var allocations = report.adjustmentAllocations().get(id);
-                  if (row.kind() == Kind.RENTAL_REFUND && allocations != null) {
-                    id = allocations.keySet().iterator().next();
-                  }
-                  return filter.matchesContext(decisions.get(id));
-                })
-            .toList();
+        matchingRows(year, rows, report, decisions, assignments, effectiveExclusions, filter);
     var scopeCounts = new EnumMap<ReviewScope, Long>(ReviewScope.class);
     for (var option : ReviewScope.values()) {
       scopeCounts.put(
@@ -432,13 +372,7 @@ public class AnnualBankReviewController {
               .count());
     }
     model.addAttribute("scopeCounts", scopeCounts);
-    var filtered =
-        matchingRows.stream()
-            .filter(row -> matchesScope(scope, filter, row, report, assignments))
-            .filter(
-                row ->
-                    scope == ReviewScope.NEEDS_CLASSIFICATION || filter.matchesClassification(row))
-            .toList();
+    var filtered = scopedRows(matchingRows, scope, filter, report, assignments);
     int pageSize = 75;
     int pageCount = Math.max(1, (filtered.size() + pageSize - 1) / pageSize);
     int activePage = Math.clamp(page, 1, pageCount);
@@ -466,8 +400,10 @@ public class AnnualBankReviewController {
                 assignments,
                 planningDisplayCurrency == null ? CurrencyType.PLN : planningDisplayCurrency)
             : Map.of());
-    model.addAttribute("reviewGroups", reviewGroups(filtered, report, assignments));
+    model.addAttribute(
+        "reviewGroups", reviewGroups(filtered, report, assignments, adjustmentLinks));
     if (canWrite) {
+      model.addAttribute("activeRuleFilters", filterParams(filter));
       var ownedAccounts =
           accounts.stream()
               .filter(BankReviewEvidence::owned)
@@ -479,9 +415,13 @@ public class AnnualBankReviewController {
               .collect(Collectors.toMap(entry -> rowKey(entry.getKey()), Map.Entry::getValue)));
       model.addAttribute(
           "activeRuleGroups",
-          BankSpendingReview.reviewActive(
+          activeRuleGroups(
               profileId,
+              year,
               rows,
+              filtered,
+              scope,
+              filter,
               report,
               decisions,
               assignments,
@@ -789,15 +729,59 @@ public class AnnualBankReviewController {
       @PathVariable int year,
       @RequestParam(required = false) Long accountId,
       @RequestParam MultipartFile file,
+      @RequestParam(required = false) String previewRevision,
       @RequestParam(required = false) Long planId,
       @RequestParam(required = false) SimulationScenario selectedScenario,
       Authentication authentication,
       RedirectAttributes redirect)
       throws IOException {
+    if (previewRevision == null || previewRevision.isBlank()) {
+      checkWrite(profileId, authentication);
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Preview the statement before importing");
+    }
+    return importStatement(
+        profileId,
+        year,
+        accountId,
+        file,
+        previewRevision,
+        planId,
+        selectedScenario,
+        authentication,
+        redirect);
+  }
+
+  private String importStatement(
+      long profileId,
+      int year,
+      Long accountId,
+      MultipartFile file,
+      String previewRevision,
+      Long planId,
+      SimulationScenario selectedScenario,
+      Authentication authentication,
+      RedirectAttributes redirect)
+      throws IOException {
     checkWrite(profileId, authentication);
     var period = reviewYear(year);
+    var target = spendingRedirect(profileId, year, planId);
+    if (selectedScenario != null) {
+      target += (planId == null ? "?" : "&") + "selectedScenario=" + selectedScenario;
+    }
+    target += "#bank-import";
     try {
-      var result = ledger.importWithStatus(profileId, accountId, file.getBytes());
+      BankStatementLedger.ImportResult result;
+      if (previewRevision == null) {
+        result = ledger.importWithStatus(profileId, accountId, file.getBytes());
+      } else {
+        var attempt = ledger.confirmImport(profileId, accountId, file.getBytes(), previewRevision);
+        if (attempt.updatedPreview() != null) {
+          redirect.addFlashAttribute("bankStaleImportPreview", attempt.updatedPreview());
+          return target;
+        }
+        result = attempt.result();
+      }
       int ruleConflicts = 0;
       long closedYearBookings = 0;
       if (result.newBookings() > 0) {
@@ -884,21 +868,18 @@ public class AnnualBankReviewController {
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }
-    var target = spendingRedirect(profileId, year, planId);
-    if (selectedScenario != null) {
-      target += (planId == null ? "?" : "&") + "selectedScenario=" + selectedScenario;
-    }
-    return target + "#bank-import";
+    return target;
   }
 
   public String upload(
       long profileId, int year, long accountId, MultipartFile file, Authentication authentication)
       throws IOException {
-    return upload(
+    return importStatement(
         profileId,
         year,
         accountId,
         file,
+        null,
         null,
         null,
         authentication,
@@ -1104,16 +1085,25 @@ public class AnnualBankReviewController {
     var decisions = decisions(profileId);
     var report =
         report(year, rows, decisions, ledger.accounts(profileId), coverage(profileId, period));
+    var assignments = spendingReview.assignments(profileId);
+    var exclusions = effectiveExclusions(report, normalizationExclusions(profileId));
+    var scope = effectiveScope(filter, report.needsReview().size());
+    var matched = matchingRows(year, rows, report, decisions, assignments, exclusions, filter);
+    var filtered = scopedRows(matched, scope, filter, report, assignments);
     var groups =
-        BankSpendingReview.reviewActive(
+        activeRuleGroups(
             profileId,
+            year,
             rows,
+            filtered,
+            scope,
+            filter,
             report,
             decisions,
-            spendingReview.assignments(profileId),
+            assignments,
             spendingReview.activeRules(profileId),
             ownedAccountNumbers(profileId),
-            report.effectiveExclusions(normalizationExclusions(profileId).keySet()));
+            exclusions.keySet());
     var matching =
         groups.stream()
             .filter(group -> revision.equals(group.revision()) && !group.eligible().isEmpty())
@@ -1746,6 +1736,112 @@ public class AnnualBankReviewController {
     }
   }
 
+  private static ReviewScope effectiveScope(ReviewFilter filter, int unresolved) {
+    if (filter.booking() != null) return ReviewScope.ALL;
+    boolean unclassifiedOnly =
+        Boolean.TRUE.equals(filter.unresolved())
+            || (filter.unresolved() == null
+                && filter.kind() == null
+                && filter.rentalAssetId() == null
+                && filter.fundingPurpose() == null
+                && filter.spendingBucket() == null
+                && filter.linkedCategoryId() == null
+                && filter.estimated() == null
+                && filter.normalized() == null
+                && unresolved > 0);
+    return filter.scope() != null
+            && (filter.scope() != ReviewScope.NEEDS_CLASSIFICATION
+                || (filter.rentalAssetId() == null && filter.fundingPurpose() == null))
+        ? filter.scope()
+        : unclassifiedOnly ? ReviewScope.NEEDS_CLASSIFICATION : ReviewScope.ALL;
+  }
+
+  private static List<ReviewRow> matchingRows(
+      int year,
+      List<LedgerTransaction> rows,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, Decision> decisions,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      Map<EntryId, NormalizationExclusion> effectiveExclusions,
+      ReviewFilter filter) {
+    var classifications = BankSpendingReview.bookingKinds(report);
+    var singleOriginals = report.adjustmentOriginals();
+    return rows.stream()
+        .filter(row -> row.transaction().bookingDate().getYear() == year)
+        .map(
+            row -> {
+              var id = new EntryId(row.statementId(), row.sourceOrdinal());
+              var transaction = row.transaction();
+              return new ReviewRow(
+                  rowKey(id),
+                  row.accountId(),
+                  transaction.bookingDate(),
+                  transaction.remittanceInformation(),
+                  row.title(),
+                  transaction.counterpartyName(),
+                  transaction.counterpartyAccount(),
+                  row.rawCounterpartyAccount(),
+                  transaction.amount().toPlainString(),
+                  transaction.currency(),
+                  classifications.get(id),
+                  assignments.get(singleOriginals.getOrDefault(id, id)),
+                  effectiveExclusions.get(id));
+            })
+        .filter(filter::matchesDetails)
+        .filter(
+            row -> {
+              var id = parseId(row.key());
+              var allocations = report.adjustmentAllocations().get(id);
+              if (row.kind() == Kind.RENTAL_REFUND && allocations != null) {
+                id = allocations.keySet().iterator().next();
+              }
+              return filter.matchesContext(decisions.get(id));
+            })
+        .toList();
+  }
+
+  private static List<ReviewRow> scopedRows(
+      List<ReviewRow> matched,
+      ReviewScope scope,
+      ReviewFilter filter,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+    return matched.stream()
+        .filter(row -> matchesScope(scope, filter, row, report, assignments))
+        .filter(
+            row -> scope == ReviewScope.NEEDS_CLASSIFICATION || filter.matchesClassification(row))
+        .toList();
+  }
+
+  private static List<BankSpendingReview.ActiveRuleGroup> activeRuleGroups(
+      long profileId,
+      int year,
+      List<LedgerTransaction> rows,
+      List<ReviewRow> filtered,
+      ReviewScope scope,
+      ReviewFilter filter,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, Decision> decisions,
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      List<BankSpendingReview.Rule> rules,
+      Set<String> ownedAccounts,
+      Set<EntryId> excluded) {
+    var keys = filtered.stream().map(ReviewRow::key).collect(Collectors.toSet());
+    return BankSpendingReview.reviewActive(
+        profileId,
+        rows.stream()
+            .filter(
+                row -> keys.contains(rowKey(new EntryId(row.statementId(), row.sourceOrdinal()))))
+            .toList(),
+        report,
+        decisions,
+        assignments,
+        rules,
+        ownedAccounts,
+        excluded,
+        year + ":" + scope.name() + ":" + withFilters("redirect:/", filter));
+  }
+
   private static boolean matchesScope(
       ReviewScope scope,
       ReviewFilter filter,
@@ -2013,32 +2109,37 @@ public class AnnualBankReviewController {
 
   private static String withFilters(String target, ReviewFilter filter) {
     var url = UriComponentsBuilder.fromUriString(target.substring("redirect:".length()));
-    var queryText = new HashMap<String, String>();
-    if (filter.from() != null) url.queryParam("from", filter.from());
-    if (filter.through() != null) url.queryParam("through", filter.through());
-    if (filter.accountId() != null) url.queryParam("accountId", filter.accountId());
-    if (filter.kind() != null) url.queryParam("kind", filter.kind());
+    var params = filterParams(filter);
+    params.keySet().forEach(key -> url.queryParam(key, "{" + key + "}"));
+    return "redirect:"
+        + url.fragment("bank-transaction-review").encode().buildAndExpand(params).toUriString();
+  }
+
+  private static Map<String, Object> filterParams(ReviewFilter filter) {
+    var params = new LinkedHashMap<String, Object>();
+    if (filter.from() != null) params.put("from", filter.from());
+    if (filter.through() != null) params.put("through", filter.through());
+    if (filter.accountId() != null) params.put("accountId", filter.accountId());
+    if (filter.kind() != null) params.put("kind", filter.kind());
     if (filter.counterparty() != null && !filter.counterparty().isBlank()) {
-      url.queryParam("counterparty", "{counterparty}");
-      queryText.put("counterparty", filter.counterparty());
+      params.put("counterparty", filter.counterparty());
     }
     if (filter.description() != null && !filter.description().isBlank()) {
-      url.queryParam("description", "{description}");
-      queryText.put("description", filter.description());
+      params.put("description", filter.description());
     }
-    if (filter.unresolved() != null) url.queryParam("unresolved", filter.unresolved());
-    if (filter.scope() != null) url.queryParam("scope", filter.scope());
+    if (filter.unresolved() != null) params.put("unresolved", filter.unresolved());
+    if (filter.scope() != null) params.put("scope", filter.scope());
     if (filter.linkedCategoryId() != null)
-      url.queryParam("linkedCategoryId", filter.linkedCategoryId());
-    if (filter.spendingBucket() != null) url.queryParam("spendingBucket", filter.spendingBucket());
+      params.put("linkedCategoryId", filter.linkedCategoryId());
+    if (filter.spendingBucket() != null) params.put("spendingBucket", filter.spendingBucket());
     if (filter.selectedScenario() != null)
-      url.queryParam("selectedScenario", filter.selectedScenario());
-    if (filter.rentalAssetId() != null) url.queryParam("rentalAssetId", filter.rentalAssetId());
-    if (filter.fundingPurpose() != null) url.queryParam("fundingPurpose", filter.fundingPurpose());
-    if (filter.estimated() != null) url.queryParam("estimated", filter.estimated());
-    if (filter.normalized() != null) url.queryParam("normalized", filter.normalized());
-    return "redirect:"
-        + url.fragment("bank-transaction-review").encode().buildAndExpand(queryText).toUriString();
+      params.put("selectedScenario", filter.selectedScenario());
+    if (filter.rentalAssetId() != null) params.put("rentalAssetId", filter.rentalAssetId());
+    if (filter.fundingPurpose() != null) params.put("fundingPurpose", filter.fundingPurpose());
+    if (filter.estimated() != null) params.put("estimated", filter.estimated());
+    if (filter.normalized() != null) params.put("normalized", filter.normalized());
+    if (filter.booking() != null) params.put("booking", filter.booking());
+    return params;
   }
 
   private static List<FlowRow> flowRows(AnnualBankCashFlows.Report report) {
@@ -2059,10 +2160,47 @@ public class AnnualBankReviewController {
 
   public record FlowRow(String period, String currency, Breakdown flows) {}
 
+  private static Map<String, List<OriginalBookingLink>> adjustmentLinks(
+      long profileId, List<LedgerTransaction> rows, AnnualBankCashFlows.Report report) {
+    if (report.adjustmentAllocations().isEmpty()) return Map.of();
+    var dates =
+        rows.stream()
+            .collect(
+                Collectors.toMap(
+                    row -> new EntryId(row.statementId(), row.sourceOrdinal()),
+                    row -> row.transaction().bookingDate()));
+    return report.adjustmentAllocations().entrySet().stream()
+        .collect(
+            Collectors.toMap(
+                entry -> rowKey(entry.getKey()),
+                entry ->
+                    entry.getValue().keySet().stream()
+                        .filter(dates::containsKey)
+                        .sorted(
+                            Comparator.comparing((EntryId id) -> dates.get(id))
+                                .thenComparing(AnnualBankReviewController::rowKey))
+                        .map(
+                            id -> {
+                              var date = dates.get(id);
+                              var key = rowKey(id);
+                              var url =
+                                  UriComponentsBuilder.fromPath(
+                                          "/portfolios/{profileId}/annual-bank-review/{year}")
+                                      .queryParam("booking", "{booking}")
+                                      .fragment("bank-transaction-review")
+                                      .encode()
+                                      .buildAndExpand(profileId, date.getYear(), key)
+                                      .toUriString();
+                              return new OriginalBookingLink(url, date + " (" + key + ")");
+                            })
+                        .toList()));
+  }
+
   private static List<ReviewGroup> reviewGroups(
       List<ReviewRow> rows,
       AnnualBankCashFlows.Report report,
-      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+      Map<EntryId, BankSpendingReview.Assignment> assignments,
+      Map<String, List<OriginalBookingLink>> adjustmentLinks) {
     var groups =
         rows.stream()
             .filter(row -> row.exclusion() == null)
@@ -2086,7 +2224,8 @@ public class AnnualBankReviewController {
                             row.counterpartyName(),
                             row.counterpartyAccount(),
                             row.currency(),
-                            new BigDecimal(row.amount()).signum()),
+                            new BigDecimal(row.amount()).signum(),
+                            report.adjustmentAllocations().containsKey(parseId(row.key()))),
                     LinkedHashMap::new,
                     Collectors.toList()));
     return groups.entrySet().stream()
@@ -2106,7 +2245,15 @@ public class AnnualBankReviewController {
                       : "Needs category or treatment",
                   amounts.stream().map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add),
                   amounts.stream().reduce(BigDecimal.ZERO, BigDecimal::add),
-                  entry.getValue().stream().map(ReviewRow::key).toList());
+                  entry.getValue().size(),
+                  key.inherited()
+                      ? List.of()
+                      : entry.getValue().stream().map(ReviewRow::key).toList(),
+                  key.inherited(),
+                  entry.getValue().stream()
+                      .flatMap(row -> adjustmentLinks.getOrDefault(row.key(), List.of()).stream())
+                      .distinct()
+                      .toList());
             })
         .toList();
   }
@@ -2119,7 +2266,8 @@ public class AnnualBankReviewController {
       String counterparty,
       String counterpartyAccount,
       String currency,
-      int direction) {}
+      int direction,
+      boolean inherited) {}
 
   public record ReviewGroup(
       long accountId,
@@ -2130,7 +2278,12 @@ public class AnnualBankReviewController {
       String status,
       BigDecimal gross,
       BigDecimal net,
-      List<String> keys) {}
+      int count,
+      List<String> keys,
+      boolean inherited,
+      List<OriginalBookingLink> originals) {}
+
+  public record OriginalBookingLink(String url, String label) {}
 
   public record AdjustmentOriginal(String key, String label) {}
 
@@ -2246,7 +2399,8 @@ public class AnnualBankReviewController {
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
       Boolean estimated,
-      Boolean normalized) {
+      Boolean normalized,
+      String booking) {
     public ReviewFilter(
         LocalDate from,
         LocalDate through,
@@ -2270,10 +2424,12 @@ public class AnnualBankReviewController {
           null,
           null,
           null,
+          null,
           null);
     }
 
     void validate() {
+      if (booking != null) parseId(booking);
       if (from != null && through != null && from.isAfter(through)) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid booking date range");
       }
@@ -2317,7 +2473,8 @@ public class AnnualBankReviewController {
     }
 
     boolean matchesDetails(ReviewRow row) {
-      return (from == null || !row.bookingDate().isBefore(from))
+      return (booking == null || booking.equals(row.key()))
+          && (from == null || !row.bookingDate().isBefore(from))
           && (through == null || !row.bookingDate().isAfter(through))
           && (!Boolean.TRUE.equals(normalized) || row.exclusion() == null)
           && (accountId == null || row.accountId() == accountId)

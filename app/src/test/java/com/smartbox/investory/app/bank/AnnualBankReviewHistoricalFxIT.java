@@ -3,6 +3,7 @@ package com.smartbox.investory.app.bank;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -42,6 +44,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -73,6 +76,210 @@ class AnnualBankReviewHistoricalFxIT {
   @Autowired private MockMvc mvc;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper json;
+
+  @Test
+  void staleImportPreviewDoesNotWriteAfterAnOverlappingImport() throws Exception {
+    long account = ledger.registerAccount(1, "00000000000000000000000007", "PLN");
+    var january =
+        """
+        #Za okres;2077-01-01;2077-01-31
+        #Na rachunku;00000000000000000000000007
+        #Waluta;PLN
+        #Saldo pocz\u0105tkowe;50,00
+        #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+        2077-01-03;2077-01-03;Preview race fixture;-5,00;45,00
+        #Liczba operacji;1
+        #Suma uzna\u0144;0,00
+        #Suma obci\u0105\u017ce\u0144;-5,00
+        #Saldo ko\u0144cowe;45,00
+        """;
+    var cp1250 = Charset.forName("windows-1250");
+    var extension = january.replace("2077-01-31", "2077-02-02").getBytes(cp1250);
+    var file = new MockMultipartFile("file", "preview-race.csv", "text/csv", extension);
+    var url = "/portfolios/1/annual-bank-review/2077/statements";
+    var response =
+        mvc.perform(
+                multipart(url + "/preview")
+                    .file(file)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.newBookings").value(1))
+            .andReturn()
+            .getResponse();
+    var revision = json.readTree(response.getContentAsString()).path("revision").asText();
+    mvc.perform(multipart(url).file(file).with(user("admin").roles("ADMIN")).with(csrf()))
+        .andExpect(status().isBadRequest());
+    ledger.importStatement(1, account, january.getBytes(cp1250));
+    var stale =
+        mvc.perform(
+                multipart(url)
+                    .file(file)
+                    .param("previewRevision", revision)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf()))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(stale.keySet()).contains("bankStaleImportPreview");
+    assertThat(
+            ledger.verifiedStatementWindows(1, LocalDate.of(2077, 1, 1), LocalDate.of(2077, 2, 2)))
+        .filteredOn(window -> window.accountId() == account)
+        .hasSize(1);
+    var refreshed = (BankStatementLedger.ImportPreview) stale.get("bankStaleImportPreview");
+    assertThat(refreshed.newBookings()).isZero();
+    assertThat(refreshed.duplicateBookings()).isEqualTo(1);
+    assertThat(refreshed.revision()).isNotEqualTo(revision);
+    mvc.perform(
+            multipart(url)
+                .file(file)
+                .param("previewRevision", refreshed.revision())
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf()))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            ledger.verifiedStatementWindows(1, LocalDate.of(2077, 1, 1), LocalDate.of(2077, 2, 2)))
+        .filteredOn(window -> window.accountId() == account)
+        .hasSize(2);
+  }
+
+  @Test
+  void ruleGroupUsesThePreviewedTransactionScopeAndRejectsAnAlteredScope() throws Exception {
+    long account = ledger.registerAccount(1, "00000000000000000000000006", "PLN");
+    var january = LocalDate.of(2078, 1, 6);
+    var july = january.plusMonths(6);
+    long statement = syntheticStatement(account, "7", january, july);
+    syntheticBooking(statement, 1, january, "Scope purchase", -5, 45);
+    syntheticBooking(statement, 2, july, "Scope purchase", -5, 40);
+    var url = "/portfolios/1/annual-bank-review/2078";
+    mvc.perform(
+            post(url + "/spending-rules")
+                .param("operation", "Scope purchase")
+                .param("sourceAccountId", Long.toString(account))
+                .param("direction", "OUTGOING")
+                .param("currency", "PLN")
+                .param("economicKind", "SPENDING")
+                .param("treatment", "ANNUAL_EXTRA")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf()))
+        .andExpect(status().is3xxRedirection());
+    var page =
+        mvc.perform(
+                get(url)
+                    .param("through", january.toString())
+                    .param("scope", "NEEDS_CLASSIFICATION")
+                    .with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getModelAndView();
+    assertThat(page.getModel().get("activeRuleGroups"))
+        .isInstanceOfSatisfying(List.class, groups -> assertThat(groups).hasSize(1));
+    var group =
+        (BankSpendingReview.ActiveRuleGroup)
+            ((List<?>) page.getModel().get("activeRuleGroups")).getFirst();
+    assertThat(group.eligible()).containsExactly(new EntryId(statement, 1));
+    var accept = url + "/review/accept-rule-group";
+    var altered =
+        mvc.perform(
+                post(accept)
+                    .param("revision", group.revision())
+                    .param("from", january.toString())
+                    .param("through", january.toString())
+                    .param("scope", "NEEDS_CLASSIFICATION")
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf()))
+            .andExpect(status().is3xxRedirection())
+            .andReturn()
+            .getFlashMap();
+    assertThat(altered.keySet()).contains("bankReviewError");
+    mvc.perform(
+            post(accept)
+                .param("revision", group.revision())
+                .param("through", january.toString())
+                .param("scope", "NEEDS_CLASSIFICATION")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf()))
+        .andExpect(status().is3xxRedirection());
+    assertThat(
+            jdbc.queryForList(
+                "SELECT source_ordinal FROM investory.bank_review_decision WHERE statement_id = ?",
+                Integer.class,
+                statement))
+        .containsExactly(1);
+  }
+
+  @Test
+  void refundGroupLinksToTheCrossYearOriginalInsteadOfSelectingRefundForAssignment()
+      throws Exception {
+    long account = ledger.registerAccount(1, "00000000000000000000000005", "PLN");
+    var original = LocalDate.of(2078, 12, 31);
+    var refund = original.plusDays(2);
+    long statement = syntheticStatement(account, "8", original, refund);
+    syntheticBooking(statement, 1, original, "Original for cross-year refund", -5, 45);
+    syntheticBooking(statement, 2, refund, "Cross-year refund", 5, 50);
+    jdbc.update(
+        "INSERT INTO investory.bank_review_decision(statement_id, source_ordinal, kind) VALUES (?, 1, 'SPENDING')",
+        statement);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_review_decision
+          (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal)
+        VALUES (?, 2, 'REFUND', ?, 1)
+        """,
+        statement,
+        statement);
+    mvc.perform(
+            get("/portfolios/1/annual-bank-review/2079")
+                .param("scope", "NEEDS_ASSIGNMENT")
+                .with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Refunds inherit the original purchase")))
+        .andExpect(
+            content()
+                .string(containsString("/annual-bank-review/2078?booking=" + statement + "%3A1")))
+        .andExpect(
+            content().string(not(containsString("data-bank-group=\"" + statement + ":2\""))));
+    var target =
+        mvc.perform(
+                get("/portfolios/1/annual-bank-review/2078")
+                    .param("booking", statement + ":1")
+                    .with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getModelAndView();
+    assertThat(target.getModel().get("filteredRowKeys")).isEqualTo(List.of(statement + ":1"));
+  }
+
+  private long syntheticStatement(long account, String digest, LocalDate from, LocalDate through) {
+    return jdbc.queryForObject(
+        """
+        INSERT INTO investory.bank_ledger_statement
+          (account_id, source_sha256, period_start, period_end, opening_balance, closing_balance, transaction_count)
+        VALUES (?, ?, ?, ?, 50, 40, 2) RETURNING id
+        """,
+        Long.class,
+        account,
+        digest.repeat(64),
+        from,
+        through);
+  }
+
+  private void syntheticBooking(
+      long statement, int ordinal, LocalDate date, String description, int amount, int balance) {
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+          (statement_id, source_ordinal, booking_date, operation_date, description, signed_amount, balance_after)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        statement,
+        ordinal,
+        date,
+        date,
+        description,
+        amount,
+        balance);
+  }
 
   @Test
   void configurableRulePreviewProtectsManualDecisionsAndAuditsExplicitBackfill() throws Exception {
@@ -756,7 +963,8 @@ class AnnualBankReviewHistoricalFxIT {
             .getContentAsString();
     assertThat(partialRefund)
         .containsOnlyOnce("Refund credit in selected scope: 55 PLN")
-        .containsPattern(">100(?:\\.0+)? PLN</span>");
+        .containsPattern(">100(?:\\.0+)? PLN</span>")
+        .contains("?booking=" + statement + "%3A1", "?booking=" + statement + "%3A2");
     mvc.perform(
             get(normalizedReviewUrl)
                 .param("normalized", "true")

@@ -183,6 +183,73 @@ class FlywayMigrationChainIT {
   }
 
   @Test
+  void reverseExportKeepsRepeatedBookingOccurrencesInBalanceOrder() throws Exception {
+    try (Connection connection = MigrationTestDatabase.connection(DATABASE)) {
+      connection.setAutoCommit(false);
+      try {
+        var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+        var ledger = new BankStatementLedger(jdbc);
+        var rows =
+            List.of(
+                "2026-01-03;2026-01-03;Repeated purchase;-5,00;45,00",
+                "2026-01-03;2026-01-03;First credit;5,00;50,00",
+                "2026-01-03;2026-01-03;Repeated purchase;-5,00;45,00",
+                "2026-01-03;2026-01-03;Last credit;5,00;50,00");
+        String csv =
+            """
+            #Za okres;2026-01-01;2026-01-31
+            #Na rachunku;00000000000000000000000008
+            #Waluta;PLN
+            #Saldo pocz\u0105tkowe;50,00
+            #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji
+            %s
+            #Liczba operacji;4
+            #Suma uzna\u0144;10,00
+            #Suma obci\u0105\u017ce\u0144;-10,00
+            #Saldo ko\u0144cowe;50,00
+            """;
+        var cp1250 = Charset.forName("windows-1250");
+        for (boolean forward : List.of(true, false)) {
+          var sourceAccount = forward ? "00000000000000000000000008" : "00000000000000000000000018";
+          long account = ledger.registerAccount(1, sourceAccount, "PLN");
+          var source = csv.replace("00000000000000000000000008", sourceAccount);
+          var original = forward ? rows : rows.reversed();
+          long canonical =
+              ledger.importStatement(
+                  1, account, source.formatted(String.join("\n", original)).getBytes(cp1250));
+          long reverse =
+              ledger.importStatement(
+                  1,
+                  account,
+                  source.formatted(String.join("\n", original.reversed())).getBytes(cp1250));
+          assertEquals(
+              List.of(4, 3, 2, 1),
+              jdbc.queryForList(
+                  """
+                  SELECT canonical_source_ordinal FROM investory.bank_ledger_duplicate_booking
+                  WHERE statement_id = ? AND canonical_statement_id = ? ORDER BY source_ordinal
+                  """,
+                  Integer.class,
+                  reverse,
+                  canonical));
+          var reordered = List.of(rows.get(0), rows.get(3), rows.get(2), rows.get(1));
+          var exception =
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () ->
+                      ledger.previewImport(
+                          1,
+                          account,
+                          source.formatted(String.join("\n", reordered)).getBytes(cp1250)));
+          assertTrue(exception.getMessage().contains("ambiguous running-balance order"));
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  @Test
   void bankLedgerPreservesOccurrencesAndRefusesConflictingOverlaps() throws Exception {
     try (Connection connection = MigrationTestDatabase.connection(DATABASE)) {
       connection.setAutoCommit(false);
@@ -206,7 +273,7 @@ class FlywayMigrationChainIT {
             #Data operacji;#Data ksi\u0119gowania;#Opis operacji;#Kwota;#Saldo po operacji;#Numer konta;#Tytu\u0142;#Nadawca/Odbiorca
             2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001;Receipt;Synthetic Store
             2026-01-02;2026-01-03;Cancellation;5,00;50,00;MT00 AAAA 0000 0000 0000 0000 0000 000;;
-            2026-01-02;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001;Receipt;Synthetic Store
+            2026-01-03;2026-01-03;Purchase;-5,00;45,00;00000000000000000000000001;Receipt;Synthetic Store
             #Liczba operacji;3
             #Suma uzna\u0144;5,00
             #Suma obci\u0105\u017ce\u0144;-10,00

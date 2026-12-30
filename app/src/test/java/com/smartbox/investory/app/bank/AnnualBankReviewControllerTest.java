@@ -81,7 +81,7 @@ class AnnualBankReviewControllerTest {
     var normalized =
         new ReviewFilter(
             date, date, null, null, null, null, null, null, null, null, null, null, null, null,
-            true);
+            true, null);
     assertThat(normalized.matchesDetails(row)).isFalse();
     assertThat(new ReviewFilter(date, date, null, null, null, null, null).matchesDetails(row))
         .isTrue();

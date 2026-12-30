@@ -1,8 +1,9 @@
 package com.smartbox.investory.integrations.bank;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
-import java.util.ArrayDeque;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -253,6 +254,17 @@ public class BankStatementLedger {
 
   @Transactional
   public ImportResult importWithStatus(long profileId, Long accountId, byte[] source) {
+    return importStatement(profileId, accountId, source, null).result();
+  }
+
+  @Transactional
+  public ImportAttempt confirmImport(
+      long profileId, Long accountId, byte[] source, String revision) {
+    return importStatement(profileId, accountId, source, Objects.requireNonNull(revision));
+  }
+
+  private ImportAttempt importStatement(
+      long profileId, Long accountId, byte[] source, String revision) {
     var statement = parser.parse(source);
     var account = resolveAccount(profileId, accountId, statement);
     // Serialize writes before reading evidence for overlapping or adjacent periods.
@@ -262,11 +274,19 @@ public class BankStatementLedger {
         profileId,
         account.id());
     var plan = planImport(account.id(), statement);
+    if (revision != null) {
+      var preview = preview(account, statement, plan);
+      if (!revision.equals(preview.revision())) {
+        return new ImportAttempt(null, preview);
+      }
+    }
     var from = statement.from();
     var through = statement.through();
     if (plan.existingId() != null) {
-      return new ImportResult(
-          plan.existingId(), false, statement.transactions().size(), 0, from, through);
+      return new ImportAttempt(
+          new ImportResult(
+              plan.existingId(), false, statement.transactions().size(), 0, from, through),
+          null);
     }
 
     long id =
@@ -327,16 +347,32 @@ public class BankStatementLedger {
           ps.setLong(3, duplicate.getValue().statementId());
           ps.setInt(4, duplicate.getValue().ordinal());
         });
-    return new ImportResult(
-        id, true, statement.transactions().size(), plan.newOrdinals().size(), from, through);
+    return new ImportAttempt(
+        new ImportResult(
+            id, true, statement.transactions().size(), plan.newOrdinals().size(), from, through),
+        null);
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public ImportPreview previewImport(long profileId, Long accountId, byte[] source) {
     var statement = parser.parse(source);
     var account = resolveAccount(profileId, accountId, statement);
-    var plan = planImport(account.id(), statement);
+    return preview(account, statement, planImport(account.id(), statement));
+  }
+
+  private static ImportPreview preview(
+      Account account, MBankStatementParser.Statement statement, ImportPlan plan) {
     int newBookings = plan.newOrdinals().size();
+    var revision =
+        statement.checksum()
+            + ":"
+            + account.id()
+            + ":"
+            + plan.existingId()
+            + ":"
+            + plan.newOrdinals()
+            + ":"
+            + plan.duplicates().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
     return new ImportPreview(
         account.id(),
         account.displayName(),
@@ -344,7 +380,8 @@ public class BankStatementLedger {
         statement.from(),
         statement.through(),
         newBookings,
-        statement.transactions().size() - newBookings);
+        statement.transactions().size() - newBookings,
+        MBankStatementParser.checksum(revision.getBytes(StandardCharsets.UTF_8)));
   }
 
   private Account resolveAccount(
@@ -386,7 +423,7 @@ public class BankStatementLedger {
         jdbc.query(
             """
             SELECT id, source_sha256, period_start, period_end, opening_balance, closing_balance,
-                   verified_coverage
+                   verified_coverage, transaction_count
             FROM investory.bank_ledger_statement
             WHERE account_id = ? AND (
                 source_sha256 = ? OR (period_start <= ? AND period_end >= ?))
@@ -399,7 +436,8 @@ public class BankStatementLedger {
                     rs.getObject("period_end", LocalDate.class),
                     rs.getBigDecimal("opening_balance"),
                     rs.getBigDecimal("closing_balance"),
-                    rs.getBoolean("verified_coverage")),
+                    rs.getBoolean("verified_coverage"),
+                    rs.getInt("transaction_count")),
             accountId,
             statement.checksum(),
             through.plusDays(1),
@@ -487,21 +525,127 @@ public class BankStatementLedger {
             "Overlapping statement bookings or balances do not match");
       }
     }
-    var references = new HashMap<MBankStatementParser.Transaction, ArrayDeque<BookingReference>>();
-    for (var booking : canonical) {
-      references
-          .computeIfAbsent(bookingEvidence(booking.transaction()), unused -> new ArrayDeque<>())
-          .addLast(booking.reference());
-    }
+    var references =
+        canonical.stream()
+            .collect(Collectors.groupingBy(booking -> bookingEvidence(booking.transaction())));
+    var incomingByDay =
+        IntStream.range(0, incoming.size())
+            .filter(
+                index ->
+                    overlapping.stream()
+                        .anyMatch(
+                            stored ->
+                                inRange(
+                                    incoming.get(index).bookingDate(),
+                                    stored.from(),
+                                    stored.through())))
+            .boxed()
+            .collect(Collectors.groupingBy(index -> incoming.get(index).bookingDate()));
     var duplicates = new HashMap<Integer, BookingReference>();
-    for (int index = 0; index < incoming.size(); index++) {
-      var row = incoming.get(index);
-      if (overlapping.stream()
-          .anyMatch(stored -> inRange(row.bookingDate(), stored.from(), stored.through()))) {
-        duplicates.put(index, references.get(bookingEvidence(row)).removeFirst());
+    var repeatedDays =
+        incomingByDay.entrySet().stream()
+            .filter(
+                day ->
+                    day.getValue().stream()
+                        .anyMatch(
+                            index ->
+                                references.get(bookingEvidence(incoming.get(index))).size() > 1))
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toSet());
+    for (var day : incomingByDay.entrySet()) {
+      if (!repeatedDays.contains(day.getKey())) {
+        for (int index : day.getValue()) {
+          duplicates.put(
+              index, references.get(bookingEvidence(incoming.get(index))).getFirst().reference());
+        }
+      }
+    }
+    if (!repeatedDays.isEmpty()) {
+      var incomingForward =
+          requireForward(
+              incoming.stream().map(MBankStatementParser.BalanceStep::from).toList(),
+              statement.openingBalance());
+      var canonicalByDay =
+          canonical.stream()
+              .filter(row -> repeatedDays.contains(row.transaction().bookingDate()))
+              .collect(Collectors.groupingBy(row -> row.transaction().bookingDate()));
+      var storedDirections = new HashMap<Long, Boolean>();
+      for (var day : repeatedDays) {
+        var dayRows = canonicalByDay.get(day);
+        var source = dayRows.getFirst().reference().statementId();
+        if (dayRows.stream().anyMatch(row -> row.reference().statementId() != source)) {
+          throw ambiguousOccurrences();
+        }
+        var forward =
+            storedDirections.computeIfAbsent(
+                source,
+                id -> {
+                  var stored =
+                      overlapping.stream()
+                          .filter(candidate -> candidate.id() == id)
+                          .findFirst()
+                          .orElseThrow(BankStatementLedger::ambiguousOccurrences);
+                  return requireForward(sourceBalances(stored), stored.opening());
+                });
+        var ordered =
+            dayRows.stream()
+                .sorted(Comparator.comparingInt(row -> row.reference().ordinal()))
+                .toList();
+        if (!forward) ordered = ordered.reversed();
+        var indices = incomingByDay.get(day);
+        if (!incomingForward) indices = indices.reversed();
+        for (int i = 0; i < indices.size(); i++) {
+          int index = indices.get(i);
+          var booking = ordered.get(i);
+          if (!bookingEvidence(booking.transaction())
+              .equals(bookingEvidence(incoming.get(index)))) {
+            throw ambiguousOccurrences();
+          }
+          duplicates.put(index, booking.reference());
+        }
       }
     }
     return Map.copyOf(duplicates);
+  }
+
+  private List<MBankStatementParser.BalanceStep> sourceBalances(StoredStatement source) {
+    // Recover full source order, including rows that were deduplicated on that import.
+    var balances =
+        jdbc.query(
+            """
+        SELECT source_ordinal, signed_amount, balance_after FROM investory.bank_ledger_transaction
+        WHERE statement_id = ?
+        UNION ALL
+        SELECT d.source_ordinal, t.signed_amount, t.balance_after
+        FROM investory.bank_ledger_duplicate_booking d
+        JOIN investory.bank_ledger_transaction t ON t.statement_id = d.canonical_statement_id
+          AND t.source_ordinal = d.canonical_source_ordinal
+        WHERE d.statement_id = ?
+        ORDER BY source_ordinal
+        """,
+            (rs, index) -> {
+              if (rs.getInt("source_ordinal") != index + 1) throw ambiguousOccurrences();
+              return new MBankStatementParser.BalanceStep(
+                  rs.getBigDecimal("signed_amount"), rs.getBigDecimal("balance_after"));
+            },
+            source.id(),
+            source.id());
+    if (balances.size() != source.transactionCount()) throw ambiguousOccurrences();
+    return balances;
+  }
+
+  private static boolean requireForward(
+      List<MBankStatementParser.BalanceStep> rows, BigDecimal opening) {
+    boolean forward = MBankStatementParser.balancesMatch(rows, opening);
+    if (forward == MBankStatementParser.balancesMatch(rows.reversed(), opening)) {
+      throw ambiguousOccurrences();
+    }
+    return forward;
+  }
+
+  private static IllegalArgumentException ambiguousOccurrences() {
+    return new IllegalArgumentException(
+        "Overlapping repeated bookings have ambiguous running-balance order");
   }
 
   private static BigDecimal balanceBefore(
@@ -556,7 +700,10 @@ public class BankStatementLedger {
       LocalDate from,
       LocalDate through,
       int newBookings,
-      int duplicateBookings) {}
+      int duplicateBookings,
+      String revision) {}
+
+  public record ImportAttempt(ImportResult result, ImportPreview updatedPreview) {}
 
   public record ImportResult(
       long statementId,
@@ -614,5 +761,6 @@ public class BankStatementLedger {
       LocalDate through,
       BigDecimal opening,
       BigDecimal closing,
-      boolean verified) {}
+      boolean verified,
+      int transactionCount) {}
 }

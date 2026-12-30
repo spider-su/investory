@@ -404,7 +404,8 @@ public final class MBankStatementParser {
     if (opening.add(credits).add(debits).compareTo(closing) != 0) {
       throw invalid("closing balance does not reconcile");
     }
-    if (!balancesMatch(rows, opening) && !balancesMatch(rows.reversed(), opening)) {
+    var balances = rows.stream().map(BalanceStep::from).toList();
+    if (!balancesMatch(balances, opening) && !balancesMatch(balances.reversed(), opening)) {
       throw invalid("running balance does not reconcile");
     }
   }
@@ -426,8 +427,8 @@ public final class MBankStatementParser {
     }
   }
 
-  private static boolean balancesMatch(List<Transaction> rows, BigDecimal balance) {
-    for (Transaction row : rows) {
+  static boolean balancesMatch(List<BalanceStep> rows, BigDecimal balance) {
+    for (var row : rows) {
       balance = balance.add(row.amount());
       if (balance.compareTo(row.balanceAfter()) != 0) {
         return false;
@@ -436,7 +437,13 @@ public final class MBankStatementParser {
     return true;
   }
 
-  private static String checksum(byte[] source) {
+  record BalanceStep(BigDecimal amount, BigDecimal balanceAfter) {
+    static BalanceStep from(Transaction row) {
+      return new BalanceStep(row.amount(), row.balanceAfter());
+    }
+  }
+
+  static String checksum(byte[] source) {
     try {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
     } catch (NoSuchAlgorithmException e) {
