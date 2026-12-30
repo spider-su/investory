@@ -332,10 +332,11 @@ For a single title-evidenced credit covering both rent and costs, use an audited
 `MIXED_RENTAL_RECEIPT`. Set the rent's `rentalAssetId` and `rentalSplit` with positive
 `rentAmount` and `reimbursementAmount` that sum to the source credit in its currency.
 The immutable title can show both as currency-marked or decimal amounts, or as an explicit
-addition (for example `100 + 20`). It can also name the rent without pricing it and add two or
-more separately named, currency-marked costs (for example `Rent + 5PLN water + 15PLN power`).
+addition (for example `100 + 20`). It can also start with `Rent`, `Rent payment`, `Payment for the
+apartment`, or `Czynsz` and add two or more separately named, currency-marked costs (for example
+`Rent + 5PLN water + 15PLN power`). Deposit and unrelated labels do not establish rent.
 All those costs must sum to `reimbursementAmount`; the remainder is owner-confirmed rent.
-Dates, bare day/month numbers such as `12.01`, invoice numbers, and repeated cost labels do not
+Dates, bare day/month numbers such as `12.01` or `12.1`, invoice numbers, and repeated cost labels do not
 establish component amounts. Mark an ambiguous decimal with its currency.
 Set `reimbursementAssetId` only if that holding is known.
 Supply `rentalPeriod` (`YYYY-MM`) only when established; do not infer it from the booking date.

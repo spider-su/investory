@@ -1883,7 +1883,7 @@ class AnnualBankReviewHistoricalFxIT {
           date,
           date,
           ordinal == 1
-              ? "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary"
+              ? "PAYMENT FOR THE APARTMENT + 100ZL PR\u0104D + 250ZL NOTARIUSZ"
               : "Synthetic credit",
           amount,
           balance);

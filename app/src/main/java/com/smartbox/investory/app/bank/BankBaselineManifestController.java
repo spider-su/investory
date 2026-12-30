@@ -485,10 +485,12 @@ public class BankBaselineManifestController {
       "[0-9]+(?:[ \\u00a0\\u202f][0-9]{3})*(?:[,.][0-9]{1,12})?";
   private static final Pattern TITLE_AMOUNT =
       Pattern.compile("(?<![\\p{L}\\d.,/\\-])[-\\u2212]?" + TITLE_NUMBER + "(?![\\p{L}\\d.,/\\-])");
-  private static final Pattern UNPRICED_TITLE_LABEL =
-      Pattern.compile("\\p{L}[\\p{L}\\p{M}\\p{Zs} ().,'-]*");
+  private static final Pattern UNPRICED_RENT_LABEL =
+      Pattern.compile(
+          "Rent(?:\\h+payment)?|Payment\\h+for\\h+the\\h+apartment|Czynsz",
+          Pattern.CASE_INSENSITIVE);
   private static final Pattern DAY_MONTH =
-      Pattern.compile("(?:0?[1-9]|[12][0-9]|3[01])\\.(?:0[1-9]|1[0-2])");
+      Pattern.compile("(?:0?[1-9]|[12][0-9]|3[01])\\.(?:0?[1-9]|1[0-2])");
 
   static boolean titleStatesSplit(
       String title, String currency, BigDecimal rent, BigDecimal reimbursement) {
@@ -526,7 +528,7 @@ public class BankBaselineManifestController {
   private static boolean titleItemizesReimbursement(
       String title, String currencyMarker, BigDecimal reimbursement) {
     var clauses = title.split("\\+", -1);
-    if (clauses.length < 3 || !UNPRICED_TITLE_LABEL.matcher(clauses[0].strip()).matches()) {
+    if (clauses.length < 3 || !UNPRICED_RENT_LABEL.matcher(clauses[0].strip()).matches()) {
       return false;
     }
     var cost =

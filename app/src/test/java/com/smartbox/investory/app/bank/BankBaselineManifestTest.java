@@ -35,13 +35,53 @@ class BankBaselineManifestTest {
   }
 
   @Test
+  void unpaddedDayMonthNumbersRequireCurrencyMarkers() {
+    var rent = new BigDecimal("12.10");
+    var costs = new BigDecimal("25.20");
+    assertThat(
+            List.of(
+                "Rent periods 12.1 and 25.2",
+                "Rent periods 12.1 + 25.2",
+                "Rent periods 12.1 + 25.2 PLN",
+                "Rent periods 12.1 PLN + 25.2"))
+        .allSatisfy(
+            title ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(title, "PLN", rent, costs))
+                    .as(title)
+                    .isFalse());
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 12.1 PLN + 25.2 PLN", "PLN", rent, costs))
+        .isTrue();
+  }
+
+  @Test
+  void itemizedCostsRequireTheLeadingClauseToNameRent() {
+    var rent = new BigDecimal("3800");
+    var costs = new BigDecimal("350");
+    assertThat(List.of("Security deposit", "Rent security deposit", "Gift"))
+        .allSatisfy(
+            label ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(
+                            label + " + 100 PLN electricity + 250 PLN notary", "PLN", rent, costs))
+                    .as(label)
+                    .isFalse());
+  }
+
+  @Test
   void mixedTitleCanListCurrencyMarkedCostComponentsWithResidualRent() {
     var rent = new BigDecimal("3800");
     var costs = new BigDecimal("350");
-    assertThat(
-            BankBaselineManifestController.titleStatesSplit(
-                "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary", "PLN", rent, costs))
-        .isTrue();
+    assertThat(List.of("PAYMENT FOR THE APARTMENT", "Rent", "Czynsz"))
+        .allSatisfy(
+            label ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(
+                            label + " + 100ZL PR\u0104D + 250ZL NOTARIUSZ", "PLN", rent, costs))
+                    .as(label)
+                    .isTrue());
     assertThat(
             BankBaselineManifestController.titleStatesSplit(
                 "PAYMENT FOR THE APARTMENT + invoice 100 + fee reference 250", "PLN", rent, costs))
