@@ -82,6 +82,27 @@ class BankBaselineManifestTest {
   }
 
   @Test
+  void confirmsCleanFullyExcludedCompensationButProtectsMixedOrAssignedLegs() {
+    var group = new Compensation("case-1", "Evidence", false, List.of(OUT_1, OUT_2, IN));
+    var reason = new BankBaselineManifest.Exclusion("Prior owner evidence");
+    var first = new Current(new EntryId(1L, 1), null, null, reason);
+    var second = new Current(new EntryId(2L, 2), null, null, reason);
+    var credit = new Current(new EntryId(3L, 3), null, null, reason);
+    assertThat(preview(group, Map.of(OUT_1, first, OUT_2, second, IN, credit)).conflicts())
+        .isEmpty();
+    assertThat(preview(group, Map.of(OUT_1, first, OUT_2, second, IN, state(3))).conflicts())
+        .isNotEmpty();
+    var linked =
+        new Current(
+            credit.id(),
+            null,
+            new BankSpendingReview.Assignment(10L, BankSpendingReview.Treatment.RECURRING, null),
+            reason);
+    assertThat(preview(group, Map.of(OUT_1, first, OUT_2, second, IN, linked)).conflicts())
+        .isNotEmpty();
+  }
+
+  @Test
   void rejectsUnmatchedEvidenceRatherThanGuessingFromAmount() {
     var preview =
         preview(

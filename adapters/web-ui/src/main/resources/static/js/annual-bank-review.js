@@ -1,12 +1,68 @@
 (() => {
   function openLinkedDetails(hash) {
     if (!hash) return;
-    document.getElementById(hash.slice(1))?.closest("details")?.setAttribute("open", "");
+    let detail = document.getElementById(hash.slice(1))?.closest("details");
+    while (detail) {
+      detail.open = true;
+      detail = detail.parentElement.closest("details");
+    }
   }
   openLinkedDetails(window.location.hash);
+  window.addEventListener("hashchange", () => openLinkedDetails(window.location.hash));
   document.querySelectorAll("[data-open-bank-details]").forEach(link => {
     link.addEventListener("click", () => openLinkedDetails(link.hash));
   });
+
+  const importForm = document.getElementById("bank-statement-form");
+  if (importForm) {
+    const preview = document.getElementById("bank-preview-statement");
+    const output = document.getElementById("bank-statement-preview");
+    const submit = document.getElementById("bank-import-statement");
+    let pending;
+    let verified = false;
+    function resetPreview() {
+      pending?.abort();
+      verified = false;
+      submit.disabled = true;
+      output.hidden = true;
+    }
+    preview.hidden = false;
+    resetPreview();
+    importForm.elements.file.addEventListener("change", resetPreview);
+    importForm.elements.accountId.addEventListener("change", resetPreview);
+    importForm.addEventListener("submit", event => {
+      if (!verified) event.preventDefault();
+    });
+    preview.addEventListener("click", async () => {
+      if (!importForm.reportValidity()) return;
+      resetPreview();
+      const request = new AbortController();
+      pending = request;
+      output.hidden = false;
+      output.textContent = "Checking the statement…";
+      try {
+        const response = await fetch(importForm.dataset.previewUrl, {
+          method: "POST",
+          body: new FormData(importForm),
+          headers: {"Accept": "application/json"},
+          signal: request.signal
+        });
+        const data = await response.json();
+        if (request.signal.aborted) return;
+        if (!response.ok) {
+          output.textContent = data.conflict || "Cannot preview this statement.";
+          return;
+        }
+        const account = data.accountName || `Account ${data.accountId}`;
+        output.textContent = `${account} (${data.currency}), ${data.from} to ${data.through}: `
+          + `${data.newBookings} new bookings, ${data.duplicateBookings} duplicate bookings.`;
+        verified = true;
+        submit.disabled = false;
+      } catch (error) {
+        if (!request.signal.aborted) output.textContent = "Preview failed. Try again before importing.";
+      }
+    });
+  }
 
   const form = document.getElementById("bank-bulk-actions");
   if (!form) return;
@@ -20,6 +76,8 @@
   const originalSearch = document.getElementById("bank-original-search");
   const results = document.getElementById("bank-original-result");
   const status = document.getElementById("bank-original-status");
+  const purpose = document.getElementById("bank-bulk-classification");
+  const purposeFields = [...form.querySelectorAll("[data-bank-purpose]")];
   let lookup;
   let searchTimer;
 
@@ -31,6 +89,24 @@
     results.hidden = true;
     status.textContent = "";
   }
+
+  function showPurpose() {
+    const value = purpose.value || "KEEP";
+    purposeFields.forEach(section => {
+      const visible = section.dataset.bankPurpose.split(" ").includes(value);
+      section.hidden = !visible;
+      section.querySelectorAll("input, select").forEach(input => {
+        input.disabled = !visible;
+        if (!visible) {
+          if (input.type === "checkbox") input.checked = false;
+          else input.value = "";
+        }
+      });
+    });
+    if (!["REFUND", "REIMBURSEMENT", "REVERSAL"].includes(value)) resetOriginal();
+  }
+  purpose.addEventListener("change", showPurpose);
+  showPurpose();
 
   function refresh() {
     resetOriginal();
@@ -97,15 +173,19 @@
   });
   results.addEventListener("change", () => { original.value = results.value; });
   document.querySelectorAll("[data-bank-group]").forEach(button => {
-    button.addEventListener("click", () => choose(button.dataset.bankGroup.split(",")));
+    button.addEventListener("click", () => {
+      choose(button.dataset.bankGroup.split(","));
+      purpose.focus();
+    });
   });
   document.querySelectorAll("[data-bank-original]").forEach(button => {
     button.addEventListener("click", () => {
       choose([button.dataset.bankBooking]);
       originalSearch.value = "";
+      purpose.value = "REFUND";
+      showPurpose();
       searchOriginal("", button.dataset.bankOriginal);
-      document.getElementById("bank-bulk-classification").value = "";
-      document.getElementById("bank-bulk-classification").focus();
+      purpose.focus();
     });
   });
 })();

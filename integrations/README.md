@@ -32,14 +32,14 @@ The mBank parser accepts CP1250 semicolon CSV with quoted fields, booking and op
 signed amounts, per-row balances, and flat or structured counts and totals. It reconciles the
 summary before the booking table using unsigned debit magnitudes and signed net totals. It rejects
 unreconciled statements and returns rows in file order (including identical rows), along with a
-SHA-256 of the original bytes. Importing the same file for the same account is a no-op. Different
-files with overlapping periods are refused rather than guessing which rows duplicate, and
-adjacent statements must reconcile at their shared boundary. The ledger never rewrites source
-statement or transaction evidence.
+SHA-256 of the original bytes. Exact replays are no-ops. Preview and import use the same
+registered-account, overlap and balance checks; see the
+[Annual Bank Review workflow](../docs/domain/planning-timeline.md). The ledger never rewrites
+source statement or transaction evidence.
 
 Profile links to the Annual Bank Review. Profile owners can register an account, import a
 statement, and classify or reset selected rows without changing the ledger. New mBank uploads
-must declare the selected account, its currency, and an inclusive period in the CSV. The ledger
+must declare the registered account, its currency, and an inclusive period in the CSV. The ledger
 stores the description, title, counterparty name and account separately. Coverage counts only
 file-verified days inside the selected calendar year. Older, manually dated bookings remain
 visible but do not establish coverage or bypass overlap checks. Coverage cannot establish whether
@@ -47,9 +47,8 @@ every owned account was registered. The review shows signed factual annual and m
 in their original currencies, plus annual totals divided by twelve. This average does not forecast missing
 months. Exceptional cash is separate from ordinary income and spending; all rows still affect
 net booked cash. Booking filters affect the displayed selection, not the annual totals or matching.
-The review opens on All transactions. Use Unclassified to see only bookings that still need
-review. Both counts reflect the date, account, counterparty, and description filters, before any
-classification filter.
+Use the transaction scopes to browse all bookings or only exceptions. Scope counts reflect the
+date, account, counterparty, and description filters, before any classification filter.
 
 Normalized review totals use PLN and canonical neutral FX at each included booking date
 (see [Planning Timeline](../docs/domain/planning-timeline.md)). The optional portfolio-base

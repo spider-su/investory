@@ -8,6 +8,7 @@ import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.ExclusionSo
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.NormalizationExclusion;
 import com.smartbox.investory.app.bank.IncompleteBankReviewApprovals.SpendingAssignment;
 import com.smartbox.investory.config.AuthorizationService;
+import com.smartbox.investory.config.TimeConfig;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
 import com.smartbox.investory.integrations.bank.MBankStatementParser;
@@ -28,11 +29,13 @@ import com.smartbox.investory.shared.portfolio.PortfolioContext;
 import com.smartbox.investory.shared.portfolio.PortfolioContextReader;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -79,6 +83,7 @@ public class AnnualBankReviewController {
   private final BankSpendingReview spendingReview;
   private final RetirementAnnualCostsApi annualCosts;
   private final BankFundingReview fundingReview;
+  private final Clock clock;
 
   public AnnualBankReviewController(
       BankStatementLedger ledger,
@@ -90,6 +95,31 @@ public class AnnualBankReviewController {
       IncompleteBankReviewApprovals approvals,
       RetirementAnnualCostsApi annualCosts,
       BankFundingReview fundingReview) {
+    this(
+        ledger,
+        jdbc,
+        authorization,
+        portfolios,
+        fx,
+        planning,
+        approvals,
+        annualCosts,
+        fundingReview,
+        Clock.system(TimeConfig.BUSINESS_ZONE));
+  }
+
+  @Autowired
+  public AnnualBankReviewController(
+      BankStatementLedger ledger,
+      JdbcTemplate jdbc,
+      AuthorizationService authorization,
+      PortfolioContextReader portfolios,
+      CurrencyConversion fx,
+      BankReviewPlanningBridge planning,
+      IncompleteBankReviewApprovals approvals,
+      RetirementAnnualCostsApi annualCosts,
+      BankFundingReview fundingReview,
+      Clock clock) {
     this.ledger = ledger;
     this.jdbc = jdbc;
     this.authorization = authorization;
@@ -100,6 +130,7 @@ public class AnnualBankReviewController {
     this.spendingReview = new BankSpendingReview(jdbc);
     this.annualCosts = annualCosts;
     this.fundingReview = fundingReview;
+    this.clock = clock;
   }
 
   @GetMapping
@@ -139,9 +170,19 @@ public class AnnualBankReviewController {
         "fullyCoveredAccountCount",
         expected.values().stream().filter(days -> days == period.length()).count());
     model.addAttribute("coveredDaysByAccount", coverage);
+    var windows =
+        ledger.verifiedStatementWindows(profileId, period.atDay(1), period.atDay(period.length()));
+    model.addAttribute("bankCoverageWindows", windows);
     model.addAttribute(
-        "bankCoverageWindows",
-        ledger.statementCoverageWindows(profileId, period.atDay(1), period.atDay(period.length())));
+        "lastVerifiedStatementDate",
+        windows.stream()
+            .map(BankStatementLedger.CoverageWindow::through)
+            .max(LocalDate::compareTo)
+            .orElse(null));
+    var today = LocalDate.now(clock);
+    var yearEnd = period.atDay(period.length());
+    var cutoff = today.isBefore(yearEnd) ? today : yearEnd;
+    model.addAttribute("comparisonCutoff", cutoff);
     model.addAttribute("daysInReviewYear", period.length());
     model.addAttribute("bankFlows", flowRows(report));
     model.addAttribute("plnFactual", report.annualBreakdowns().get(CurrencyType.PLN.name()));
@@ -188,6 +229,23 @@ public class AnnualBankReviewController {
     model.addAttribute("canApproveIncomplete", openDraft);
     model.addAttribute("incompleteApprovalNeedsDraft", hasIncompleteCoverage && !openDraft);
     var assignments = spendingReview.assignments(profileId);
+    var budgetBookings =
+        report.bookings().stream()
+            .filter(booking -> !booking.entry().bookingDate().isAfter(cutoff))
+            .filter(booking -> !effectiveExclusions.containsKey(booking.entry().id()))
+            .toList();
+    model.addAttribute(
+        "budgetUnclassified",
+        budgetBookings.stream().filter(row -> row.kind() == Kind.REVIEW).count());
+    model.addAttribute(
+        "budgetUnassigned",
+        budgetBookings.stream()
+            .filter(
+                booking -> BankSpendingReview.needsBudgetAssignment(report, booking, assignments))
+            .count());
+    model.addAttribute(
+        "excludedUnclassified",
+        report.needsReview().stream().filter(effectiveExclusions::containsKey).count());
     if (canWrite) {
       var spending =
           planningSpending(report, assignments, entry -> convert(entry, portfolio.localCurrency()));
@@ -287,8 +345,10 @@ public class AnnualBankReviewController {
                         entry.getValue().keySet().stream()
                             .map(AnnualBankReviewController::rowKey)
                             .collect(Collectors.joining(", ")))));
+    var activeRules =
+        canWrite ? spendingReview.activeRules(profileId) : List.<BankSpendingReview.Rule>of();
     if (canWrite) {
-      model.addAttribute("spendingRules", spendingReview.activeRules(profileId));
+      model.addAttribute("spendingRules", activeRules);
       model.addAttribute("ruleKinds", BankSpendingReview.RULE_KINDS);
       model.addAttribute("ruleDirections", BankSpendingReview.Direction.values());
       model.addAttribute("ruleModes", BankSpendingReview.MatchMode.values());
@@ -406,16 +466,7 @@ public class AnnualBankReviewController {
                 assignments,
                 planningDisplayCurrency == null ? CurrencyType.PLN : planningDisplayCurrency)
             : Map.of());
-    model.addAttribute(
-        "reviewGroups",
-        filtered.stream()
-            .filter(row -> row.kind() == Kind.REVIEW)
-            .collect(
-                Collectors.groupingBy(
-                    row ->
-                        new ReviewGroup(row.accountId(), row.description(), row.counterpartyName()),
-                    LinkedHashMap::new,
-                    Collectors.mapping(ReviewRow::key, Collectors.toList()))));
+    model.addAttribute("reviewGroups", reviewGroups(filtered, report, assignments));
     if (canWrite) {
       var ownedAccounts =
           accounts.stream()
@@ -426,6 +477,19 @@ public class AnnualBankReviewController {
           "suggestions",
           BankReviewSuggestions.suggest(report, rows, decisions, ownedAccounts).entrySet().stream()
               .collect(Collectors.toMap(entry -> rowKey(entry.getKey()), Map.Entry::getValue)));
+      model.addAttribute(
+          "activeRuleGroups",
+          BankSpendingReview.reviewActive(
+              profileId,
+              rows,
+              report,
+              decisions,
+              assignments,
+              activeRules,
+              ownedAccountNumbers(profileId),
+              effectiveExclusions.keySet()));
+      model.addAttribute(
+          "reviewYearClosed", BankReviewEvidence.closedYears(profileId, jdbc).contains(year));
     }
     return "annual-bank-review";
   }
@@ -697,12 +761,33 @@ public class AnnualBankReviewController {
     return redirect(profileId, year);
   }
 
+  @PostMapping("/statements/preview")
+  public ResponseEntity<?> previewStatement(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam(required = false) Long accountId,
+      @RequestParam MultipartFile file,
+      Authentication authentication)
+      throws IOException {
+    checkWrite(profileId, authentication);
+    reviewYear(year);
+    try {
+      return ResponseEntity.ok()
+          .cacheControl(CacheControl.noStore())
+          .body(ledger.previewImport(profileId, accountId, file.getBytes()));
+    } catch (IllegalArgumentException e) {
+      return ResponseEntity.badRequest()
+          .cacheControl(CacheControl.noStore())
+          .body(Map.of("conflict", e.getMessage()));
+    }
+  }
+
   @PostMapping("/statements")
   @Transactional
   public String upload(
       @PathVariable long profileId,
       @PathVariable int year,
-      @RequestParam long accountId,
+      @RequestParam(required = false) Long accountId,
       @RequestParam MultipartFile file,
       @RequestParam(required = false) Long planId,
       @RequestParam(required = false) SimulationScenario selectedScenario,
@@ -714,13 +799,20 @@ public class AnnualBankReviewController {
     try {
       var result = ledger.importWithStatus(profileId, accountId, file.getBytes());
       int ruleConflicts = 0;
-      if (result.newlyImported()) {
+      long closedYearBookings = 0;
+      if (result.newBookings() > 0) {
         var all = rows(profileId);
         var saved = decisions(profileId);
         var accounts = ledger.accounts(profileId);
         var kinds = new HashMap<EntryId, Kind>();
-        all.stream()
-            .filter(row -> row.statementId() == result.statementId())
+        var closed = BankReviewEvidence.closedYears(profileId, jdbc);
+        var newRows =
+            all.stream()
+                .filter(row -> row.statementId() == result.statementId())
+                .filter(row -> !closed.contains(row.transaction().bookingDate().getYear()))
+                .toList();
+        closedYearBookings = result.newBookings() - newRows.size();
+        newRows.stream()
             .map(row -> row.transaction().bookingDate().getYear())
             .distinct()
             .forEach(
@@ -737,7 +829,7 @@ public class AnnualBankReviewController {
             spendingReview.applyRules(
                 profileId,
                 result.statementId(),
-                all,
+                newRows,
                 kinds,
                 saved,
                 ownedAccountNumbers(profileId),
@@ -746,13 +838,21 @@ public class AnnualBankReviewController {
       }
       var assignments = spendingReview.assignments(profileId);
       var current = report(profileId, year, coverage(profileId, period));
-      long autoLinked =
+      var applied =
           assignments.entrySet().stream()
               .filter(
                   entry ->
                       entry.getKey().statementId() == result.statementId()
                           && entry.getValue().ruleId() != null)
-              .count();
+              .map(Map.Entry::getKey)
+              .collect(Collectors.toCollection(HashSet::new));
+      decisions(profileId)
+          .forEach(
+              (id, decision) -> {
+                if (id.statementId() == result.statementId() && decision.spendingRuleId() != null) {
+                  applied.add(id);
+                }
+              });
       long transfers =
           current.bookings().stream()
               .filter(booking -> booking.entry().id().statementId() == result.statementId())
@@ -761,25 +861,26 @@ public class AnnualBankReviewController {
                       booking.kind() == Kind.OWNED_TRANSFER
                           || booking.kind() == Kind.INVESTMENT_FUNDING)
               .count();
-      long needsLinks =
+      var excluded = current.effectiveExclusions(normalizationExclusions(profileId).keySet());
+      var needsClassification =
+          current.needsReview().stream().filter(id -> !excluded.contains(id)).count();
+      var needsLinks =
           current.bookings().stream()
+              .filter(booking -> !excluded.contains(booking.entry().id()))
               .filter(
                   booking ->
-                      current.spendingAmounts(booking).keySet().stream()
-                          .anyMatch(
-                              original ->
-                                  ReviewScope.NEEDS_ASSIGNMENT.includes(
-                                      booking.kind(), assignments.get(original))))
+                      BankSpendingReview.needsBudgetAssignment(current, booking, assignments))
               .count();
       redirect.addFlashAttribute(
           "bankImportResult",
           new ImportFeedback(
               result,
-              autoLinked,
+              applied.size(),
               transfers,
-              current.needsReview().size(),
+              needsClassification,
               needsLinks,
-              ruleConflicts));
+              ruleConflicts,
+              closedYearBookings));
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
     }
@@ -857,6 +958,7 @@ public class AnnualBankReviewController {
       @RequestParam(required = false) Long planId,
       Authentication authentication) {
     checkWrite(profileId, authentication);
+    requireOpenDecisionYear(profileId, year);
     var report = report(profileId, year, coverage(profileId, reviewYear(year)));
     var spending =
         report.bookings().stream()
@@ -969,6 +1071,7 @@ public class AnnualBankReviewController {
         redirect.addFlashAttribute(
             "bankRuleError", "Matches changed. Check the refreshed preview before applying.");
       } else {
+        requireOpenReviewYear(profileId, year);
         spendingReview.applyPreview(profileId, preview, remember, authentication.getName());
         redirect.addFlashAttribute(
             "bankRuleNotice", "Rule applied to " + preview.matches().size() + " bookings");
@@ -979,6 +1082,67 @@ public class AnnualBankReviewController {
       redirect.addFlashAttribute("ruleDraft", rule);
     }
     return spendingRedirect(profileId, year, planId) + "#bank-spending-rules-title";
+  }
+
+  @PostMapping("/review/accept-rule-group")
+  @Transactional(isolation = Isolation.SERIALIZABLE)
+  public String acceptRuleGroup(
+      @PathVariable long profileId,
+      @PathVariable int year,
+      @RequestParam String revision,
+      @RequestParam(required = false) Long planId,
+      @ModelAttribute("filter") ReviewFilter filter,
+      Authentication authentication,
+      RedirectAttributes redirect) {
+    checkWrite(profileId, authentication);
+    filter.validate();
+    var period = reviewYear(year);
+    if (BankReviewEvidence.closedYears(profileId, jdbc).contains(year)) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "This Planning year is closed");
+    }
+    var rows = rows(profileId);
+    var decisions = decisions(profileId);
+    var report =
+        report(year, rows, decisions, ledger.accounts(profileId), coverage(profileId, period));
+    var groups =
+        BankSpendingReview.reviewActive(
+            profileId,
+            rows,
+            report,
+            decisions,
+            spendingReview.assignments(profileId),
+            spendingReview.activeRules(profileId),
+            ownedAccountNumbers(profileId),
+            report.effectiveExclusions(normalizationExclusions(profileId).keySet()));
+    var matching =
+        groups.stream()
+            .filter(group -> revision.equals(group.revision()) && !group.eligible().isEmpty())
+            .findFirst();
+    if (matching.isEmpty()) {
+      redirect.addFlashAttribute(
+          "bankReviewError", "This group changed. Check the updated preview before accepting.");
+    } else {
+      var group = matching.orElseThrow();
+      spendingReview.applyActiveReview(profileId, group, authentication.getName());
+      redirect.addFlashAttribute(
+          "bankReviewNotice", "Rule applied to " + group.eligible().size() + " bookings");
+    }
+    return withFilters(spendingRedirect(profileId, year, planId), filter);
+  }
+
+  private void requireOpenReviewYear(long profileId, int year) {
+    if (BankReviewEvidence.closedYears(profileId, jdbc).contains(year)) {
+      throw new IllegalArgumentException(
+          "This Planning year is closed. Reopen it before changing classifications.");
+    }
+  }
+
+  private void requireOpenDecisionYear(long profileId, int year) {
+    try {
+      requireOpenReviewYear(profileId, year);
+    } catch (IllegalArgumentException e) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
   }
 
   @PostMapping("/spending-rules/suggest")
@@ -1043,11 +1207,13 @@ public class AnnualBankReviewController {
       @RequestParam(required = false) String related,
       @RequestParam(required = false) Long classificationRentalAssetId,
       @RequestParam(required = false) FundingPurpose classificationFundingPurpose,
+      @RequestParam(required = false) Long transferAccountId,
       @RequestParam(defaultValue = "false") boolean saveAssignment,
       @RequestParam(required = false) Long categoryId,
       @RequestParam(required = false) BankSpendingReview.Treatment treatment,
       @RequestParam(defaultValue = "false") boolean rememberRule,
       @RequestParam(required = false) BigDecimal minimumRuleAmount,
+      @RequestParam(required = false) String exceptionReason,
       @RequestParam(required = false) Long planId,
       @ModelAttribute("filter") ReviewFilter filter,
       Authentication authentication,
@@ -1057,8 +1223,35 @@ public class AnnualBankReviewController {
     reviewYear(year);
     String target = withFilters(spendingRedirect(profileId, year, planId), filter);
     try {
+      requireOpenReviewYear(profileId, year);
+      if ("REVIEW".equals(classification)) {
+        throw new IllegalArgumentException("Unknown purpose leaves transactions unchanged.");
+      }
+      boolean spendingPurpose =
+          classification.isBlank()
+              || classification.equals("SPENDING")
+              || classification.equals("ESTIMATED_ALLOCATION");
+      saveAssignment &= spendingPurpose;
+      if ("SPENDING".equals(classification)) {
+        if (treatment == null
+            || (treatment == BankSpendingReview.Treatment.RECURRING && categoryId == null)) {
+          throw new IllegalArgumentException(
+              "Choose recurring or annual spending and its category when required.");
+        }
+        saveAssignment = true;
+      }
       if (classification.isBlank() && !saveAssignment) {
         throw new IllegalArgumentException("Choose a classification or select Save spending link");
+      }
+      boolean adjustment = Set.of("REFUND", "REIMBURSEMENT", "REVERSAL").contains(classification);
+      boolean rental = Set.of("RENTAL_RECEIPT", "RENTAL_COST").contains(classification);
+      boolean exceptional = "EXCEPTIONAL".equals(classification);
+      if (exceptional && (exceptionReason == null || exceptionReason.isBlank())) {
+        throw new IllegalArgumentException("Enter an exclusion reason for exceptional cash.");
+      }
+      if (transferAccountId != null
+          && Set.of("INVESTMENT_FUNDING", "ESTIMATED_ALLOCATION").contains(classification)) {
+        verifyTransferDestination(profileId, year, selected, transferAccountId);
       }
       if (!classification.isBlank()) {
         classify(
@@ -1066,46 +1259,43 @@ public class AnnualBankReviewController {
             year,
             selected,
             classification,
-            related,
+            adjustment ? related : null,
             planId,
             authentication,
-            classificationRentalAssetId,
-            classificationFundingPurpose);
+            rental ? classificationRentalAssetId : null,
+            "BUSINESS_FUNDING".equals(classification) ? classificationFundingPurpose : null);
       }
       if (saveAssignment) {
         assignSpending(profileId, year, selected, categoryId, treatment, planId, authentication);
       }
-      if (rememberRule) {
-        if (!saveAssignment || categoryId == null || treatment == null || selected.size() != 1) {
-          throw new IllegalArgumentException(
-              "Remember a rule from one spending row with both link fields set");
+      if (exceptional) {
+        decideNormalization(
+            profileId, year, selected, true, exceptionReason, planId, authentication);
+      }
+      if (rememberRule && spendingPurpose) {
+        if (!saveAssignment || treatment == null || selected.isEmpty()) {
+          throw new IllegalArgumentException("Save a budget treatment before remembering a group.");
         }
-        var id = parseId(selected.getFirst());
+        var ids =
+            selected.stream()
+                .map(AnnualBankReviewController::parseId)
+                .collect(Collectors.toUnmodifiableSet());
         var source =
             rows(profileId).stream()
-                .filter(
-                    row ->
-                        row.statementId() == id.statementId()
-                            && row.sourceOrdinal() == id.sourceOrdinal())
-                .findFirst()
-                .orElseThrow();
+                .filter(row -> ids.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+                .toList();
         var report = report(profileId, year, coverage(profileId, reviewYear(year)));
-        var counterparty = source.transaction().counterpartyAccount();
         if (report.bookings().stream()
-                .noneMatch(row -> row.entry().id().equals(id) && row.kind() == Kind.SPENDING)
-            || counterparty == null
-            || ownedAccountNumbers(profileId).contains(counterparty)) {
+                .filter(row -> ids.contains(row.entry().id()) && row.kind() == Kind.SPENDING)
+                .count()
+            != ids.size()) {
           throw new IllegalArgumentException(
               "Only spending to an external counterparty can seed an import rule");
         }
         spendingReview.createRule(
             profileId,
-            categoryId,
-            counterparty,
-            source.title(),
-            treatment,
-            minimumRuleAmount,
-            source.transaction().currency());
+            BankSpendingReview.exactGroupRule(
+                source, categoryId, treatment, minimumRuleAmount, ownedAccountNumbers(profileId)));
       }
       redirect.addFlashAttribute("bankReviewNotice", "Review saved");
     } catch (ResponseStatusException e) {
@@ -1125,6 +1315,29 @@ public class AnnualBankReviewController {
         .map(BankStatementLedger.Account::externalAccountId)
         .map(MBankStatementParser::counterpartyAccount)
         .collect(Collectors.toUnmodifiableSet());
+  }
+
+  private void verifyTransferDestination(
+      long profileId, int year, List<String> selected, long transferAccountId) {
+    var destination =
+        ledger.accounts(profileId).stream()
+            .filter(account -> account.id() == transferAccountId)
+            .map(BankStatementLedger.Account::externalAccountId)
+            .findFirst()
+            .orElseThrow(
+                () ->
+                    new IllegalArgumentException(
+                        "Choose a registered destination in this portfolio."));
+    var rows = rows(profileId);
+    var ids = selectedInYear(selected, bookingYears(rows), year);
+    if (rows.stream()
+            .filter(row -> ids.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+            .map(row -> row.transaction().counterpartyAccount())
+            .filter(destination::equals)
+            .count()
+        != ids.size()) {
+      throw new IllegalArgumentException("The selected destination does not match every booking.");
+    }
   }
 
   public String classify(
@@ -1150,6 +1363,7 @@ public class AnnualBankReviewController {
       Long rentalAssetId,
       FundingPurpose purpose) {
     checkWrite(profileId, authentication);
+    requireOpenDecisionYear(profileId, year);
     var allRows = rows(profileId);
     var owned = bookingYears(allRows);
     EntryId original = related == null || related.isBlank() ? null : parseId(related);
@@ -1316,16 +1530,20 @@ public class AnnualBankReviewController {
       @RequestParam(required = false) Long planId,
       Authentication authentication) {
     checkWrite(profileId, authentication);
-    var ids = selectedInYear(selected, ownedBookingYears(profileId), year);
+    var years = ownedBookingYears(profileId);
+    var ids = selectedInYear(selected, years, year);
     String reason = normalizationReason == null ? "" : normalizationReason.strip();
     if (excluded && reason.length() > 500) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use up to 500 characters");
     }
-    var affected = ids;
-    if (!excluded) {
-      var report = report(profileId, year, coverage(profileId, reviewYear(year)));
-      affected = List.copyOf(report.linkedBookings(Set.copyOf(ids)));
+    var report = report(profileId, year, coverage(profileId, reviewYear(year)));
+    var family = report.linkedBookings(Set.copyOf(ids));
+    var closed = BankReviewEvidence.closedYears(profileId, jdbc);
+    if (family.stream().map(years::get).anyMatch(closed::contains)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "This exclusion would affect a closed Planning year.");
     }
+    var affected = excluded ? ids : List.copyOf(family);
     for (var id : affected) {
       if (excluded) {
         jdbc.update(
@@ -1841,7 +2059,78 @@ public class AnnualBankReviewController {
 
   public record FlowRow(String period, String currency, Breakdown flows) {}
 
-  public record ReviewGroup(long accountId, String operation, String counterparty) {}
+  private static List<ReviewGroup> reviewGroups(
+      List<ReviewRow> rows,
+      AnnualBankCashFlows.Report report,
+      Map<EntryId, BankSpendingReview.Assignment> assignments) {
+    var groups =
+        rows.stream()
+            .filter(row -> row.exclusion() == null)
+            .filter(
+                row ->
+                    row.kind() == Kind.REVIEW
+                        || matchesScope(
+                            ReviewScope.NEEDS_ASSIGNMENT,
+                            new ReviewFilter(null, null, null, null, null, null, null),
+                            row,
+                            report,
+                            assignments))
+            .collect(
+                Collectors.groupingBy(
+                    row ->
+                        new ReviewGroupKey(
+                            row.accountId(),
+                            row.kind(),
+                            row.description(),
+                            row.title(),
+                            row.counterpartyName(),
+                            row.counterpartyAccount(),
+                            row.currency(),
+                            new BigDecimal(row.amount()).signum()),
+                    LinkedHashMap::new,
+                    Collectors.toList()));
+    return groups.entrySet().stream()
+        .map(
+            entry -> {
+              var amounts =
+                  entry.getValue().stream().map(row -> new BigDecimal(row.amount())).toList();
+              var key = entry.getKey();
+              return new ReviewGroup(
+                  key.accountId(),
+                  key.operation(),
+                  key.title(),
+                  key.counterparty(),
+                  key.currency(),
+                  key.kind() == Kind.REVIEW
+                      ? "Needs classification"
+                      : "Needs category or treatment",
+                  amounts.stream().map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add),
+                  amounts.stream().reduce(BigDecimal.ZERO, BigDecimal::add),
+                  entry.getValue().stream().map(ReviewRow::key).toList());
+            })
+        .toList();
+  }
+
+  private record ReviewGroupKey(
+      long accountId,
+      Kind kind,
+      String operation,
+      String title,
+      String counterparty,
+      String counterpartyAccount,
+      String currency,
+      int direction) {}
+
+  public record ReviewGroup(
+      long accountId,
+      String operation,
+      String title,
+      String counterparty,
+      String currency,
+      String status,
+      BigDecimal gross,
+      BigDecimal net,
+      List<String> keys) {}
 
   public record AdjustmentOriginal(String key, String label) {}
 
@@ -1849,9 +2138,10 @@ public class AnnualBankReviewController {
       BankStatementLedger.ImportResult statement,
       long autoLinked,
       long automaticTransfers,
-      int needsClassification,
+      long needsClassification,
       long needsAssignment,
-      int ruleConflicts) {}
+      int ruleConflicts,
+      long closedYearBookings) {}
 
   public enum ReviewScope {
     ALL("All"),

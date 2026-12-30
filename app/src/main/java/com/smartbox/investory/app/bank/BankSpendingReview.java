@@ -2,6 +2,7 @@ package com.smartbox.investory.app.bank;
 
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.MBankStatementParser;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.ClassifiedBooking;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
@@ -461,6 +462,121 @@ public final class BankSpendingReview {
         != 0;
   }
 
+  static List<ActiveRuleGroup> reviewActive(
+      long portfolioId,
+      List<LedgerTransaction> rows,
+      Report report,
+      Map<EntryId, Decision> decisions,
+      Map<EntryId, Assignment> assignments,
+      List<Rule> active,
+      Set<String> ownedAccounts,
+      Set<EntryId> excluded) {
+    if (active.isEmpty()) return List.of();
+    var kinds = bookingKinds(report);
+    var protectedIds = protectedIds(decisions, excluded);
+    var groups = new LinkedHashMap<ActiveRuleKey, List<ActiveRuleRow>>();
+    for (var row : rows) {
+      var id = new EntryId(row.statementId(), row.sourceOrdinal());
+      var current = kinds.get(id);
+      if (current == null) continue;
+      var facts = RuleFacts.from(row);
+      var resolution = resolve(active, facts);
+      if (resolution.ruleIds().isEmpty()) continue;
+      var proposed = resolution.winner();
+      var decision = decisions.get(id);
+      var assignment = assignments.get(id);
+      boolean protectedBooking =
+          decision != null
+              || assignment != null
+              || protectedIds.contains(id)
+              || owned(facts, ownedAccounts)
+              || (current != Kind.REVIEW && current != Kind.SPENDING);
+      String status;
+      if (protectedBooking) {
+        status = "Protected owner decision or relationship";
+      } else if (proposed == null) {
+        status = "Conflicting rules " + resolution.ruleIds();
+      } else if (!eligible(proposed, facts, current, null, null, false, true)) {
+        status = "Rule output is incompatible with this booking";
+      } else {
+        status = "Ready";
+      }
+      var key =
+          new ActiveRuleKey(
+              facts.accountId(),
+              facts.currency(),
+              merchant(facts.title()),
+              facts.counterparty(),
+              facts.account(),
+              resolution.ruleIds(),
+              proposed);
+      groups
+          .computeIfAbsent(key, unused -> new ArrayList<>())
+          .add(
+              new ActiveRuleRow(
+                  id,
+                  row.transaction().bookingDate(),
+                  row.title(),
+                  facts.amount(),
+                  current,
+                  decision,
+                  assignment,
+                  status));
+    }
+    return groups.entrySet().stream()
+        .filter(
+            entry ->
+                entry.getValue().stream()
+                    .anyMatch(
+                        row -> !row.status().equals("Protected owner decision or relationship")))
+        .map(
+            entry -> {
+              var key = entry.getKey();
+              var groupRows = List.copyOf(entry.getValue());
+              var eligible =
+                  groupRows.stream().filter(row -> row.status().equals("Ready")).toList();
+              var evidence =
+                  active.stream()
+                      .filter(rule -> key.ruleIds().contains(rule.id()))
+                      .map(Rule::explanation)
+                      .distinct()
+                      .toList();
+              return new ActiveRuleGroup(
+                  previewRevision(portfolioId + "|" + key + "|" + groupRows),
+                  key.accountId(),
+                  key.currency(),
+                  key.merchant(),
+                  key.counterparty(),
+                  evidence,
+                  key.ruleIds(),
+                  key.winner(),
+                  groupRows,
+                  eligible.stream().map(ActiveRuleRow::id).toList(),
+                  eligible.stream()
+                      .map(ActiveRuleRow::amount)
+                      .map(BigDecimal::abs)
+                      .reduce(BigDecimal.ZERO, BigDecimal::add),
+                  eligible.stream()
+                      .map(ActiveRuleRow::amount)
+                      .reduce(BigDecimal.ZERO, BigDecimal::add));
+            })
+        .toList();
+  }
+
+  void applyActiveReview(long portfolioId, ActiveRuleGroup group, String actor) {
+    for (var id : group.eligible()) {
+      apply(portfolioId, id, group.proposed(), group.proposed().id());
+      audit(
+          portfolioId,
+          id,
+          group.ruleIds(),
+          "APPLIED",
+          actor,
+          group.revision(),
+          String.join("; ", group.evidence()));
+    }
+  }
+
   int applyRules(
       long portfolioId,
       long statementId,
@@ -489,12 +605,12 @@ public final class BankSpendingReview {
       }
       var resolution = resolve(rules, facts);
       if (resolution.ruleIds().isEmpty()) continue;
-      if (resolution.winner() == null
-          || !eligible(resolution.winner(), facts, current, null, null, false, false)) {
+      var proposed = resolution.winner();
+      if (proposed == null || !eligible(proposed, facts, current, null, null, false, false)) {
         audit(portfolioId, id, resolution.ruleIds(), "CONFLICT", actor, null, null);
         conflicts++;
       } else {
-        apply(portfolioId, id, resolution.winner(), resolution.winner().id());
+        apply(portfolioId, id, proposed, proposed.id());
         audit(
             portfolioId,
             id,
@@ -515,6 +631,16 @@ public final class BankSpendingReview {
   static Map<EntryId, Kind> bookingKinds(Report report) {
     return report.bookings().stream()
         .collect(Collectors.toMap(row -> row.entry().id(), row -> row.kind()));
+  }
+
+  static boolean needsBudgetAssignment(
+      Report report, ClassifiedBooking booking, Map<EntryId, Assignment> assignments) {
+    return report.spendingAmounts(booking).keySet().stream()
+        .anyMatch(id -> missingAssignment(assignments.get(id)));
+  }
+
+  private static boolean missingAssignment(Assignment assignment) {
+    return assignment == null || !assignment.complete();
   }
 
   static RuleForm suggestRule(List<LedgerTransaction> rows) {
@@ -552,6 +678,47 @@ public final class BankSpendingReview {
         MatchMode.EXACT,
         null,
         null,
+        null,
+        null,
+        null,
+        null);
+  }
+
+  static RuleForm exactGroupRule(
+      List<LedgerTransaction> rows,
+      Long categoryId,
+      Treatment treatment,
+      BigDecimal minimum,
+      Set<String> ownedAccounts) {
+    var shared = suggestRule(rows);
+    if (shared.sourceAccountId() == null
+        || shared.currency() == null
+        || shared.direction() != Direction.OUTGOING
+        || shared.title() == null
+        || Boolean.TRUE.equals(shared.merchant())
+        || shared.operation() == null
+        || (shared.account() == null && shared.counterpartyName() == null)
+        || rows.stream().map(RuleFacts::from).anyMatch(facts -> owned(facts, ownedAccounts))) {
+      throw new IllegalArgumentException(
+          "Remember only a group with the same source account, currency, exact merchant evidence, title and operation.");
+    }
+    return new RuleForm(
+        categoryId,
+        shared.account(),
+        shared.title(),
+        treatment,
+        minimum,
+        shared.currency(),
+        Direction.OUTGOING,
+        shared.sourceAccountId(),
+        shared.counterpartyName(),
+        MatchMode.EXACT,
+        MatchMode.EXACT,
+        false,
+        shared.operation(),
+        MatchMode.EXACT,
+        null,
+        Kind.SPENDING,
         null,
         null,
         null,
@@ -992,7 +1159,7 @@ public final class BankSpendingReview {
       for (var allocation : amounts.entrySet()) {
         var assignment = assignments.get(allocation.getKey());
         Bucket bucket;
-        if (assignment == null || !assignment.complete()) {
+        if (missingAssignment(assignment)) {
           bucket = unassigned;
           needsAssignment = true;
         } else if (assignment.treatment() == Treatment.OUTSIDE_BUDGET) {
@@ -1410,6 +1577,39 @@ public final class BankSpendingReview {
       String title,
       BigDecimal amount,
       String currency,
+      Kind kind,
+      Decision decision,
+      Assignment assignment,
+      String status) {}
+
+  private record ActiveRuleKey(
+      long accountId,
+      String currency,
+      String merchant,
+      String counterparty,
+      String counterpartyAccount,
+      List<Long> ruleIds,
+      Rule winner) {}
+
+  public record ActiveRuleGroup(
+      String revision,
+      long accountId,
+      String currency,
+      String merchant,
+      String counterparty,
+      List<String> evidence,
+      List<Long> ruleIds,
+      Rule proposed,
+      List<ActiveRuleRow> rows,
+      List<EntryId> eligible,
+      BigDecimal gross,
+      BigDecimal net) {}
+
+  public record ActiveRuleRow(
+      EntryId id,
+      LocalDate date,
+      String title,
+      BigDecimal amount,
       Kind kind,
       Decision decision,
       Assignment assignment,

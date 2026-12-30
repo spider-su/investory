@@ -177,15 +177,25 @@ public class BankBaselineManifestController {
             jdbc
                 .query(
                     """
-            SELECT s.id, t.source_ordinal,
+            SELECT t.statement_id AS id, t.source_ordinal,
                    e.statement_id IS NOT NULL AS excluded, e.reason
             FROM investory.bank_ledger_account a
             JOIN investory.bank_ledger_statement s ON s.account_id = a.id
-            JOIN investory.bank_ledger_transaction t ON t.statement_id = s.id
+            JOIN LATERAL (
+                SELECT s.id AS statement_id, source.source_ordinal
+                FROM investory.bank_ledger_transaction source
+                WHERE source.statement_id = s.id AND source.source_ordinal = ?
+                UNION ALL
+                SELECT duplicate.canonical_statement_id, duplicate.canonical_source_ordinal
+                FROM investory.bank_ledger_duplicate_booking duplicate
+                WHERE duplicate.statement_id = s.id AND duplicate.source_ordinal = ?
+            ) booking ON true
+            JOIN investory.bank_ledger_transaction t
+              ON t.statement_id = booking.statement_id AND t.source_ordinal = booking.source_ordinal
             LEFT JOIN investory.bank_review_normalization_exclusion e
-              ON e.statement_id = s.id AND e.source_ordinal = t.source_ordinal
+              ON e.statement_id = t.statement_id AND e.source_ordinal = t.source_ordinal
             WHERE a.profile_id = ? AND a.external_account_id = ? AND a.currency = ?
-              AND s.source_sha256 = ? AND t.source_ordinal = ? AND t.booking_date = ?
+              AND s.source_sha256 = ? AND t.booking_date = ?
               AND t.signed_amount = ?
             """,
                     (rs, row) -> {
@@ -196,11 +206,12 @@ public class BankBaselineManifestController {
                           assignments.get(id),
                           rs.getBoolean("excluded") ? new Exclusion(rs.getString("reason")) : null);
                     },
+                    booking.ordinal(),
+                    booking.ordinal(),
                     portfolioId,
                     booking.account(),
                     booking.currency(),
                     booking.statementSha256(),
-                    booking.ordinal(),
                     booking.bookingDate(),
                     booking.signedAmount())
                 .stream()

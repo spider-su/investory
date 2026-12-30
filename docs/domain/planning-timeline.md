@@ -200,6 +200,11 @@ completed annual totals once and is never allocated to months. PLN annual eviden
 year-end FX reference in other display currencies, not a fabricated booking date. The combined
 total is unavailable if that conversion is unavailable.
 
+An open calendar year can show provisional planned-versus-actual results without a Planning
+approval. The comparison cutoff is a period boundary, not a claim about the last verified
+statement date. In a provisional annual view, the plan still spans the full year and its
+difference is unavailable; use year to date to compare the elapsed period.
+
 **Historical comparison** shows available annual household actuals from 2023 and the current
 year to date, even if a historical budget was not saved. Each saved year budget is linked
 separately from the read-only 2027 plan benchmark. Monthly averages divide both components by
@@ -238,6 +243,10 @@ Changed decisions require a fresh dry-run. A successful retry with the original 
 returns the saved report without rewriting decisions. Closed Planning years and groups that
 would replace any leg of an existing adjustment or invalidate an automatic match are blocked. Booked evidence and cash
 totals are unchanged; confirmed compensation is reported as transfer, not household spending.
+An exactly balanced same-currency group whose legs are all already explicitly excluded can be
+confirmed without supersession only if none has a prior classification, spending link or
+adjustment. All prior exclusion reasons are retained. Mixed groups are not eligible for this
+exception.
 
 The same manifest can contain `splitRefunds`. Each action has an `id`, `evidence`, optional
 `supersede`, one credit identified as `refund`, and `allocations` with an `original` booking
@@ -313,8 +322,17 @@ variance. Recurring booked drilldowns remain available when purchases and refund
 For a split refund in a normalized spending drilldown, Bank Review keeps the full factual
 booking visible and shows the credit allocated to the selected scope in the comparison currency.
 
-For each new statement, verify the registered account and coverage, preview any new rules
-against known evidence, then resolve the remaining review rows or leave them unresolved.
+Use **Annual Bank Review → Import** to preview the existing account, currency, exact statement
+dates, new bookings and duplicates. Preview does not register accounts or write bookings.
+Overlaps are accepted only if the shared booking occurrences and balances match verified evidence;
+conflicting or unverified overlaps stop import. Duplicate occurrences keep their first statement
+identity and retain a source-ordinal link from the later statement for manifest lookup. New
+occurrences keep their ordinal in the source file. Coverage is the union of
+verified dates per account: it leaves gaps visible and does not use booking dates as statement
+boundaries.
+
+Review the remaining budget exceptions or leave genuinely ambiguous bookings unresolved. Use
+**Advanced details** for factual cash, funding, account administration and Planning year closing.
 Separate recurring household spending, annual extras, rental operations, outside-household
 activity, and internal or compensating transfers. Keep rental and business funding out of booked
 ordinary household income. Annual extras use one plan amount regardless of descriptive category;
@@ -353,10 +371,13 @@ classify bookings, and conflicting equally specific rules leave a booking for re
 rules that are too broad no longer apply automatically. Application provenance, explanations
 and conflicts are recorded against the original booking.
 
-Saving a rule affects newly imported statements, not existing rows or reimports. For an explicit
-historical year, preview proposed outputs alongside current decisions, skipped rows and totals by
-booking currency. Apply requires the unchanged preview and records the actor and rule even if it
-was not enabled for future imports. Owners can still make manual corrections.
+Saving a rule affects newly imported bookings, not existing rows or reimports. Remembering a
+confirmed spending group requires explicit selection and common exact evidence: source account,
+direction, currency, title, operation and external counterparty. For an explicit historical year,
+preview existing rule groups or use the advanced editor to preview a new scoped rule. Preview
+shows proposed outputs alongside current decisions, skipped rows and totals by booking currency.
+Apply requires the unchanged preview and an open Planning year. It records the actor and rule
+even if the rule was not enabled for future imports. Owners can still make manual corrections.
 
 ### Preview recipes for the household baseline
 

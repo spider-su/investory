@@ -557,11 +557,40 @@ class AnnualBankReviewHistoricalFxIT {
           booking.signedAmount(),
           balance);
     }
+    var overlapChecksum = "c".repeat(64);
+    long overlapStatement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 91, 500, 1, true) RETURNING id
+            """,
+            Long.class,
+            accountId,
+            overlapChecksum,
+            january.plusDays(2),
+            january.plusDays(2));
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_duplicate_booking
+            (statement_id, source_ordinal, canonical_statement_id, canonical_source_ordinal)
+        VALUES (?, 1, ?, 3)
+        """,
+        overlapStatement,
+        statement);
+    var manifestBookings =
+        List.of(
+            bookings.getFirst(),
+            bookings.get(1),
+            new Booking(
+                overlapChecksum, account, 1, january.plusDays(2), new BigDecimal("409.00"), "PLN"));
     var manifest =
         new Manifest(
             "synthetic-v1",
             List.of(
-                new Compensation("synthetic-case", "Synthetic matching evidence", true, bookings)));
+                new Compensation(
+                    "synthetic-case", "Synthetic matching evidence", true, manifestBookings)));
     String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
     String dryRun = manifestPreview(base, manifest);
     jdbc.update(
