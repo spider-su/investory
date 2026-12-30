@@ -328,7 +328,7 @@
             <option value="">Keep classification</option>
             <option value="SPENDING">Household spending</option>
             <option value="RENTAL_RECEIPT">Rental income</option>
-            <option value="RENTAL_COST">Rental expense</option>
+            <option value="RENTAL_COST">Rental operating cost</option>
             <option value="BUSINESS_FUNDING">Business funding</option>
             <optgroup label="Transfer intent">
               <option value="INVESTMENT_FUNDING">Transfer to investments</option>
@@ -350,7 +350,7 @@
           <div data-bank-purpose="RENTAL_RECEIPT RENTAL_COST">
           <label class="form-label" for="bank-classification-rental">Rental property</label>
           <select class="form-select mb-2" id="bank-classification-rental" name="classificationRentalAssetId">
-            <option value="">None</option>
+            <option value="">Unallocated (costs only)</option>
             <option th:each="holding : ${rentalOptions}" th:value="${holding.id}" th:text="${holding.name}"></option>
           </select>
           </div>
@@ -476,7 +476,8 @@
             <div class="small text-secondary" th:if="${row.kind.name() == 'OWNED_TRANSFER'}">Transfer evidence: uniquely matched reciprocal booking.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'INVESTMENT_FUNDING' and (decision == null or decision.spendingRuleId != null)}">Account evidence: outgoing to a registered investment account.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'ESTIMATED_ALLOCATION'}">Account evidence: owner-confirmed allocation to an owned account without statement coverage.</div>
-            <div class="small text-secondary" th:if="${decision != null and decision.rentalAssetId != null}" th:text="${rentalNames.get(decision.rentalAssetId)}"></div>
+            <div class="small text-secondary" th:if="${decision != null and row.kind.rental()}"
+                 th:text="${decision.rentalAssetId == null ? 'Unallocated' : rentalNames.get(decision.rentalAssetId)}"></div>
             <div class="small text-secondary" th:if="${decision != null and decision.fundingPurpose != null}" th:text="${decision.fundingPurpose.name()}"></div>
             <th:block th:if="${bankCanWrite}">
               <div th:each="suggestion : ${suggestions.get(row.key)}" class="small mt-1">
@@ -586,7 +587,7 @@
               </select></div>
             <div class="col-md-4"><label class="form-label" for="spending-rule-rental">Rental holding</label>
               <select class="form-select" id="spending-rule-rental" name="ruleRentalAssetId">
-                <option value="">No change</option>
+                <option value="">No property (unallocated for rental costs)</option>
                 <option th:each="holding : ${rentalOptions}" th:value="${holding.id}" th:text="${holding.name}" th:selected="${holding.id == ruleDraft?.ruleRentalAssetId}"></option>
               </select></div>
             <div class="col-md-4"><label class="form-label" for="spending-rule-purpose">Funding purpose</label>

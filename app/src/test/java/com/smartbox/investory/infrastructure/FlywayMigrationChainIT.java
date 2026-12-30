@@ -925,7 +925,16 @@ class FlywayMigrationChainIT {
             VALUES (2, 2026, 'DRAFT', '{}')
             """);
         var otherPurchases = List.of(otherStatement + ":1", otherStatement + ":3");
-        yearEndReview.classify(2, 2026, otherPurchases, Kind.SPENDING.name(), null, null, owner);
+        yearEndReview.classify(
+            2,
+            2026,
+            List.of(otherPurchases.getFirst()),
+            Kind.RENTAL_COST.name(),
+            null,
+            null,
+            owner);
+        yearEndReview.classify(
+            2, 2026, List.of(otherPurchases.getLast()), Kind.SPENDING.name(), null, null, owner);
         yearEndReview.classify(
             2,
             2026,
@@ -935,7 +944,13 @@ class FlywayMigrationChainIT {
             null,
             owner);
         yearEndReview.assignSpending(
-            2, 2026, otherPurchases, foreignCategory, Treatment.RECURRING, null, owner);
+            2,
+            2026,
+            List.of(otherPurchases.getLast()),
+            foreignCategory,
+            Treatment.RECURRING,
+            null,
+            owner);
         assertThrows(
             ResponseStatusException.class,
             () -> yearEndReview.approveComplete(2, 2026, "Missing final days", true, true, owner));
@@ -951,6 +966,7 @@ class FlywayMigrationChainIT {
         assertTrue(complete.complete());
         assertEquals(365, complete.evidence().coverage().get(otherAccount));
         assertEquals(3, complete.evidence().bookingClassifications().size());
+        assertEquals(1L, complete.evidence().classifications().get(Kind.RENTAL_COST));
         assertEquals(new BigDecimal("5.00"), complete.evidence().approvedRecurringBaseline());
         yearEndReview.decideNormalization(
             2, 2026, otherPurchases, true, "Later review", null, owner);

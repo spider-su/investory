@@ -47,6 +47,29 @@ public final class AnnualBankCashFlows {
       Set<String> ownedAccountsWithoutCoverage,
       Set<String> nonOwnedAccounts,
       Set<String> investmentAccounts) {
+    return review(
+        year,
+        source,
+        decisions,
+        ownedAccountsWithoutCoverage,
+        nonOwnedAccounts,
+        investmentAccounts,
+        Map.of());
+  }
+
+  public enum EstimateCoverage {
+    COVERED,
+    UNCOVERED
+  }
+
+  public static Report review(
+      int year,
+      Collection<Entry> source,
+      Map<EntryId, Decision> decisions,
+      Set<String> ownedAccountsWithoutCoverage,
+      Set<String> nonOwnedAccounts,
+      Set<String> investmentAccounts,
+      Map<Long, EstimateCoverage> estimateCoverage) {
     var rows = source.stream().sorted(BOOKING_ORDER).toList();
     Map<EntryId, Entry> byId =
         rows.stream().collect(Collectors.toUnmodifiableMap(Entry::id, Function.identity()));
@@ -62,6 +85,21 @@ public final class AnnualBankCashFlows {
             .collect(Collectors.toSet());
     var automaticKinds = new HashMap<EntryId, Kind>();
     for (var entry : rows) {
+      var decision = decisions.get(entry.id());
+      if (decision != null
+          && decision.estimateCoverageAccountId() != null
+          && entry.counterpartyAccount() == null
+          && entry.amount().signum() < 0
+          && !nonOwnedAccounts.contains(entry.account())) {
+        var destinationCoverage = estimateCoverage.get(decision.estimateCoverageAccountId());
+        if (destinationCoverage != null) {
+          automaticKinds.put(
+              entry.id(),
+              destinationCoverage == EstimateCoverage.COVERED
+                  ? Kind.COVERED_CARD_TOP_UP
+                  : Kind.ESTIMATED_ALLOCATION);
+        }
+      }
       if (!eligibleTransfer(entry, decisions, nonOwnedAccounts)) continue;
       var matches = matches(entry, transferCandidates);
       if (matches.size() == 1 && matches(matches.getFirst(), transferCandidates).size() == 1) {
@@ -69,8 +107,9 @@ public final class AnnualBankCashFlows {
       } else if (entry.amount().signum() < 0
           && investmentAccounts.contains(entry.counterpartyAccount())) {
         automaticKinds.put(entry.id(), Kind.INVESTMENT_FUNDING);
-      } else if (decisions.containsKey(entry.id())
-          && decisions.get(entry.id()).kind() == Kind.ESTIMATED_ALLOCATION
+      } else if (decision != null
+          && decision.kind() == Kind.ESTIMATED_ALLOCATION
+          && decision.estimateCoverageAccountId() == null
           && matches.isEmpty()
           && ownedAccountsWithoutCoverage.contains(entry.counterpartyAccount())
           && !accountsWithBookings.contains(entry.counterpartyAccount())) {
@@ -118,10 +157,7 @@ public final class AnnualBankCashFlows {
           current.amount().signum() > 0 && decision.rentalAssetId() != null
               ? Kind.RENTAL_RECEIPT
               : Kind.REVIEW;
-      case RENTAL_COST ->
-          current.amount().signum() < 0 && decision.rentalAssetId() != null
-              ? Kind.RENTAL_COST
-              : Kind.REVIEW;
+      case RENTAL_COST -> current.amount().signum() < 0 ? Kind.RENTAL_COST : Kind.REVIEW;
       case BUSINESS_FUNDING ->
           current.amount().signum() > 0 && decision.fundingPurpose() != null
               ? Kind.BUSINESS_FUNDING
@@ -141,7 +177,8 @@ public final class AnnualBankCashFlows {
               automaticKinds,
               alreadyRefunded,
               adjustmentAllocations);
-      case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION, RENTAL_REFUND -> Kind.REVIEW;
+      case OWNED_TRANSFER, COVERED_CARD_TOP_UP, REVIEW, ESTIMATED_ALLOCATION, RENTAL_REFUND ->
+          Kind.REVIEW;
     };
   }
 
@@ -205,8 +242,7 @@ public final class AnnualBankCashFlows {
       if (original == null
           || originalDecision == null
           || (originalDecision.kind() != Kind.SPENDING
-              && (originalDecision.kind() != Kind.RENTAL_COST
-                  || originalDecision.rentalAssetId() == null))
+              && originalDecision.kind() != Kind.RENTAL_COST)
           || automaticKinds.containsKey(original.id())
           || original.amount().signum() >= 0
           || !original.currency().equals(current.currency())
@@ -252,11 +288,16 @@ public final class AnnualBankCashFlows {
     REIMBURSEMENT,
     REVERSAL,
     OWNED_TRANSFER,
+    COVERED_CARD_TOP_UP,
     COMPENSATION,
     REVIEW;
 
     public boolean rental() {
       return this == RENTAL_RECEIPT || this == RENTAL_COST;
+    }
+
+    public boolean acceptsRentalAsset(Long rentalAssetId) {
+      return rentalAssetId == null ? this != RENTAL_RECEIPT : rental();
     }
 
     public boolean estimated() {
@@ -293,9 +334,25 @@ public final class AnnualBankCashFlows {
       List<Allocation> allocations,
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
-      Long spendingRuleId) {
+      Long spendingRuleId,
+      Long estimateCoverageAccountId) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
+      if (estimateCoverageAccountId != null
+          && (kind != Kind.ESTIMATED_ALLOCATION || estimateCoverageAccountId <= 0)) {
+        throw new IllegalArgumentException(
+            "Estimate coverage account requires an allocation estimate");
+      }
+    }
+
+    public Decision(
+        Kind kind,
+        EntryId related,
+        List<Allocation> allocations,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose,
+        Long spendingRuleId) {
+      this(kind, related, allocations, rentalAssetId, fundingPurpose, spendingRuleId, null);
     }
 
     public Decision(Kind kind, EntryId related) {
@@ -401,7 +458,9 @@ public final class AnnualBankCashFlows {
           updatedSpending,
           kind.estimated() ? estimatedSpending.subtract(amount) : estimatedSpending,
           kind == Kind.TAX ? tax.subtract(amount) : tax,
-          kind == Kind.OWNED_TRANSFER || kind == Kind.COMPENSATION
+          kind == Kind.OWNED_TRANSFER
+                  || kind == Kind.COMPENSATION
+                  || kind == Kind.COVERED_CARD_TOP_UP
               ? transfers.add(amount)
               : transfers,
           kind == Kind.EXCEPTIONAL ? exceptional.add(amount) : exceptional,
@@ -606,7 +665,9 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal transfers() {
-      return amount(Kind.OWNED_TRANSFER).add(amount(Kind.COMPENSATION));
+      return amount(Kind.OWNED_TRANSFER)
+          .add(amount(Kind.COMPENSATION))
+          .add(amount(Kind.COVERED_CARD_TOP_UP));
     }
 
     public BigDecimal exceptional() {

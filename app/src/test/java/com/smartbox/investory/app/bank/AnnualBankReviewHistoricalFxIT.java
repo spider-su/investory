@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -21,8 +22,10 @@ import com.smartbox.investory.app.bank.BankBaselineManifest.Booking;
 import com.smartbox.investory.app.bank.BankBaselineManifest.Compensation;
 import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
@@ -49,6 +52,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(
@@ -465,6 +469,318 @@ class AnnualBankReviewHistoricalFxIT {
   }
 
   @Test
+  void manifestCardTopUpEstimateIsSuppressedByCoverageOrDestinationBookings() throws Exception {
+    var day = LocalDate.of(2088, 1, 8);
+    String checksum = "9a".repeat(32);
+    long category =
+        jdbc.queryForObject(
+            "INSERT INTO investory.spending_category (portfolio_id, name) VALUES (1, 'Synthetic groceries and restaurants') RETURNING id",
+            Long.class);
+    long source = ledger.registerAccount(1, "synthetic-card-topup-source", "PLN");
+    long destination = ledger.registerAccount(1, "synthetic-card-topup-destination", "PLN");
+    long unrelated = ledger.registerAccount(1, "synthetic-card-topup-unrelated", "PLN");
+    long statement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 100, 59, 3, true) RETURNING id
+            """,
+            Long.class,
+            source,
+            checksum,
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, title,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -20, 80),
+               (?, 2, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Other merchant', -10, 70),
+               (?, 3, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -11, 59)
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String payload =
+        """
+        {"id":"synthetic-card-top-up", "reviewActions":[
+          {"id":"top-up", "evidence":"Owner-confirmed household spending allocation.", "supersede":false,
+           "booking":{"statementSha256":"%s","account":"synthetic-card-topup-source",
+             "ordinal":%d,"bookingDate":"%s","signedAmount":%d,"currency":"PLN"},
+           "kind":"ESTIMATED_ALLOCATION","estimateCoverageAccountId":%d,
+           "assignment":{"categoryId":%d,"treatment":"RECURRING"}}
+        ]}
+        """;
+    for (long invalidAnchor : List.of(source, unrelated, Long.MAX_VALUE)) {
+      mvc.perform(
+              post(base + "dry-run")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(payload.formatted(checksum, 1, day, -20, invalidAnchor, category)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.reconciliation.conflicts").isNotEmpty());
+    }
+    ledger.configureAccount(
+        1, destination, "Synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload.formatted(checksum, 2, day, -10, destination, category)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reconciliation.conflicts").isNotEmpty());
+    var manifest =
+        json.readValue(
+            payload.formatted(checksum, 1, day, -20, destination, category), Manifest.class);
+    applyManifest(base, manifest);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT counterparty_account FROM investory.bank_ledger_transaction WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isNull();
+    String csv = "/portfolios/1/annual-bank-review/2088/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,20,")));
+    assertCardTopUpReport(statement, 1, "REVIEW", "0", false);
+
+    jdbc.update(
+        """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 10, 10, 0, true)
+            """,
+        destination,
+        "9b".repeat(32),
+        day,
+        day);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,0,0,true,-20,")));
+    assertCardTopUpReport(statement, 1, "COVERED_CARD_TOP_UP", "0", true);
+    ledger.configureAccount(1, destination, "Synthetic household wallet", AccountRole.FAMILY, true);
+    assertCardTopUpReport(statement, 1, "REVIEW", "0", true);
+    ledger.configureAccount(
+        1, destination, "Synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
+
+    ledger.configureAccount(
+        1, unrelated, "Second synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
+    applyManifest(
+        base,
+        json.readValue(
+            payload
+                .formatted(checksum, 3, day, -11, unrelated, category)
+                .replace("synthetic-card-top-up", "synthetic-card-top-up-bookings"),
+            Manifest.class));
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,11,")));
+    long destinationStatement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 10, 3, 1, false) RETURNING id
+            """,
+            Long.class,
+            unrelated,
+            "9c".repeat(32),
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3)
+        """,
+        destinationStatement,
+        day,
+        day);
+    jdbc.update(
+        "INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind) VALUES (?, 1, 'SPENDING')",
+        destinationStatement);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,0,true,-31,")));
+    assertCardTopUpReport(statement, 3, "COVERED_CARD_TOP_UP", "7", true);
+
+    var spendingOverride =
+        new Manifest(
+            "synthetic-card-top-up-spending-override",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "top-up",
+                    "Synthetic attempted booked spending override",
+                    true,
+                    new Booking(
+                        checksum,
+                        "synthetic-card-topup-source",
+                        3,
+                        day,
+                        new BigDecimal("-11"),
+                        "PLN"),
+                    Kind.SPENDING,
+                    new BankBaselineManifest.BudgetAssignment(
+                        category, BankSpendingReview.Treatment.RECURRING),
+                    null)));
+    var dryRun =
+        mvc.perform(
+                post(base + "dry-run")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(spendingOverride)))
+            .andExpect(status().isOk())
+            .andReturn();
+    var bulk =
+        mvc.perform(
+                post("/portfolios/1/annual-bank-review/2088/review")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .param("selected", statement + ":3")
+                    .param("classification", "SPENDING")
+                    .param("treatment", "RECURRING")
+                    .param("categoryId", Long.toString(category)))
+            .andExpect(status().is3xxRedirection())
+            .andReturn();
+    var preview = json.readTree(dryRun.getResponse().getContentAsString());
+    assertAll(
+        () -> assertThat(preview.path("reconciliation").path("conflicts").size()).isPositive(),
+        () -> assertThat(bulk.getFlashMap().keySet()).contains("bankReviewError"));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(
+                            spendingOverride, preview.path("previewSha256").asString()))))
+        .andExpect(status().isConflict());
+    assertThat(
+            BankReviewEvidence.decisions(1, jdbc)
+                .get(new EntryId(statement, 3))
+                .estimateCoverageAccountId())
+        .isEqualTo(unrelated);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,")));
+
+    var creditDate = day.plusDays(1);
+    String creditChecksum = "9d".repeat(32);
+    long creditStatement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 3, 14, 1, false) RETURNING id
+            """,
+            Long.class,
+            unrelated,
+            creditChecksum,
+            creditDate,
+            creditDate);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic wallet credit', 11, 14)
+        """,
+        creditStatement,
+        creditDate,
+        creditDate);
+    var walletCredit =
+        new Booking(
+            creditChecksum,
+            "synthetic-card-topup-unrelated",
+            1,
+            creditDate,
+            new BigDecimal("11"),
+            "PLN");
+    applyManifest(
+        base,
+        new Manifest(
+            "synthetic-card-top-up-reconciled",
+            List.of(
+                new Compensation(
+                    "wallet-movement",
+                    "Synthetic evidence links both legs of the wallet movement",
+                    true,
+                    List.of(
+                        spendingOverride.reviewActions().getFirst().booking(), walletCredit)))));
+    assertThat(BankReviewEvidence.decisions(1, jdbc).get(new EntryId(statement, 3)).kind())
+        .isEqualTo(Kind.COMPENSATION);
+    assertThat(
+            json.treeToValue(
+                    auditedPriorDecision(
+                        "synthetic-card-top-up-reconciled", "{groups,0,before,0,current,decision}"),
+                    Decision.class)
+                .estimateCoverageAccountId())
+        .isEqualTo(unrelated);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+  }
+
+  private void assertCardTopUpReport(
+      long statement, int ordinal, String kind, String spending, boolean coverageAvailable) {
+    var start = LocalDate.of(2088, 1, 1);
+    var end = start.plusYears(1).minusDays(1);
+    var report =
+        BankReviewEvidence.report(
+            2088,
+            ledger.transactions(1, start, end),
+            BankReviewEvidence.decisions(1, jdbc),
+            ledger.accounts(1),
+            coverageAvailable ? ledger.statementCoverage(1, start, end) : Map.of());
+    var id = new EntryId(statement, ordinal);
+    assertThat(report.bookings())
+        .filteredOn(booking -> booking.entry().id().equals(id))
+        .singleElement()
+        .satisfies(
+            booking -> {
+              assertThat(booking.kind().name()).isEqualTo(kind);
+              assertThat(booking.entry().counterpartyAccount()).isNull();
+              assertThat(report.spendingAmounts(booking)).isEmpty();
+            });
+    assertThat(report.needsReview().contains(id)).isEqualTo("REVIEW".equals(kind));
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo(spending);
+  }
+
+  private JsonNode auditedPriorDecision(String manifestId, String path) {
+    return json.readTree(
+        jdbc.queryForObject(
+            """
+            SELECT (reconciliation #> CAST(? AS text[]))::text
+            FROM investory.bank_review_manifest_audit
+            WHERE portfolio_id = 1 AND manifest_id = ?
+            """,
+            String.class,
+            path,
+            manifestId));
+  }
+
+  @Test
   void manifestConfirmsAndExplicitlyReplacesWithdrawalEstimate() throws Exception {
     var day = LocalDate.of(2083, 1, 8);
     String checksum = "e".repeat(64);
@@ -535,7 +851,8 @@ class AnnualBankReviewHistoricalFxIT {
                 .content(json.writeValueAsString(noCategory)))
         .andExpect(status().isOk())
         .andExpect(
-            jsonPath("$.reconciliation.conflicts[0]").value(containsString("recurring category")));
+            jsonPath("$.reconciliation.conflicts[0]")
+                .value(containsString("annual-extra category")));
     var confirmation =
         new Manifest(
             "synthetic-withdrawal-v1",
@@ -554,6 +871,59 @@ class AnnualBankReviewHistoricalFxIT {
                     "fee", "Separate ATM fee", false, fee, Kind.SPENDING, assignment, null)));
     applyManifest(base, confirmation);
     String csv = "/portfolios/1/annual-bank-review/2083/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));
+    var uncategorizedExtra =
+        new Manifest(
+            "synthetic-withdrawal-extra-uncategorized",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed annual extra treatment",
+                    true,
+                    principal,
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        null, BankSpendingReview.Treatment.ANNUAL_EXTRA),
+                    null)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(uncategorizedExtra)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("confirmed recurring")));
+    var extra =
+        new Manifest(
+            "synthetic-withdrawal-extra",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed annual extra treatment",
+                    true,
+                    principal,
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        category, BankSpendingReview.Treatment.ANNUAL_EXTRA),
+                    null)));
+    applyManifest(base, extra);
+    var prior =
+        auditedPriorDecision("synthetic-withdrawal-extra", "{reviews,0,before,current,decision}");
+    assertThat(prior.path("kind").asString()).isEqualTo("ESTIMATED_WITHDRAWAL");
+    assertThat(prior.has("estimateCoverageAccountId")).isFalse();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("ANNUAL_EXTRA");
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));
@@ -584,6 +954,120 @@ class AnnualBankReviewHistoricalFxIT {
                 Long.class,
                 statement))
         .isNull();
+  }
+
+  @Test
+  void classifiesUnallocatedRentalCostsThroughBothFormsAndAuditedManifest() throws Exception {
+    int year = 2011;
+    var start = LocalDate.of(year, 1, 1);
+    var end = start.withMonth(12).withDayOfMonth(31);
+    String externalAccount = "synthetic-unallocated-rental";
+    String sha = "ab".repeat(32);
+    long account =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+            VALUES (1, ?, 'PLN') RETURNING id
+            """,
+            Long.class,
+            externalAccount);
+    long statement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+              (account_id, source_sha256, period_start, period_end, opening_balance,
+               closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 100, 40, 3, true) RETURNING id
+            """,
+            Long.class,
+            account,
+            sha,
+            start,
+            end);
+    for (int ordinal = 1; ordinal <= 3; ordinal++) {
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic property cost', ?, ?)
+          """,
+          statement,
+          ordinal,
+          start.plusDays(ordinal),
+          start.plusDays(ordinal),
+          -10 * ordinal,
+          100 - 5 * ordinal * (ordinal + 1));
+    }
+    String page = "/portfolios/1/annual-bank-review/" + year;
+    for (var route : List.of("decisions", "review")) {
+      mvc.perform(
+              post(page + "/" + route)
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .param("selected", statement + (route.equals("decisions") ? ":1" : ":2"))
+                  .param("classification", "RENTAL_COST"))
+          .andExpect(status().is3xxRedirection())
+          .andExpect(
+              result ->
+                  assertThat(result.getFlashMap().keySet()).doesNotContain("bankReviewError"));
+    }
+    var action =
+        new BankBaselineManifest.ReviewAction(
+            "third-cost",
+            "Synthetic evidence confirms a rental cost, but not which property",
+            false,
+            new Booking(sha, externalAccount, 3, start.plusDays(3), new BigDecimal("-30"), "PLN"),
+            Kind.RENTAL_COST,
+            null,
+            null);
+    applyManifest(
+        "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/",
+        new Manifest("synthetic-unallocated-rental", List.of(), List.of(), List.of(action)));
+    assertThat(
+            BankReviewEvidence.decisions(1, jdbc).entrySet().stream()
+                .filter(entry -> entry.getKey().statementId() == statement)
+                .map(Map.Entry::getValue))
+        .hasSize(3)
+        .allMatch(
+            decision -> decision.kind() == Kind.RENTAL_COST && decision.rentalAssetId() == null);
+    mvc.perform(get(page).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Rental operating cost")))
+        .andExpect(content().string(containsString(">Unallocated</div>")));
+    var totalsCsv =
+        mvc.perform(get(page + "/totals.csv").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString()
+            .lines()
+            .toList();
+    var columns = List.of(totalsCsv.getFirst().split(","));
+    var pln =
+        totalsCsv.stream()
+            .filter(line -> line.startsWith(year + ",PLN,"))
+            .findFirst()
+            .orElseThrow()
+            .split(",");
+    assertThat(new BigDecimal(pln[columns.indexOf("rental_cost_cash")]))
+        .isEqualByComparingTo("-60");
+    assertThat(new BigDecimal(pln[columns.indexOf("net_classified_spending")])).isZero();
+    var presentation = mock(RetirementPresentationApi.class);
+    when(presentation.toDisplay(BigDecimal.ZERO, CurrencyType.PLN)).thenReturn(BigDecimal.ZERO);
+    var comparison =
+        new AnnualCostsSpendingComparison(
+                ledger,
+                jdbc,
+                mock(RetirementAnnualCostsApi.class),
+                (amount, target, from, date) -> amount,
+                presentation)
+            .loadObserved(1, CurrencyType.PLN, new Period(start, end, 12, true));
+    assertThat(comparison.unclassifiedCount()).isZero();
+    assertThat(comparison.unassignedCount()).isZero();
+    assertThat(comparison.grossActual()).isZero();
+    assertThat(comparison.fullyCoveredAccounts()).isEqualTo(1);
+    assertThat(comparison.total().variance()).isZero();
   }
 
   @Test

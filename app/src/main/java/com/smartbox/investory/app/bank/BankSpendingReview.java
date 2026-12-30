@@ -772,7 +772,7 @@ public final class BankSpendingReview {
     boolean linksSpending = rule.categoryId() != null || rule.treatment() != null;
     if (changesDecision && decision != null) return false;
     var proposed = coalesce(rule.kind(), current);
-    if (proposed.rental() != (rule.rentalAssetId() != null)
+    if (!proposed.acceptsRentalAsset(rule.rentalAssetId())
         || (proposed == Kind.BUSINESS_FUNDING) != (rule.fundingPurpose() != null)) return false;
     if (linksSpending
         && (facts.amount().signum() >= 0

@@ -7,6 +7,7 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EstimateCoverage;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
@@ -118,7 +119,8 @@ final class BankReviewEvidence {
                     List.of(),
                     rs.getObject("rental_asset_id", Long.class),
                     purpose == null ? null : FundingPurpose.valueOf(purpose),
-                    rs.getObject("spending_rule_id", Long.class)));
+                    rs.getObject("spending_rule_id", Long.class),
+                    rs.getObject("estimate_coverage_account_id", Long.class)));
             var original = rs.getObject("original_statement_id", Long.class);
             if (original != null) {
               split
@@ -140,6 +142,10 @@ final class BankReviewEvidence {
 
   static boolean owned(BankStatementLedger.Account account) {
     return account.role() != AccountRole.EXTERNAL && account.role() != AccountRole.FAMILY;
+  }
+
+  static boolean householdEstimateDestination(BankStatementLedger.Account account) {
+    return account.role() == AccountRole.EVERYDAY_SPENDING;
   }
 
   static boolean rentalAvailable(JdbcTemplate jdbc, long portfolioId, long assetId) {
@@ -166,13 +172,13 @@ final class BankReviewEvidence {
         """
         INSERT INTO investory.bank_review_decision
             (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal,
-             rental_asset_id, funding_purpose)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+             rental_asset_id, funding_purpose, estimate_coverage_account_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
             related_statement_id = excluded.related_statement_id,
             related_source_ordinal = excluded.related_source_ordinal,
             rental_asset_id = excluded.rental_asset_id, funding_purpose = excluded.funding_purpose,
-            spending_rule_id = NULL
+            spending_rule_id = NULL, estimate_coverage_account_id = excluded.estimate_coverage_account_id
         """,
         id.statementId(),
         id.sourceOrdinal(),
@@ -180,7 +186,8 @@ final class BankReviewEvidence {
         anchor == null ? null : anchor.statementId(),
         anchor == null ? null : anchor.sourceOrdinal(),
         decision.rentalAssetId(),
-        decision.fundingPurpose() == null ? null : decision.fundingPurpose().name());
+        decision.fundingPurpose() == null ? null : decision.fundingPurpose().name(),
+        decision.estimateCoverageAccountId());
     jdbc.update(
         """
         DELETE FROM investory.bank_review_adjustment_allocation
@@ -219,6 +226,11 @@ final class BankReviewEvidence {
       Map<EntryId, Decision> decisions,
       List<BankStatementLedger.Account> accounts,
       Map<Long, Integer> coverage) {
+    var bookedAccounts =
+        rows.stream()
+            .filter(row -> row.transaction().bookingDate().getYear() == year)
+            .map(BankStatementLedger.LedgerTransaction::accountId)
+            .collect(Collectors.toSet());
     return AnnualBankCashFlows.review(
         year,
         rows.stream()
@@ -247,6 +259,19 @@ final class BankReviewEvidence {
         accounts.stream()
             .filter(account -> account.role() == AccountRole.INVESTMENT)
             .map(BankStatementLedger.Account::externalAccountId)
-            .collect(Collectors.toUnmodifiableSet()));
+            .collect(Collectors.toUnmodifiableSet()),
+        accounts.stream()
+            .filter(BankReviewEvidence::householdEstimateDestination)
+            .filter(
+                account ->
+                    coverage.containsKey(account.id()) || bookedAccounts.contains(account.id()))
+            .collect(
+                Collectors.toUnmodifiableMap(
+                    BankStatementLedger.Account::id,
+                    account ->
+                        coverage.getOrDefault(account.id(), 0) > 0
+                                || bookedAccounts.contains(account.id())
+                            ? EstimateCoverage.COVERED
+                            : EstimateCoverage.UNCOVERED)));
   }
 }

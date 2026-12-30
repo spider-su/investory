@@ -1363,6 +1363,12 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (ids.stream()
+        .map(savedDecisions::get)
+        .anyMatch(decision -> decision != null && decision.estimateCoverageAccountId() != null)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Use an audited manifest to review an anchored card top-up");
+    }
     if (Kind.ESTIMATED_WITHDRAWAL.name().equals(classification)
         || ids.stream()
             .map(savedDecisions::get)
@@ -1409,14 +1415,18 @@ public class AnnualBankReviewController {
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown review classification");
     }
+    if (kind == Kind.COVERED_CARD_TOP_UP) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Card top-up coverage is determined from destination evidence");
+    }
     boolean adjustment = kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL;
-    if (kind.rental() != (rentalAssetId != null)
+    if (!kind.acceptsRentalAsset(rentalAssetId)
         || (kind == Kind.BUSINESS_FUNDING) != (purpose != null)
         || (rentalAssetId != null
             && !BankReviewEvidence.rentalAvailable(jdbc, profileId, rentalAssetId))) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
-          "Select a portfolio rental holding or business funding purpose for the matching classification");
+          "Select a portfolio holding for a rental receipt or a purpose for business funding. A rental operating cost may be unallocated.");
     }
     if (kind == Kind.OWNED_TRANSFER
         || kind == Kind.COMPENSATION
@@ -2371,6 +2381,7 @@ public class AnnualBankReviewController {
       return switch (kind) {
         case REVIEW -> "Needs review";
         case OWNED_TRANSFER -> "Owned transfer";
+        case COVERED_CARD_TOP_UP -> "Card top-up (destination covered)";
         case COMPENSATION -> "Compensating transfer";
         case ESTIMATED_ALLOCATION -> "Estimated allocation";
         case RENTAL_RECEIPT -> "Rental receipt";

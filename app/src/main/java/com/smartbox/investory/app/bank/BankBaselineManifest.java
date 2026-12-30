@@ -12,10 +12,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import org.springframework.boot.jackson.JacksonMixin;
 
 /** Reconciles explicitly evidenced groups without auto-matching equal amounts. */
 final class BankBaselineManifest {
   private BankBaselineManifest() {}
+
+  @JacksonMixin(Decision.class)
+  interface DecisionAuditJson {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    Long estimateCoverageAccountId();
+  }
 
   static ReviewChange reconcileReviewAction(
       ReviewAction action, Current current, List<String> conflicts) {
@@ -39,6 +46,12 @@ final class BankBaselineManifest {
     if (changesDecision && decision.kind() == Kind.COMPENSATION) {
       conflicts.add(
           action.id() + ": confirmed compensation cannot be classified one leg at a time");
+    } else if (changesDecision
+        && decision.estimateCoverageAccountId() != null
+        && action.estimateCoverageAccountId() == null) {
+      conflicts.add(
+          action.id()
+              + ": an anchored card top-up cannot be reclassified as an individual booking");
     } else if (changesDecision && !action.supersede()) {
       conflicts.add(action.id() + ": existing classification requires explicit supersession");
     }
@@ -317,7 +330,8 @@ final class BankBaselineManifest {
       BudgetAssignment assignment,
       Normalization normalization,
       Long rentalAssetId,
-      FundingPurpose fundingPurpose) {
+      FundingPurpose fundingPurpose,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId) {
     ReviewAction(
         String id,
         String evidence,
@@ -326,7 +340,30 @@ final class BankBaselineManifest {
         Kind kind,
         BudgetAssignment assignment,
         Normalization normalization) {
-      this(id, evidence, supersede, booking, kind, assignment, normalization, null, null);
+      this(id, evidence, supersede, booking, kind, assignment, normalization, null, null, null);
+    }
+
+    ReviewAction(
+        String id,
+        String evidence,
+        boolean supersede,
+        Booking booking,
+        Kind kind,
+        BudgetAssignment assignment,
+        Normalization normalization,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose) {
+      this(
+          id,
+          evidence,
+          supersede,
+          booking,
+          kind,
+          assignment,
+          normalization,
+          rentalAssetId,
+          fundingPurpose,
+          null);
     }
 
     ReviewAction {
@@ -336,13 +373,25 @@ final class BankBaselineManifest {
           || evidence.isBlank()
           || evidence.length() > 500
           || booking == null
-          || (kind != null && kind.rental()) != (rentalAssetId != null)
+          || (kind == null ? rentalAssetId != null : !kind.acceptsRentalAsset(rentalAssetId))
           || (rentalAssetId != null && rentalAssetId <= 0)
           || (kind == Kind.BUSINESS_FUNDING) != (fundingPurpose != null)
+          || (estimateCoverageAccountId != null
+              && (kind != Kind.ESTIMATED_ALLOCATION
+                  || estimateCoverageAccountId <= 0
+                  || assignment == null
+                  || assignment.categoryId() == null
+                  || assignment.treatment() != BankSpendingReview.Treatment.RECURRING))
           || (kind == null && assignment == null && normalization == null)
           || (kind != null
               && switch (kind) {
-                case OWNED_TRANSFER, COMPENSATION, REFUND, REIMBURSEMENT, REVERSAL -> true;
+                case OWNED_TRANSFER,
+                    COVERED_CARD_TOP_UP,
+                    COMPENSATION,
+                    REFUND,
+                    REIMBURSEMENT,
+                    REVERSAL ->
+                    true;
                 default -> false;
               })) {
         throw new IllegalArgumentException("Invalid individual bank review action");
@@ -350,7 +399,8 @@ final class BankBaselineManifest {
     }
 
     Decision nextDecision() {
-      return new Decision(kind, null, List.of(), rentalAssetId, fundingPurpose);
+      return new Decision(
+          kind, null, List.of(), rentalAssetId, fundingPurpose, null, estimateCoverageAccountId);
     }
 
     boolean changesDecision(Decision current) {
