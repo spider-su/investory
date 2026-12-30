@@ -21,6 +21,7 @@ import com.smartbox.investory.app.bank.BankBaselineManifest.Booking;
 import com.smartbox.investory.app.bank.BankBaselineManifest.Compensation;
 import com.smartbox.investory.app.bank.BankBaselineManifest.Manifest;
 import com.smartbox.investory.integrations.bank.BankStatementLedger;
+import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
@@ -465,6 +466,152 @@ class AnnualBankReviewHistoricalFxIT {
   }
 
   @Test
+  void manifestCardTopUpEstimateIsSuppressedByCoverageOrDestinationBookings() throws Exception {
+    var day = LocalDate.of(2088, 1, 8);
+    String checksum = "9a".repeat(32);
+    long category =
+        jdbc.queryForObject(
+            "INSERT INTO investory.spending_category (portfolio_id, name) VALUES (1, 'Synthetic groceries and restaurants') RETURNING id",
+            Long.class);
+    long source = ledger.registerAccount(1, "synthetic-card-topup-source", "PLN");
+    long destination = ledger.registerAccount(1, "synthetic-card-topup-destination", "PLN");
+    long unrelated = ledger.registerAccount(1, "synthetic-card-topup-unrelated", "PLN");
+    long statement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 100, 59, 3, true) RETURNING id
+            """,
+            Long.class,
+            source,
+            checksum,
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, title,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -20, 80),
+               (?, 2, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Other merchant', -10, 70),
+               (?, 3, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -11, 59)
+        """,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day,
+        statement,
+        day,
+        day);
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    String payload =
+        """
+        {"id":"synthetic-card-top-up", "reviewActions":[
+          {"id":"top-up", "evidence":"Owner-confirmed household spending allocation.", "supersede":false,
+           "booking":{"statementSha256":"%s","account":"synthetic-card-topup-source",
+             "ordinal":%d,"bookingDate":"%s","signedAmount":%d,"currency":"PLN"},
+           "kind":"ESTIMATED_ALLOCATION","estimateCoverageAccountId":%d,
+           "assignment":{"categoryId":%d,"treatment":"RECURRING"}}
+        ]}
+        """;
+    for (long invalidAnchor : List.of(source, unrelated, Long.MAX_VALUE)) {
+      mvc.perform(
+              post(base + "dry-run")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(payload.formatted(checksum, 1, day, -20, invalidAnchor, category)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.reconciliation.conflicts").isNotEmpty());
+    }
+    ledger.configureAccount(
+        1, destination, "Synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload.formatted(checksum, 2, day, -10, destination, category)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.reconciliation.conflicts").isNotEmpty());
+    var manifest =
+        json.readValue(
+            payload.formatted(checksum, 1, day, -20, destination, category), Manifest.class);
+    applyManifest(base, manifest);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT counterparty_account FROM investory.bank_ledger_transaction WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isNull();
+    String csv = "/portfolios/1/annual-bank-review/2088/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,20,")));
+
+    jdbc.update(
+        """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 10, 10, 0, true)
+            """,
+        destination,
+        "9b".repeat(32),
+        day,
+        day);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,0,")));
+
+    ledger.configureAccount(
+        1, unrelated, "Second synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
+    applyManifest(
+        base,
+        json.readValue(
+            payload
+                .formatted(checksum, 3, day, -11, unrelated, category)
+                .replace("synthetic-card-top-up", "synthetic-card-top-up-bookings"),
+            Manifest.class));
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,11,")));
+    long destinationStatement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 10, 3, 1, false) RETURNING id
+            """,
+            Long.class,
+            unrelated,
+            "9c".repeat(32),
+            day,
+            day);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3)
+        """,
+        destinationStatement,
+        day,
+        day);
+    jdbc.update(
+        "INSERT INTO investory.bank_review_decision (statement_id, source_ordinal, kind) VALUES (?, 1, 'SPENDING')",
+        destinationStatement);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,")));
+  }
+
+  @Test
   void manifestConfirmsAndExplicitlyReplacesWithdrawalEstimate() throws Exception {
     var day = LocalDate.of(2083, 1, 8);
     String checksum = "e".repeat(64);
@@ -535,7 +682,7 @@ class AnnualBankReviewHistoricalFxIT {
                 .content(json.writeValueAsString(noCategory)))
         .andExpect(status().isOk())
         .andExpect(
-            jsonPath("$.reconciliation.conflicts[0]").value(containsString("recurring category")));
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("annual-extra category")));
     var confirmation =
         new Manifest(
             "synthetic-withdrawal-v1",
@@ -554,6 +701,55 @@ class AnnualBankReviewHistoricalFxIT {
                     "fee", "Separate ATM fee", false, fee, Kind.SPENDING, assignment, null)));
     applyManifest(base, confirmation);
     String csv = "/portfolios/1/annual-bank-review/2083/totals.csv";
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));
+    var uncategorizedExtra =
+        new Manifest(
+            "synthetic-withdrawal-extra-uncategorized",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed annual extra treatment",
+                    true,
+                    principal,
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        null, BankSpendingReview.Treatment.ANNUAL_EXTRA),
+                    null)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(uncategorizedExtra)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]").value(containsString("confirmed recurring")));
+    var extra =
+        new Manifest(
+            "synthetic-withdrawal-extra",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "principal",
+                    "Confirmed annual extra treatment",
+                    true,
+                    principal,
+                    null,
+                    new BankBaselineManifest.BudgetAssignment(
+                        category, BankSpendingReview.Treatment.ANNUAL_EXTRA),
+                    null)));
+    applyManifest(base, extra);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",
+                String.class,
+                statement))
+        .isEqualTo("ANNUAL_EXTRA");
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("2083,PLN,-177,0,2,175,")));

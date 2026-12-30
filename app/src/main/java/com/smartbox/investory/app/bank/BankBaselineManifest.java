@@ -317,7 +317,8 @@ final class BankBaselineManifest {
       BudgetAssignment assignment,
       Normalization normalization,
       Long rentalAssetId,
-      FundingPurpose fundingPurpose) {
+      FundingPurpose fundingPurpose,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId) {
     ReviewAction(
         String id,
         String evidence,
@@ -326,7 +327,30 @@ final class BankBaselineManifest {
         Kind kind,
         BudgetAssignment assignment,
         Normalization normalization) {
-      this(id, evidence, supersede, booking, kind, assignment, normalization, null, null);
+      this(id, evidence, supersede, booking, kind, assignment, normalization, null, null, null);
+    }
+
+    ReviewAction(
+        String id,
+        String evidence,
+        boolean supersede,
+        Booking booking,
+        Kind kind,
+        BudgetAssignment assignment,
+        Normalization normalization,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose) {
+      this(
+          id,
+          evidence,
+          supersede,
+          booking,
+          kind,
+          assignment,
+          normalization,
+          rentalAssetId,
+          fundingPurpose,
+          null);
     }
 
     ReviewAction {
@@ -339,6 +363,12 @@ final class BankBaselineManifest {
           || (kind != null && kind.rental()) != (rentalAssetId != null)
           || (rentalAssetId != null && rentalAssetId <= 0)
           || (kind == Kind.BUSINESS_FUNDING) != (fundingPurpose != null)
+          || (estimateCoverageAccountId != null
+              && (kind != Kind.ESTIMATED_ALLOCATION
+                  || estimateCoverageAccountId <= 0
+                  || assignment == null
+                  || assignment.categoryId() == null
+                  || assignment.treatment() != BankSpendingReview.Treatment.RECURRING))
           || (kind == null && assignment == null && normalization == null)
           || (kind != null
               && switch (kind) {
@@ -350,7 +380,8 @@ final class BankBaselineManifest {
     }
 
     Decision nextDecision() {
-      return new Decision(kind, null, List.of(), rentalAssetId, fundingPurpose);
+      return new Decision(
+          kind, null, List.of(), rentalAssetId, fundingPurpose, null, estimateCoverageAccountId);
     }
 
     boolean changesDecision(Decision current) {

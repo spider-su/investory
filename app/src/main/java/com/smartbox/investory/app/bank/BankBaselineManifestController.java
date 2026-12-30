@@ -412,6 +412,29 @@ public class BankBaselineManifestController {
     }
   }
 
+  private static boolean validCardEstimate(
+      BankStatementLedger.LedgerTransaction row,
+      long destinationId,
+      List<BankStatementLedger.Account> accounts) {
+    if (row == null || row.accountId() == destinationId) return false;
+    var booking = row.transaction();
+    return booking.amount().signum() < 0
+        && booking.counterpartyAccount() == null
+        && row.rawCounterpartyAccount() == null
+        && row.title() != null
+        && "Revolut".equalsIgnoreCase(row.title().strip())
+        && booking.remittanceInformation() != null
+        && "ZAKUP PRZY U\u017bYCIU KARTY".equalsIgnoreCase(booking.remittanceInformation().strip())
+        && accounts.stream()
+            .anyMatch(
+                account -> account.id() == row.accountId() && BankReviewEvidence.owned(account))
+        && accounts.stream()
+            .anyMatch(
+                account ->
+                    account.id() == destinationId
+                        && BankReviewEvidence.householdEstimateDestination(account));
+  }
+
   private List<ReviewChange> reconcileReviews(
       long portfolioId,
       Manifest manifest,
@@ -493,6 +516,18 @@ public class BankBaselineManifestController {
                     row -> new EntryId(row.statementId(), row.sourceOrdinal()),
                     row -> row.transaction().bookingDate().getYear()));
     var accounts = ledger.accounts(portfolioId);
+    var anchoredIds =
+        changes.stream()
+            .filter(change -> change.proposed().estimateCoverageAccountId() != null)
+            .map(change -> change.before().current().id())
+            .collect(Collectors.toSet());
+    var anchoredRows =
+        rows.stream()
+            .filter(
+                row -> anchoredIds.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+            .collect(
+                Collectors.toMap(
+                    row -> new EntryId(row.statementId(), row.sourceOrdinal()), row -> row));
     var years =
         changes.stream()
             .collect(
@@ -513,6 +548,14 @@ public class BankBaselineManifestController {
         var id = change.before().current().id();
         String prefix = action.id() + ": ";
         var nextKind = nextKinds.get(id);
+        if (action.estimateCoverageAccountId() != null
+            && !validCardEstimate(
+                anchoredRows.get(id), action.estimateCoverageAccountId(), accounts)) {
+          conflicts.add(
+              prefix
+                  + "card estimate requires an outgoing Revolut card booking without a "
+                  + "recorded counterparty and a distinct owned everyday-spending destination");
+        }
         if (action.kind() != null
             && (action.kind() != nextKind || previousKinds.get(id) == Kind.OWNED_TRANSFER)) {
           conflicts.add(prefix + "booking does not qualify for the requested classification");
@@ -526,13 +569,21 @@ public class BankBaselineManifestController {
         if (nextKind == Kind.ESTIMATED_WITHDRAWAL) {
           var priorAssignment = change.before().current().assignment();
           var proposed = action.assignment();
-          if (proposed == null
-              ? priorAssignment == null
-                  || !priorAssignment.complete()
-                  || priorAssignment.treatment() != BankSpendingReview.Treatment.RECURRING
-              : proposed.categoryId() == null
-                  || proposed.treatment() != BankSpendingReview.Treatment.RECURRING) {
-            conflicts.add(prefix + "withdrawal estimate requires a confirmed recurring category");
+          var category =
+              proposed != null
+                  ? proposed.categoryId()
+                  : priorAssignment == null ? null : priorAssignment.categoryId();
+          var treatment =
+              proposed != null
+                  ? proposed.treatment()
+                  : priorAssignment == null ? null : priorAssignment.treatment();
+          if (category == null
+              || !categories.contains(category)
+              || (treatment != BankSpendingReview.Treatment.RECURRING
+                  && treatment != BankSpendingReview.Treatment.ANNUAL_EXTRA)) {
+            conflicts.add(
+                prefix
+                    + "withdrawal estimate requires a confirmed recurring or annual-extra category");
           }
         }
         if (previousKinds.get(id) == Kind.ESTIMATED_WITHDRAWAL

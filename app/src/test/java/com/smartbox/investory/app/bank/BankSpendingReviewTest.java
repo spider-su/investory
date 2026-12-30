@@ -298,6 +298,39 @@ class BankSpendingReviewTest {
   }
 
   @Test
+  void annualExtraWithdrawalIsOnlyAnEstimateInAnnualExtras() {
+    var withdrawal = entry(1, "PLN", "-120");
+    var report =
+        AnnualBankCashFlows.review(
+            2030,
+            List.of(withdrawal),
+            Map.of(withdrawal.id(), new Decision(Kind.ESTIMATED_WITHDRAWAL, null)));
+    var from = LocalDate.of(2030, 1, 1);
+    var result =
+        BankSpendingReview.monitor(
+            new SpendingBudget("Budget", List.of(), new BigDecimal("200"), BigDecimal.ZERO),
+            report,
+            Map.of(withdrawal.id(), new Assignment(10L, ANNUAL_EXTRA, null)),
+            Map.of(10L, "Annual household extra"),
+            from,
+            from.plusYears(1).minusDays(1),
+            12,
+            true,
+            true,
+            Entry::amount);
+    assertThat(result.rows())
+        .filteredOn(row -> "ANNUAL_EXTRA".equals(row.drillDownBucket()))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.actual()).isZero();
+              assertThat(row.estimated()).isEqualByComparingTo("120");
+              assertThat(row.variance()).isEqualByComparingTo("-200");
+            });
+    assertThat(result.grossActual()).isZero();
+  }
+
+  @Test
   void replacingWithdrawalEstimateWithCashDetailCountsOnlyTheDetailAndSeparateFee() {
     var withdrawal = entry(1, "PLN", "-120");
     var fee = entry(2, "PLN", "-3");

@@ -275,17 +275,50 @@ creating a second budget.
 Individual actions cannot replace one leg of a confirmed compensation, invalidate a linked
 adjustment, or change an automatic match on an unlisted booking.
 
+For an owner-confirmed Revolut card top-up without a bank-recorded counterparty account, use an
+individual `reviewActions` item with `kind: ESTIMATED_ALLOCATION` and
+`estimateCoverageAccountId` set to the verified Revolut destination's registered **ledger account
+ID**. Verify the destination with the owner and confirm it is a separate account in the same
+portfolio with role `EVERYDAY_SPENDING`; the source must be owned by that portfolio. The original
+booking must be a debit, have no raw or normalized counterparty account, and have exact statement
+title `Revolut` and operation `ZAKUP PRZY UŻYCIU KARTY` (case-insensitive, trimmed). The title never
+triggers automatic classification. The anchor belongs to the audited decision only, not the
+booking or reciprocal transfer matcher. Without an anchor, the existing exact-account estimate path
+is unchanged.
+
+For the two outstanding 2025 bookings, send a new manifest ID and two unique action IDs. Verify
+each booking against the private mBank source before filling its `account`, `statementSha256`,
+`ordinal`, `bookingDate`, `signedAmount`, and `currency`. Set each action's `evidence` to
+`Owner-confirmed household spending allocation.` and `assignment` to the portfolio's existing
+`Grocery and restaurants` `categoryId` and `treatment: RECURRING`. Do not resubmit the 176
+exact-account rows. Review any prior decisions or assignments before using `supersede`; stop if
+the source evidence, category, or destination cannot be verified. Send `supersede: false` unless
+an intentional replacement was reviewed. An authorized operator must
+run `/dry-run`, check that exactly two expected estimates appear with no conflicts, then send the
+identical `manifest` and returned `previewSha256` to `/apply`. Do not relax the guard or edit
+bookings if the preview conflicts. A separate statement is not needed for estimation: any
+verified statement coverage or any booked row on the anchor account in the booking year blocks
+new estimates and suppresses existing ones. When destination evidence arrives, review the top-ups
+as cash movements and classify merchant bookings from their own evidence; the anchor itself does
+not match or reconcile transfer legs. Estimates are not observed merchant spending.
+
 `RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
 A confirmed refund linked to rental costs reduces operating costs on the refund's booking date.
 Its originals must belong to the same holding; it is neither rent received nor a household refund.
 `BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
 Only the first two purposes contribute to the booked household funding balance. Use
-`ESTIMATED_WITHDRAWAL` with an existing `RECURRING` spending category and explicit confirmation
-in `reviewActions` for an ATM principal estimated to fund household spending. It stays out of
-booked spending, variance, and Planning approval; classify any separately booked fee normally.
+`ESTIMATED_WITHDRAWAL` with an existing portfolio category, `RECURRING` or `ANNUAL_EXTRA` treatment,
+and explicit confirmation in `reviewActions` for an ATM principal estimated to fund household
+spending. `ANNUAL_EXTRA` here requires a category and appears only as an Annual Costs estimate.
+It stays out of booked spending, variance, and Planning approval; classify any separately booked
+fee normally. To move the 18 existing owner-confirmed 2024 ATM estimates, verify the 18 immutable
+bookings reconcile to the owner-confirmed PLN debit total. Send assignment-only `reviewActions` with the verified category,
+`treatment: ANNUAL_EXTRA`, explicit owner evidence, and `supersede: true` to replace their existing
+assignments. Use `/dry-run` then `/apply` with the matching fingerprint; do not include 2026 or
+alter the withdrawal classifications.
 When itemized cash evidence is imported, use one audited manifest to supersede the principal
 with `CASH_WITHDRAWAL` (cash movement only) and classify the itemized bookings. The manifest
-clears the principal's recurring assignment, with its previous value retained in the audit.
+clears the principal's spending assignment, with its previous value retained in the audit.
 The estimate disappears rather than being added to the itemized actuals. Amount or date
 similarity alone never establishes coverage.
 

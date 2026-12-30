@@ -4475,8 +4475,10 @@ CREATE TABLE investory.bank_review_decision (
     rental_asset_id bigint,
     funding_purpose character varying(16),
     spending_rule_id bigint,
+    estimate_coverage_account_id bigint,
     CONSTRAINT bank_review_business_funding_check CHECK (((((kind)::text = 'BUSINESS_FUNDING'::text) = (funding_purpose IS NOT NULL)) AND ((funding_purpose IS NULL) OR ((funding_purpose)::text = ANY ((ARRAY['RECURRING'::character varying, 'ANNUAL_EXTRA'::character varying, 'CAPITAL'::character varying, 'UNKNOWN'::character varying])::text[]))))),
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY (ARRAY[('REFUND'::character varying)::text, ('REIMBURSEMENT'::character varying)::text, ('REVERSAL'::character varying)::text])) = (related_statement_id IS NOT NULL))),
+    CONSTRAINT bank_review_estimate_coverage_account_check CHECK (((estimate_coverage_account_id IS NULL) OR ((kind)::text = 'ESTIMATED_ALLOCATION'::text))),
     CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying, 'COMPENSATION'::character varying, 'RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying, 'BUSINESS_FUNDING'::character varying, 'CASH_WITHDRAWAL'::character varying, 'ESTIMATED_WITHDRAWAL'::character varying])::text[]))),
     CONSTRAINT bank_review_rental_asset_check CHECK ((((kind)::text = ANY ((ARRAY['RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying])::text[])) = (rental_asset_id IS NOT NULL)))
 );
@@ -10367,7 +10369,7 @@ COPY investory.bank_review_annual_travel_estimate (portfolio_id, estimate_year, 
 -- Data for Name: bank_review_decision; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal, rental_asset_id, funding_purpose, spending_rule_id) FROM stdin;
+COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal, rental_asset_id, funding_purpose, spending_rule_id, estimate_coverage_account_id) FROM stdin;
 \.
 
 
@@ -13478,6 +13480,14 @@ ALTER TABLE ONLY investory.bank_review_annual_travel_estimate
 
 ALTER TABLE ONLY investory.bank_review_annual_travel_estimate
     ADD CONSTRAINT bank_review_annual_travel_estimate_source_account_id_fkey FOREIGN KEY (source_account_id) REFERENCES investory.bank_ledger_account(id);
+
+
+--
+-- Name: bank_review_decision bank_review_decision_estimate_coverage_account_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_estimate_coverage_account_id_fkey FOREIGN KEY (estimate_coverage_account_id) REFERENCES investory.bank_ledger_account(id);
 
 
 --

@@ -1,5 +1,6 @@
 package com.smartbox.investory.profile.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -47,6 +48,24 @@ public final class AnnualBankCashFlows {
       Set<String> ownedAccountsWithoutCoverage,
       Set<String> nonOwnedAccounts,
       Set<String> investmentAccounts) {
+    return review(
+        year,
+        source,
+        decisions,
+        ownedAccountsWithoutCoverage,
+        nonOwnedAccounts,
+        investmentAccounts,
+        Set.of());
+  }
+
+  public static Report review(
+      int year,
+      Collection<Entry> source,
+      Map<EntryId, Decision> decisions,
+      Set<String> ownedAccountsWithoutCoverage,
+      Set<String> nonOwnedAccounts,
+      Set<String> investmentAccounts,
+      Set<Long> uncoveredEstimateAccountIds) {
     var rows = source.stream().sorted(BOOKING_ORDER).toList();
     Map<EntryId, Entry> byId =
         rows.stream().collect(Collectors.toUnmodifiableMap(Entry::id, Function.identity()));
@@ -62,6 +81,15 @@ public final class AnnualBankCashFlows {
             .collect(Collectors.toSet());
     var automaticKinds = new HashMap<EntryId, Kind>();
     for (var entry : rows) {
+      var decision = decisions.get(entry.id());
+      if (decision != null
+          && decision.estimateCoverageAccountId() != null
+          && entry.counterpartyAccount() == null
+          && entry.amount().signum() < 0
+          && !nonOwnedAccounts.contains(entry.account())
+          && uncoveredEstimateAccountIds.contains(decision.estimateCoverageAccountId())) {
+        automaticKinds.put(entry.id(), Kind.ESTIMATED_ALLOCATION);
+      }
       if (!eligibleTransfer(entry, decisions, nonOwnedAccounts)) continue;
       var matches = matches(entry, transferCandidates);
       if (matches.size() == 1 && matches(matches.getFirst(), transferCandidates).size() == 1) {
@@ -69,8 +97,9 @@ public final class AnnualBankCashFlows {
       } else if (entry.amount().signum() < 0
           && investmentAccounts.contains(entry.counterpartyAccount())) {
         automaticKinds.put(entry.id(), Kind.INVESTMENT_FUNDING);
-      } else if (decisions.containsKey(entry.id())
-          && decisions.get(entry.id()).kind() == Kind.ESTIMATED_ALLOCATION
+      } else if (decision != null
+          && decision.kind() == Kind.ESTIMATED_ALLOCATION
+          && decision.estimateCoverageAccountId() == null
           && matches.isEmpty()
           && ownedAccountsWithoutCoverage.contains(entry.counterpartyAccount())
           && !accountsWithBookings.contains(entry.counterpartyAccount())) {
@@ -293,9 +322,25 @@ public final class AnnualBankCashFlows {
       List<Allocation> allocations,
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
-      Long spendingRuleId) {
+      Long spendingRuleId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
+      if (estimateCoverageAccountId != null
+          && (kind != Kind.ESTIMATED_ALLOCATION || estimateCoverageAccountId <= 0)) {
+        throw new IllegalArgumentException(
+            "Estimate coverage account requires an allocation estimate");
+      }
+    }
+
+    public Decision(
+        Kind kind,
+        EntryId related,
+        List<Allocation> allocations,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose,
+        Long spendingRuleId) {
+      this(kind, related, allocations, rentalAssetId, fundingPurpose, spendingRuleId, null);
     }
 
     public Decision(Kind kind, EntryId related) {
