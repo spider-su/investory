@@ -51,7 +51,7 @@
       </th:block>
       <div th:if="${!noSavedPlan and !compare and !history}">
         <p class="d-flex flex-wrap gap-3">
-          <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId})} + '#bank-planning-title'">Review the bank spending baseline</a>
+          <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${selectedYear},planId=${selectedPlanId},selectedScenario=${selectedScenario})} + '#bank-workflow-status'">Review bank import and classification status</a>
         </p>
         <section class="iv-annual-costs__distribution" aria-label="Monthly cost distribution">
           <div class="iv-annual-costs__donut" role="img" th:attr="aria-label=${'Monthly costs distribution, total ' + format.compactMoney(distributionTotal)}" th:style="'background: ' + ${distributionGradient}">

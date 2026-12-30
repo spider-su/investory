@@ -21,17 +21,18 @@
   <p th:if="${comparison == null}" class="alert alert-info">No saved Annual Costs breakdown for this plan and year. Open the Budget tab to set it up.</p>
   <div th:if="${comparison != null}" th:with="from=${comparisonPeriod.from},through=${comparisonDrillDownThrough},y=${selectedYear}">
     <p class="text-secondary mb-2" th:text="|${from} to ${comparisonPeriod.through} · ${planningDisplayCurrency}|"></p>
-    <aside class="iv-cost-evidence mb-3" aria-label="Data completeness">
-      <strong th:text="${summary.complete ? 'Complete comparison' : 'Incomplete comparison'}"></strong>
+    <aside class="iv-cost-evidence mb-3" aria-label="Data completeness"
+           th:with="provisional=${comparisonPeriod.observationThrough().isBefore(comparisonPeriod.through)}">
+      <strong th:text="${summary.complete ? 'Complete comparison' : provisional ? 'Provisional comparison' : 'Incomplete comparison'}"></strong>
       <p class="mb-1" th:if="${comparison.expectedAccounts == 0 or comparison.expectedAccounts != comparison.fullyCoveredAccounts}">Statement coverage is incomplete. Actuals reflect available evidence only.</p>
       <p class="mb-1">
         <a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${y},planId=${selectedPlanId},selectedScenario=${selectedScenario})}"
            th:text="|${comparison.fullyCoveredAccounts} of ${comparison.expectedAccounts} expected accounts verified|"></a>
-        <span th:if="${comparison.verifiedFrom != null}" th:text="| · Statements ${comparison.verifiedFrom} to ${comparison.verifiedThrough}|"></span>
+        <span th:if="${comparison.verifiedFrom != null}" th:text="| · Verified statements: ${comparison.verifiedFrom} to ${comparison.verifiedThrough}|"></span>
       </p>
       <p class="mb-1" th:if="${!comparison.hasObservations}">No observed spending data for this period.</p>
-      <p class="mb-1" th:if="${comparison.hasObservations and comparisonPeriod.observationThrough().isBefore(comparisonPeriod.through)}"
-         th:text="|Actuals through ${comparisonPeriod.observationThrough()}; the plan covers the entire selected period.|"></p>
+      <p class="mb-1" th:if="${!comparisonPeriod.observationThrough().isBefore(comparisonPeriod.from)}"
+         th:text="|Comparison cutoff: ${comparisonPeriod.observationThrough()}${provisional ? '; the plan still covers the entire selected period.' : '.'}|"></p>
       <div class="d-flex flex-wrap gap-3">
         <span><a th:href="@{/portfolios/{id}/annual-bank-review/{y}(id=${portfolioId},y=${y},planId=${selectedPlanId},selectedScenario=${selectedScenario},normalized=true,scope='NEEDS_CLASSIFICATION',from=${from},through=${through})} + '#bank-transaction-review'"
                  th:text="|${comparison.unclassifiedCount} unclassified|"></a>

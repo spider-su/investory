@@ -91,14 +91,6 @@ final class BankBaselineManifest {
           conflicts.add(prefix + "booking belongs to more than one group leg");
         if (current.decision() != null && current.decision().kind() == Kind.COMPENSATION) {
           conflicts.add(prefix + "booking already belongs to a confirmed compensation group");
-        } else if ((current.decision() != null
-                || current.assignment() != null
-                || current.exclusion() != null)
-            && !group.supersede()) {
-          conflicts.add(
-              prefix
-                  + "existing review; explicit supersession required for booking "
-                  + booking.ordinal());
         }
         if (originals.contains(current.id())
             || current.decision() != null && current.decision().originals().findAny().isPresent()) {
@@ -107,6 +99,28 @@ final class BankBaselineManifest {
         if (current.decision() != null && current.decision().kind() == Kind.ESTIMATED_WITHDRAWAL) {
           conflicts.add(
               prefix + "replace the withdrawal estimate through an individual review action");
+        }
+      }
+      boolean fullyExcluded =
+          before.size() == group.bookings().size()
+              && before.stream()
+                  .map(BookingChange::current)
+                  .allMatch(
+                      current ->
+                          current.exclusion() != null
+                              && current.decision() == null
+                              && current.assignment() == null);
+      if (!group.supersede() && !fullyExcluded) {
+        for (var leg : before) {
+          var current = leg.current();
+          if (current.decision() != null
+              || current.assignment() != null
+              || current.exclusion() != null) {
+            conflicts.add(
+                prefix
+                    + "existing review; explicit supersession required for booking "
+                    + leg.booking().ordinal());
+          }
         }
       }
       if (signedTotal.signum() != 0

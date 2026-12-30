@@ -70,6 +70,41 @@ class UiPageSmokeIT extends FastDatabaseTest {
     if (playwright != null) playwright.close();
   }
 
+  private static void openBankAdvanced(Page page) {
+    var details = page.locator("#bank-advanced");
+    if (details.getAttribute("open") == null) details.locator(":scope > summary").click();
+  }
+
+  private void captureBankReview(Page page, String suffix) throws IOException {
+    var label = System.getProperty("bank.review.screenshots");
+    if (label == null) return;
+    var directory = Path.of("target", "ui-test-results", "bank-review-" + label + suffix);
+    Files.createDirectories(directory);
+    try {
+      for (var viewport : List.of(new int[] {1440, 900}, new int[] {390, 844})) {
+        page.setViewportSize(viewport[0], viewport[1]);
+        for (var theme : List.of("light", "dark")) {
+          page.evaluate("(theme) => localStorage.setItem('investory.theme', theme)", theme);
+          page.reload();
+          PlaywrightAssertions.assertThat(page.locator("html")).hasAttribute("data-theme", theme);
+          if ("after".equals(label)) {
+            assertThat(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                .as("bank review fits viewport %d in %s mode", viewport[0], theme)
+                .isEqualTo(true);
+          }
+          page.screenshot(
+              new Page.ScreenshotOptions()
+                  .setFullPage(true)
+                  .setPath(directory.resolve(viewport[0] + "-" + theme + ".png")));
+        }
+      }
+    } finally {
+      page.setViewportSize(1440, 900);
+      page.evaluate("localStorage.removeItem('investory.theme')");
+      page.reload();
+    }
+  }
+
   @Test
   void importsAndClassifiesBankStatementThroughCsrfProtectedForms() throws IOException {
     String reviewUrl = baseUrl() + "/portfolios/2/annual-bank-review/2025";
@@ -78,10 +113,21 @@ class UiPageSmokeIT extends FastDatabaseTest {
       assertThat(page.navigate(reviewUrl).status()).isEqualTo(200);
       PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
           .isVisible();
+      if ("before".equals(System.getProperty("bank.review.screenshots"))) {
+        PlaywrightAssertions.assertThat(page.locator("#bank-import-title"))
+            .hasText("Import mBank statement");
+        captureBankReview(page, "");
+        return;
+      }
+      captureBankReview(page, "");
+      PlaywrightAssertions.assertThat(page.locator("#bank-funding-title")).isHidden();
+      PlaywrightAssertions.assertThat(page.locator("#bank-workflow-status"))
+          .containsText("No verified statements");
       var upload = page.locator("#bank-import form[action$='/statements']");
       var accountOptions = upload.locator("select[name='accountId'] option[value]:not([value=''])");
       var existingAccounts =
           accountOptions.all().stream().map(option -> option.getAttribute("value")).toList();
+      openBankAdvanced(page);
       page.getByText("Register an account or transfer destination").click();
       var registration = page.locator("form[action$='/accounts']");
       registration.locator("input[name='account']").fill("00000000000000000000000000");
@@ -97,7 +143,6 @@ class UiPageSmokeIT extends FastDatabaseTest {
               .filter(account -> !existingAccounts.contains(account))
               .toList();
       assertThat(newAccounts).hasSize(1);
-      upload.locator("select[name='accountId']").selectOption(newAccounts.getFirst());
       upload
           .locator("input[name='file']")
           .setInputFiles(
@@ -119,6 +164,11 @@ class UiPageSmokeIT extends FastDatabaseTest {
               #Saldo ko\u0144cowe;45,00
               """
                       .getBytes(Charset.forName("windows-1250"))));
+      upload.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Preview")).click();
+      PlaywrightAssertions.assertThat(page.locator("#bank-statement-preview"))
+          .containsText("1 new bookings, 0 duplicate bookings");
+      PlaywrightAssertions.assertThat(page.getByText("No transactions booked this year."))
+          .isVisible();
       Response imported =
           page.waitForResponse(
               response ->
@@ -134,9 +184,10 @@ class UiPageSmokeIT extends FastDatabaseTest {
                   "1 new bookings, 0 duplicate bookings.",
                   new Page.GetByTextOptions().setExact(false)))
           .isVisible();
-      PlaywrightAssertions.assertThat(
-              page.getByText("31 of 365 days", new Page.GetByTextOptions().setExact(false)))
-          .isVisible();
+      PlaywrightAssertions.assertThat(page.locator("#bank-workflow-status"))
+          .containsText("31 of 365 days");
+      captureBankReview(page, "-populated");
+      openBankAdvanced(page);
       page.locator("#bank-planning-title").click();
       PlaywrightAssertions.assertThat(page.getByText("Incomplete statement coverage")).isVisible();
       var booked = page.locator("#bank-transaction-review tbody");
@@ -171,6 +222,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(page.locator("#bank-selection-count"))
           .containsText("1 selected");
       bulk.locator("select[name='classification']").selectOption("INCOME");
+      PlaywrightAssertions.assertThat(page.locator("#bank-classification-rental")).isHidden();
+      PlaywrightAssertions.assertThat(page.locator("#bank-spending-category")).isHidden();
       bulk.getByRole(
               AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Apply to selected rows"))
           .click();
@@ -181,6 +234,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .isVisible();
       PlaywrightAssertions.assertThat(page.locator("#bank-filter-description"))
           .hasValue("synthetic");
+      openBankAdvanced(page);
+      page.locator("#bank-spending-rules-title").click();
       page.locator("#new-spending-category").fill("Synthetic personal costs");
       page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add category")).click();
       scopes.getByText("All 1").click();
@@ -198,6 +253,8 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(booked).containsText("Annual extra");
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
 
+      openBankAdvanced(page);
+      page.locator("#bank-spending-rules-title").click();
       page.locator("#spending-rule-category")
           .selectOption(new SelectOption().setLabel("Synthetic personal costs"));
       page.locator("#spending-rule-title").fill("Future synthetic purchase");
@@ -334,6 +391,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
       page.setViewportSize(1440, 1000);
 
+      openBankAdvanced(page);
       page.locator("#bank-summary-title").click();
       var export = page.waitForDownload(() -> page.getByText("Export totals CSV").click());
       assertThat(Files.readString(export.path())).contains("2025,PLN,-5.00,0,5.00,0,0,true");
@@ -362,6 +420,7 @@ class UiPageSmokeIT extends FastDatabaseTest {
           .click();
       PlaywrightAssertions.assertThat(booked).containsText("One-off synthetic purchase");
       PlaywrightAssertions.assertThat(booked).containsText("SPENDING");
+      openBankAdvanced(page);
       page.locator("#bank-summary-title").click();
       var factualAfterExclusion =
           page.waitForDownload(() -> page.getByText("Export totals CSV").click());
@@ -394,6 +453,9 @@ class UiPageSmokeIT extends FastDatabaseTest {
       PlaywrightAssertions.assertThat(booked).not().containsText("One-off synthetic purchase");
       PlaywrightAssertions.assertThat(page.locator("#incomplete-approvals details").first())
           .containsText("One-off synthetic purchase");
+      openBankAdvanced(page);
+      var approvals = page.locator("#bank-approvals-title");
+      if (approvals.locator("..").getAttribute("open") == null) approvals.click();
       page.getByText("Open the linked Planning year").click();
       PlaywrightAssertions.assertThat(page.getByText("Only January is covered")).isVisible();
       PlaywrightAssertions.assertThat(

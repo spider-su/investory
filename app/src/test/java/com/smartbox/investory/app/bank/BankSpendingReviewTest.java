@@ -846,6 +846,79 @@ class BankSpendingReviewTest {
     assertThat(report.adjustmentOriginals()).containsEntry(refund.id(), purchase.id());
   }
 
+  @Test
+  void activeRuleGroupPreviewsProtectedRowsAndInvalidatesStaleConfirmation() {
+    var first = entry(1, "PLN", "-501");
+    var second = entry(2, "PLN", "-502");
+    var rows = List.of(retailBooking(first), retailBooking(second));
+    var rule = retailRule(12, "Allegro", ANNUAL_EXTRA, new BigDecimal("500"), null, true);
+    var confirmed = Map.of(second.id(), new Decision(Kind.EXCEPTIONAL, null));
+    var before =
+        BankSpendingReview.reviewActive(
+                1,
+                rows,
+                AnnualBankCashFlows.review(2030, List.of(first, second), Map.of()),
+                Map.of(),
+                Map.of(),
+                List.of(rule),
+                Set.of(),
+                Set.of(),
+                "")
+            .getFirst();
+    var after =
+        BankSpendingReview.reviewActive(
+                1,
+                rows,
+                AnnualBankCashFlows.review(2030, List.of(first, second), confirmed),
+                confirmed,
+                Map.of(),
+                List.of(rule),
+                Set.of(),
+                Set.of(),
+                "")
+            .getFirst();
+    assertThat(before.eligible()).containsExactly(first.id(), second.id());
+    assertThat(after.eligible()).containsExactly(first.id());
+    assertThat(after.rows())
+        .extracting(BankSpendingReview.ActiveRuleRow::status)
+        .containsExactly("Ready", "Protected owner decision or relationship");
+    assertThat(after.revision()).isNotEqualTo(before.revision());
+    assertThat(after.gross()).isEqualByComparingTo("501");
+  }
+
+  @Test
+  void treatmentOnlyRuleDoesNotProposeClassificationForUnknownBooking() {
+    var purchase = entry(1, "PLN", "-501");
+    var scoped = retailRule(12, "Allegro", ANNUAL_EXTRA, null, null, false);
+    var legacy =
+        new Rule(
+            scoped.id(),
+            scoped.categoryId(),
+            scoped.account(),
+            scoped.title(),
+            scoped.treatment(),
+            scoped.minimum(),
+            scoped.currency(),
+            scoped.conditions(),
+            null,
+            null,
+            null);
+    var group =
+        BankSpendingReview.reviewActive(
+                1,
+                List.of(retailBooking(purchase)),
+                AnnualBankCashFlows.review(2030, List.of(purchase), Map.of()),
+                Map.of(),
+                Map.of(),
+                List.of(legacy),
+                Set.of(),
+                Set.of(),
+                "")
+            .getFirst();
+    assertThat(group.eligible()).isEmpty();
+    assertThat(group.proposed().kind()).isNull();
+  }
+
   private static LedgerTransaction retailBooking(Entry entry) {
     var transaction =
         new ExternalBankTransaction(
