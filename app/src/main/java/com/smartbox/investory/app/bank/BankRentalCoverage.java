@@ -76,10 +76,18 @@ final class BankRentalCoverage {
 
   static boolean matches(
       Item item, Booking booking, Decision decision, BankSpendingReview.Assignment assignment) {
-    if (booking == null
-        || decision == null
-        || !item.currency().name().equals(booking.currency())
-        || !item.month().equals(booking.bookingDate().withDayOfMonth(1))) {
+    if (booking == null || decision == null || !item.currency().name().equals(booking.currency())) {
+      return false;
+    }
+    if (decision.kind() == Kind.MIXED_RENTAL_RECEIPT) {
+      var split = decision.rentalSplit();
+      return item.purpose() == Purpose.RECEIPT
+          && split.total().compareTo(booking.signedAmount()) == 0
+          && split.rentalPeriod() != null
+          && item.month().equals(split.rentalPeriod().atDay(1))
+          && Long.valueOf(item.holdingId()).equals(decision.rentalAssetId());
+    }
+    if (!item.month().equals(booking.bookingDate().withDayOfMonth(1))) {
       return false;
     }
     return switch (item.purpose()) {
@@ -101,6 +109,15 @@ final class BankRentalCoverage {
   }
 
   static List<Stored> read(JdbcTemplate jdbc, long portfolioId, int year) {
+    return read(jdbc, portfolioId, LocalDate.of(year, 1, 1), LocalDate.of(year + 1, 1, 1));
+  }
+
+  static List<Stored> readAll(JdbcTemplate jdbc, long portfolioId) {
+    return read(jdbc, portfolioId, LocalDate.of(1900, 1, 1), LocalDate.of(2201, 1, 1));
+  }
+
+  private static List<Stored> read(
+      JdbcTemplate jdbc, long portfolioId, LocalDate from, LocalDate throughExclusive) {
     return jdbc.query(
         """
         SELECT e.holding_id, e.cash_month, e.purpose, e.currency, e.amount, e.estimated, e.evidence,
@@ -141,8 +158,8 @@ final class BankRentalCoverage {
               bookingId);
         },
         portfolioId,
-        LocalDate.of(year, 1, 1),
-        LocalDate.of(year + 1, 1, 1));
+        from,
+        throughExclusive);
   }
 
   static void save(JdbcTemplate jdbc, long portfolioId, Stored proposed) {

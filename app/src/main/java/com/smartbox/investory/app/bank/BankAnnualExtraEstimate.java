@@ -4,17 +4,22 @@ import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransa
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 final class BankAnnualExtraEstimate {
   private BankAnnualExtraEstimate() {}
 
-  record Item(int year, long sourceAccountId, BigDecimal amount, String evidence) {
+  record Item(int year, Long sourceAccountId, BigDecimal amount, String evidence) {
+    Item(int year, long sourceAccountId, BigDecimal amount, String evidence) {
+      this(year, Long.valueOf(sourceAccountId), amount, evidence);
+    }
+
     Item {
       if (year < 1900
           || year > 2200
-          || sourceAccountId <= 0
+          || (sourceAccountId != null && sourceAccountId <= 0)
           || amount == null
           || amount.signum() <= 0
           || amount.scale() > 2
@@ -42,12 +47,13 @@ final class BankAnnualExtraEstimate {
       Item item, Map<Long, Integer> coverage, List<LedgerTransaction> ledgerRows) {
     return new Observation(
         item,
-        coverage.getOrDefault(item.sourceAccountId(), 0) > 0
-            || ledgerRows.stream()
-                .anyMatch(
-                    row ->
-                        row.accountId() == item.sourceAccountId()
-                            && row.transaction().bookingDate().getYear() == item.year()));
+        item.sourceAccountId() != null
+            && (coverage.getOrDefault(item.sourceAccountId(), 0) > 0
+                || ledgerRows.stream()
+                    .anyMatch(
+                        row ->
+                            Objects.equals(row.accountId(), item.sourceAccountId())
+                                && row.transaction().bookingDate().getYear() == item.year())));
   }
 
   static Optional<Observation> read(
@@ -61,14 +67,15 @@ final class BankAnnualExtraEstimate {
             """
             SELECT e.source_account_id, e.amount, e.evidence
             FROM investory.bank_review_annual_travel_estimate e
-            JOIN investory.bank_ledger_account a
+            LEFT JOIN investory.bank_ledger_account a
               ON a.id = e.source_account_id AND a.profile_id = e.portfolio_id
             WHERE e.portfolio_id = ? AND e.estimate_year = ?
+              AND (e.source_account_id IS NULL OR a.id IS NOT NULL)
             """,
             (rs, n) ->
                 new Item(
                     year,
-                    rs.getLong("source_account_id"),
+                    rs.getObject("source_account_id", Long.class),
                     rs.getBigDecimal("amount"),
                     rs.getString("evidence")),
             portfolioId,

@@ -16,6 +16,114 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class BankBaselineManifestTest {
+  @Test
+  void bareDayMonthNumbersDoNotEstablishMoney() {
+    var rent = new BigDecimal("12.01");
+    var costs = new BigDecimal("25.02");
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent periods 12.01 and 25.02", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent periods 12.01 + 25.02", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 12.01 PLN and costs 25.02 PLN", "PLN", rent, costs))
+        .isTrue();
+  }
+
+  @Test
+  void unpaddedDayMonthNumbersRequireCurrencyMarkers() {
+    var rent = new BigDecimal("12.10");
+    var costs = new BigDecimal("25.20");
+    assertThat(
+            List.of(
+                "Rent periods 12.1 and 25.2",
+                "Rent periods 12.1 + 25.2",
+                "Rent periods 12.1 + 25.2 PLN",
+                "Rent periods 12.1 PLN + 25.2"))
+        .allSatisfy(
+            title ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(title, "PLN", rent, costs))
+                    .as(title)
+                    .isFalse());
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 12.1 PLN + 25.2 PLN", "PLN", rent, costs))
+        .isTrue();
+  }
+
+  @Test
+  void itemizedCostsRequireTheLeadingClauseToNameRent() {
+    var rent = new BigDecimal("3800");
+    var costs = new BigDecimal("350");
+    assertThat(List.of("Security deposit", "Rent security deposit", "Gift"))
+        .allSatisfy(
+            label ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(
+                            label + " + 100 PLN electricity + 250 PLN notary", "PLN", rent, costs))
+                    .as(label)
+                    .isFalse());
+  }
+
+  @Test
+  void mixedTitleCanListCurrencyMarkedCostComponentsWithResidualRent() {
+    var rent = new BigDecimal("3800");
+    var costs = new BigDecimal("350");
+    assertThat(List.of("PAYMENT FOR THE APARTMENT", "Rent", "Czynsz"))
+        .allSatisfy(
+            label ->
+                assertThat(
+                        BankBaselineManifestController.titleStatesSplit(
+                            label + " + 100ZL PR\u0104D + 250ZL NOTARIUSZ", "PLN", rent, costs))
+                    .as(label)
+                    .isTrue());
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + invoice 100 + fee reference 250", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + 175ZL electricity + 175 PLN ELECTRICITY",
+                "PLN",
+                rent,
+                costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary + 20ZL water",
+                "PLN",
+                rent,
+                costs))
+        .isFalse();
+  }
+
+  @Test
+  void mixedTitleRequiresMonetaryEvidenceRatherThanDatesOrInvoiceNumbers() {
+    var rent = new BigDecimal("2025");
+    var costs = new BigDecimal("125");
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent for 2025-02, utility invoice 125", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 2025 PLN, utility 125 PLN", "PLN", rent, costs))
+        .isTrue();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent and utility: 2025 + 125", "PLN", rent, costs))
+        .isTrue();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 2 025,00; utility -125,00", "PLN", rent, costs))
+        .isFalse();
+  }
+
   private static final Booking OUT_1 = booking(1, "2031-01-31", "-400", "PLN");
   private static final Booking OUT_2 = booking(2, "2031-02-02", "-9", "PLN");
   private static final Booking IN = booking(3, "2031-02-05", "409", "PLN");

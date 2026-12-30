@@ -348,7 +348,19 @@ public class AnnualBankReviewController {
     }
     if (fundingBudget != null
         || !rentalOptions.isEmpty()
-        || report.bookings().stream().anyMatch(row -> row.kind() == Kind.BUSINESS_FUNDING)) {
+        || report.bookings().stream()
+            .anyMatch(
+                row ->
+                    switch (row.kind()) {
+                      case BUSINESS_FUNDING,
+                          RENTAL_RECEIPT,
+                          RENTAL_COST,
+                          RENTAL_REFUND,
+                          RENTAL_REIMBURSEMENT,
+                          MIXED_RENTAL_RECEIPT ->
+                          true;
+                      default -> false;
+                    })) {
       model.addAttribute(
           "fundingSummary",
           fundingReview.read(
@@ -401,7 +413,8 @@ public class AnnualBankReviewController {
                 planningDisplayCurrency == null ? CurrencyType.PLN : planningDisplayCurrency)
             : Map.of());
     model.addAttribute(
-        "reviewGroups", reviewGroups(filtered, report, assignments, adjustmentLinks));
+        "reviewGroups",
+        reviewGroups(matchingRows, report, decisions, assignments, adjustmentLinks));
     if (canWrite) {
       model.addAttribute("activeRuleFilters", filterParams(filter));
       var ownedAccounts =
@@ -1363,6 +1376,14 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (java.util.Arrays.stream(Kind.values())
+            .anyMatch(kind -> kind.auditedAdjustment() && kind.name().equals(classification))
+        || ids.stream()
+            .map(savedDecisions::get)
+            .anyMatch(decision -> decision != null && decision.kind().auditedAdjustment())) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Use an audited manifest to confirm or replace this adjustment");
+    }
     if (ids.stream()
         .map(savedDecisions::get)
         .anyMatch(decision -> decision != null && decision.estimateCoverageAccountId() != null)) {
@@ -2209,6 +2230,7 @@ public class AnnualBankReviewController {
   private static List<ReviewGroup> reviewGroups(
       List<ReviewRow> rows,
       AnnualBankCashFlows.Report report,
+      Map<EntryId, Decision> decisions,
       Map<EntryId, BankSpendingReview.Assignment> assignments,
       Map<String, List<OriginalBookingLink>> adjustmentLinks) {
     var groups =
@@ -2225,17 +2247,25 @@ public class AnnualBankReviewController {
                             assignments))
             .collect(
                 Collectors.groupingBy(
-                    row ->
-                        new ReviewGroupKey(
-                            row.accountId(),
-                            row.kind(),
-                            row.description(),
-                            row.title(),
-                            row.counterpartyName(),
-                            row.counterpartyAccount(),
-                            row.currency(),
-                            new BigDecimal(row.amount()).signum(),
-                            report.adjustmentAllocations().containsKey(parseId(row.key()))),
+                    row -> {
+                      var id = parseId(row.key());
+                      var decision = decisions.get(id);
+                      return new ReviewGroupKey(
+                          row.accountId(),
+                          row.kind(),
+                          row.description(),
+                          row.title(),
+                          row.counterpartyName(),
+                          row.counterpartyAccount(),
+                          row.currency(),
+                          new BigDecimal(row.amount()).signum(),
+                          report.adjustmentAllocations().containsKey(id),
+                          row.kind() == Kind.REVIEW
+                                  && decision != null
+                                  && decision.kind() != Kind.REVIEW
+                              ? decision.kind()
+                              : null);
+                    },
                     LinkedHashMap::new,
                     Collectors.toList()));
     return groups.entrySet().stream()
@@ -2250,9 +2280,18 @@ public class AnnualBankReviewController {
                   key.title(),
                   key.counterparty(),
                   key.currency(),
-                  key.kind() == Kind.REVIEW
-                      ? "Needs classification"
-                      : "Needs category or treatment",
+                  key.blockedDecision() != null
+                      ? "Confirmed decision blocked: " + key.blockedDecision().name()
+                      : key.kind() == Kind.REVIEW
+                          ? "Unknown economic purpose"
+                          : "Missing household category or treatment",
+                  key.blockedDecision() != null
+                      ? "Review the decision's source evidence"
+                      : key.kind() == Kind.REVIEW
+                          ? "Confirm economic purpose"
+                          : key.inherited()
+                              ? "Review the original spending assignment"
+                              : "Assign a household category or treatment",
                   amounts.stream().map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add),
                   amounts.stream().reduce(BigDecimal.ZERO, BigDecimal::add),
                   entry.getValue().size(),
@@ -2277,7 +2316,8 @@ public class AnnualBankReviewController {
       String counterpartyAccount,
       String currency,
       int direction,
-      boolean inherited) {}
+      boolean inherited,
+      Kind blockedDecision) {}
 
   public record ReviewGroup(
       long accountId,
@@ -2286,6 +2326,7 @@ public class AnnualBankReviewController {
       String counterparty,
       String currency,
       String status,
+      String proposedAction,
       BigDecimal gross,
       BigDecimal net,
       int count,
@@ -2344,7 +2385,13 @@ public class AnnualBankReviewController {
 
   private static boolean isSpending(Kind kind) {
     return switch (kind) {
-      case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL ->
+      case SPENDING,
+          REFUND,
+          REIMBURSEMENT,
+          REVERSAL,
+          CATEGORY_REIMBURSEMENT,
+          ESTIMATED_ALLOCATION,
+          ESTIMATED_WITHDRAWAL ->
           true;
       default -> false;
     };
@@ -2387,6 +2434,9 @@ public class AnnualBankReviewController {
         case RENTAL_RECEIPT -> "Rental receipt";
         case RENTAL_COST -> "Rental operating cost";
         case RENTAL_REFUND -> "Rental operating cost refund";
+        case RENTAL_REIMBURSEMENT -> "Rental operating cost reimbursement";
+        case MIXED_RENTAL_RECEIPT -> "Rent and rental operating cost reimbursement";
+        case CATEGORY_REIMBURSEMENT -> "Household category reimbursement";
         case BUSINESS_FUNDING -> "Business funding proxy";
         case CASH_WITHDRAWAL -> "Cash withdrawal";
         case ESTIMATED_WITHDRAWAL -> "Cash withdrawal (estimated household spending)";
@@ -2448,7 +2498,10 @@ public class AnnualBankReviewController {
 
     boolean matchesContext(Decision decision) {
       return (rentalAssetId == null
-              || decision != null && rentalAssetId.equals(decision.rentalAssetId()))
+              || decision != null
+                  && (rentalAssetId.equals(decision.rentalAssetId())
+                      || decision.rentalSplit() != null
+                          && rentalAssetId.equals(decision.rentalSplit().reimbursementAssetId())))
           && (fundingPurpose == null
               || decision != null && fundingPurpose == decision.fundingPurpose());
     }

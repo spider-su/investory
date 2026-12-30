@@ -124,11 +124,16 @@ public final class AnnualBankCashFlows {
       Kind kind =
           kind(entry, decisions, byId, automaticKinds, alreadyRefunded, adjustmentAllocations);
       if (entry.bookingDate().getYear() == year) {
-        bookings.add(new ClassifiedBooking(entry, kind));
+        var booking =
+            new ClassifiedBooking(
+                entry,
+                kind,
+                kind == Kind.MIXED_RENTAL_RECEIPT ? decisions.get(entry.id()).rentalSplit() : null);
+        bookings.add(booking);
         totals.compute(
             entry.currency(),
             (currency, current) ->
-                (current == null ? Totals.ZERO : current).record(entry.amount(), kind));
+                (current == null ? Totals.ZERO : current).record(booking, Entry::amount));
         if (kind == Kind.REVIEW) {
           needsReview.add(entry.id());
         }
@@ -158,6 +163,14 @@ public final class AnnualBankCashFlows {
               ? Kind.RENTAL_RECEIPT
               : Kind.REVIEW;
       case RENTAL_COST -> current.amount().signum() < 0 ? Kind.RENTAL_COST : Kind.REVIEW;
+      case RENTAL_REIMBURSEMENT ->
+          current.amount().signum() > 0 ? Kind.RENTAL_REIMBURSEMENT : Kind.REVIEW;
+      case CATEGORY_REIMBURSEMENT ->
+          current.amount().signum() != 0 ? Kind.CATEGORY_REIMBURSEMENT : Kind.REVIEW;
+      case MIXED_RENTAL_RECEIPT ->
+          decision.rentalSplit().total().compareTo(current.amount()) == 0
+              ? Kind.MIXED_RENTAL_RECEIPT
+              : Kind.REVIEW;
       case BUSINESS_FUNDING ->
           current.amount().signum() > 0 && decision.fundingPurpose() != null
               ? Kind.BUSINESS_FUNDING
@@ -280,12 +293,15 @@ public final class AnnualBankCashFlows {
     RENTAL_RECEIPT,
     RENTAL_COST,
     RENTAL_REFUND,
+    RENTAL_REIMBURSEMENT,
+    MIXED_RENTAL_RECEIPT,
     BUSINESS_FUNDING,
     CASH_WITHDRAWAL,
     ESTIMATED_WITHDRAWAL,
     ESTIMATED_ALLOCATION,
     REFUND,
     REIMBURSEMENT,
+    CATEGORY_REIMBURSEMENT,
     REVERSAL,
     OWNED_TRANSFER,
     COVERED_CARD_TOP_UP,
@@ -297,7 +313,15 @@ public final class AnnualBankCashFlows {
     }
 
     public boolean acceptsRentalAsset(Long rentalAssetId) {
-      return rentalAssetId == null ? this != RENTAL_RECEIPT : rental();
+      return rentalAssetId == null
+          ? this != RENTAL_RECEIPT && this != MIXED_RENTAL_RECEIPT
+          : rental() || this == RENTAL_REIMBURSEMENT || this == MIXED_RENTAL_RECEIPT;
+    }
+
+    public boolean auditedAdjustment() {
+      return this == CATEGORY_REIMBURSEMENT
+          || this == RENTAL_REIMBURSEMENT
+          || this == MIXED_RENTAL_RECEIPT;
     }
 
     public boolean estimated() {
@@ -321,6 +345,35 @@ public final class AnnualBankCashFlows {
 
   public record Allocation(EntryId original, BigDecimal amount) {}
 
+  public record RentalSplit(
+      BigDecimal rentAmount,
+      BigDecimal reimbursementAmount,
+      Long reimbursementAssetId,
+      YearMonth rentalPeriod) {
+    public RentalSplit {
+      if (!validPart(rentAmount)
+          || !validPart(reimbursementAmount)
+          || (reimbursementAssetId != null && reimbursementAssetId <= 0)
+          || (rentalPeriod != null
+              && (rentalPeriod.getYear() < 1900 || rentalPeriod.getYear() > 2200))) {
+        throw new IllegalArgumentException("Invalid rental component amounts, holding or period");
+      }
+      rentAmount = rentAmount.stripTrailingZeros();
+      reimbursementAmount = reimbursementAmount.stripTrailingZeros();
+    }
+
+    private static boolean validPart(BigDecimal value) {
+      return value != null
+          && value.signum() > 0
+          && value.scale() <= 12
+          && (long) value.precision() - value.scale() <= 30;
+    }
+
+    public BigDecimal total() {
+      return rentAmount.add(reimbursementAmount);
+    }
+  }
+
   public enum FundingPurpose {
     RECURRING,
     ANNUAL_EXTRA,
@@ -335,7 +388,8 @@ public final class AnnualBankCashFlows {
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
       Long spendingRuleId,
-      Long estimateCoverageAccountId) {
+      Long estimateCoverageAccountId,
+      RentalSplit rentalSplit) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
       if (estimateCoverageAccountId != null
@@ -343,6 +397,34 @@ public final class AnnualBankCashFlows {
         throw new IllegalArgumentException(
             "Estimate coverage account requires an allocation estimate");
       }
+      if ((kind == Kind.MIXED_RENTAL_RECEIPT) != (rentalSplit != null)
+          || (kind != null
+              && kind.auditedAdjustment()
+              && (related != null
+                  || !allocations.isEmpty()
+                  || spendingRuleId != null
+                  || !kind.acceptsRentalAsset(rentalAssetId)))) {
+        throw new IllegalArgumentException("Invalid audited bank adjustment");
+      }
+    }
+
+    public Decision(
+        Kind kind,
+        EntryId related,
+        List<Allocation> allocations,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose,
+        Long spendingRuleId,
+        Long estimateCoverageAccountId) {
+      this(
+          kind,
+          related,
+          allocations,
+          rentalAssetId,
+          fundingPurpose,
+          spendingRuleId,
+          estimateCoverageAccountId,
+          null);
     }
 
     public Decision(
@@ -445,10 +527,21 @@ public final class AnnualBankCashFlows {
             BigDecimal.ZERO,
             BigDecimal.ZERO);
 
+    private Totals record(ClassifiedBooking booking, Function<Entry, BigDecimal> convert) {
+      if (booking.rentalSplit() == null) {
+        return record(convert.apply(booking.entry()), booking.kind());
+      }
+      var amount = convert.apply(booking.entry());
+      var rent = convert.apply(booking.entry().withAmount(booking.rentalSplit().rentAmount()));
+      return record(rent, Kind.RENTAL_RECEIPT)
+          .record(amount.subtract(rent), Kind.RENTAL_REIMBURSEMENT);
+    }
+
     private Totals record(BigDecimal amount, Kind kind) {
       var updatedSpending =
           switch (kind) {
-            case SPENDING, REFUND, REIMBURSEMENT, REVERSAL -> spending.subtract(amount);
+            case SPENDING, REFUND, REIMBURSEMENT, REVERSAL, CATEGORY_REIMBURSEMENT ->
+                spending.subtract(amount);
             default -> spending;
           };
       boolean unresolved = kind == Kind.REVIEW;
@@ -473,7 +566,9 @@ public final class AnnualBankCashFlows {
               : unclassifiedDebits,
           unresolved ? unclassifiedCount + 1 : unclassifiedCount,
           kind == Kind.RENTAL_RECEIPT ? rentalReceipts.add(amount) : rentalReceipts,
-          kind == Kind.RENTAL_COST || kind == Kind.RENTAL_REFUND
+          kind == Kind.RENTAL_COST
+                  || kind == Kind.RENTAL_REFUND
+                  || kind == Kind.RENTAL_REIMBURSEMENT
               ? rentalOperatingCosts.subtract(amount)
               : rentalOperatingCosts,
           kind == Kind.BUSINESS_FUNDING ? businessFunding.add(amount) : businessFunding,
@@ -481,7 +576,11 @@ public final class AnnualBankCashFlows {
     }
   }
 
-  public record ClassifiedBooking(Entry entry, Kind kind) {}
+  public record ClassifiedBooking(Entry entry, Kind kind, RentalSplit rentalSplit) {
+    public ClassifiedBooking(Entry entry, Kind kind) {
+      this(entry, kind, null);
+    }
+  }
 
   public record Report(
       Map<String, Totals> totals,
@@ -506,7 +605,7 @@ public final class AnnualBankCashFlows {
     public Map<EntryId, BigDecimal> spendingAmounts(ClassifiedBooking booking) {
       var entry = booking.entry();
       return switch (booking.kind()) {
-        case SPENDING, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL ->
+        case SPENDING, ESTIMATED_ALLOCATION, ESTIMATED_WITHDRAWAL, CATEGORY_REIMBURSEMENT ->
             Map.of(entry.id(), entry.amount());
         case REFUND, REIMBURSEMENT, REVERSAL ->
             adjustmentAllocations.getOrDefault(entry.id(), Map.of());
@@ -524,7 +623,7 @@ public final class AnnualBankCashFlows {
       var result = Totals.ZERO;
       for (var booking : bookings) {
         if (!effective.contains(booking.entry().id())) {
-          result = result.record(convertBooking.apply(booking.entry()), booking.kind());
+          result = result.record(booking, convertBooking);
         }
       }
       return result;
@@ -618,9 +717,17 @@ public final class AnnualBankCashFlows {
       for (var booking : bookings) {
         var amount = booking.entry().amount();
         cash = cash.add(amount);
+        if (booking.rentalSplit() != null) {
+          amounts.merge(Kind.RENTAL_RECEIPT, booking.rentalSplit().rentAmount(), BigDecimal::add);
+          amounts.merge(
+              Kind.RENTAL_REIMBURSEMENT,
+              booking.rentalSplit().reimbursementAmount(),
+              BigDecimal::add);
+          continue;
+        }
         Kind category =
             switch (booking.kind()) {
-              case REIMBURSEMENT, REVERSAL -> Kind.REFUND;
+              case REIMBURSEMENT, REVERSAL, CATEGORY_REIMBURSEMENT -> Kind.REFUND;
               default -> booking.kind();
             };
         amounts.merge(category, amount, BigDecimal::add);
@@ -691,7 +798,9 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal rentalCostCash() {
-      return amount(Kind.RENTAL_COST).add(amount(Kind.RENTAL_REFUND));
+      return amount(Kind.RENTAL_COST)
+          .add(amount(Kind.RENTAL_REFUND))
+          .add(amount(Kind.RENTAL_REIMBURSEMENT));
     }
 
     public BigDecimal businessFunding() {
