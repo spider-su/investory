@@ -16,6 +16,28 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class BankBaselineManifestTest {
+  @Test
+  void mixedTitleRequiresMonetaryEvidenceRatherThanDatesOrInvoiceNumbers() {
+    var rent = new BigDecimal("2025");
+    var costs = new BigDecimal("125");
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent for 2025-02, utility invoice 125", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 2025 PLN, utility 125 PLN", "PLN", rent, costs))
+        .isTrue();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent and utility: 2025 + 125", "PLN", rent, costs))
+        .isTrue();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 2 025,00; utility -125,00", "PLN", rent, costs))
+        .isFalse();
+  }
+
   private static final Booking OUT_1 = booking(1, "2031-01-31", "-400", "PLN");
   private static final Booking OUT_2 = booking(2, "2031-02-02", "-9", "PLN");
   private static final Booking IN = booking(3, "2031-02-05", "409", "PLN");

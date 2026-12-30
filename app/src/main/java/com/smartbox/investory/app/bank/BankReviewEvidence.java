@@ -14,6 +14,8 @@ import com.smartbox.investory.shared.currency.CurrencyConversion;
 import com.smartbox.investory.shared.currency.CurrencyConversionUnavailableException;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -109,6 +111,8 @@ final class BankReviewEvidence {
             var id = new EntryId(rs.getLong("statement_id"), rs.getInt("source_ordinal"));
             var target = rs.getObject("related_statement_id", Long.class);
             var purpose = rs.getString("funding_purpose");
+            var splitRent = rs.getBigDecimal("split_rent_amount");
+            var rentalMonth = rs.getObject("split_rental_month", LocalDate.class);
             decisions.put(
                 id,
                 new Decision(
@@ -120,7 +124,14 @@ final class BankReviewEvidence {
                     rs.getObject("rental_asset_id", Long.class),
                     purpose == null ? null : FundingPurpose.valueOf(purpose),
                     rs.getObject("spending_rule_id", Long.class),
-                    rs.getObject("estimate_coverage_account_id", Long.class)));
+                    rs.getObject("estimate_coverage_account_id", Long.class),
+                    splitRent == null
+                        ? null
+                        : new AnnualBankCashFlows.RentalSplit(
+                            splitRent,
+                            rs.getBigDecimal("split_reimbursement_amount"),
+                            rs.getObject("split_reimbursement_asset_id", Long.class),
+                            rentalMonth == null ? null : YearMonth.from(rentalMonth))));
             var original = rs.getObject("original_statement_id", Long.class);
             if (original != null) {
               split
@@ -168,17 +179,23 @@ final class BankReviewEvidence {
 
   static void saveDecision(JdbcTemplate jdbc, EntryId id, Decision decision) {
     var anchor = decision.originals().findFirst().orElse(null);
+    var split = decision.rentalSplit();
     jdbc.update(
         """
         INSERT INTO investory.bank_review_decision
             (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal,
-             rental_asset_id, funding_purpose, estimate_coverage_account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             rental_asset_id, funding_purpose, estimate_coverage_account_id, split_rent_amount,
+             split_reimbursement_amount, split_reimbursement_asset_id, split_rental_month)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (statement_id, source_ordinal) DO UPDATE SET kind = excluded.kind,
             related_statement_id = excluded.related_statement_id,
             related_source_ordinal = excluded.related_source_ordinal,
             rental_asset_id = excluded.rental_asset_id, funding_purpose = excluded.funding_purpose,
-            spending_rule_id = NULL, estimate_coverage_account_id = excluded.estimate_coverage_account_id
+            spending_rule_id = NULL, estimate_coverage_account_id = excluded.estimate_coverage_account_id,
+            split_rent_amount = excluded.split_rent_amount,
+            split_reimbursement_amount = excluded.split_reimbursement_amount,
+            split_reimbursement_asset_id = excluded.split_reimbursement_asset_id,
+            split_rental_month = excluded.split_rental_month
         """,
         id.statementId(),
         id.sourceOrdinal(),
@@ -187,7 +204,11 @@ final class BankReviewEvidence {
         anchor == null ? null : anchor.sourceOrdinal(),
         decision.rentalAssetId(),
         decision.fundingPurpose() == null ? null : decision.fundingPurpose().name(),
-        decision.estimateCoverageAccountId());
+        decision.estimateCoverageAccountId(),
+        split == null ? null : split.rentAmount(),
+        split == null ? null : split.reimbursementAmount(),
+        split == null ? null : split.reimbursementAssetId(),
+        split == null || split.rentalPeriod() == null ? null : split.rentalPeriod().atDay(1));
     jdbc.update(
         """
         DELETE FROM investory.bank_review_adjustment_allocation

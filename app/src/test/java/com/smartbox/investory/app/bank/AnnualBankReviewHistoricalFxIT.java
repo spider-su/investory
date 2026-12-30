@@ -25,6 +25,7 @@ import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
@@ -1788,6 +1789,305 @@ class AnnualBankReviewHistoricalFxIT {
                 "SELECT count(*) FROM investory.bank_review_manifest_audit WHERE manifest_id = 'synthetic-cancellation'",
                 Integer.class))
         .isEqualTo(1);
+  }
+
+  @Test
+  void guardedManifestAccountsForMixedRentAndCategoryCreditsExactlyOnce() throws Exception {
+    int year = 2189;
+    var date = LocalDate.of(year, 2, 3);
+    String account = "00000000000000000000002189";
+    String hash = "94".repeat(32);
+    long accountId = ledger.registerAccount(1, account, "PLN");
+    long statement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 0, 9017, 24, true) RETURNING id
+            """,
+            Long.class,
+            accountId,
+            hash,
+            date,
+            date);
+    long holding =
+        jdbc.queryForObject(
+            """
+        INSERT INTO investory.real_estate (portfolio_id, name, currency, value, acquisition_date)
+        VALUES (1, 'Synthetic mixed holding', 'PLN', 30700, DATE '2024-01-01') RETURNING id
+        """,
+            Long.class);
+    var spending = new BankSpendingReview(jdbc);
+    spending.createCategory(1, "Synthetic allowance");
+    long category =
+        spending.categories(1).stream()
+            .filter(item -> "Synthetic allowance".equals(item.name()))
+            .findFirst()
+            .orElseThrow()
+            .id();
+    var actions = new java.util.ArrayList<BankBaselineManifest.ReviewAction>();
+    var split =
+        new AnnualBankCashFlows.RentalSplit(
+            new BigDecimal("3800"),
+            new BigDecimal("350"),
+            null,
+            java.time.YearMonth.of(year - 1, 12));
+    BigDecimal balance = BigDecimal.ZERO;
+    for (int ordinal = 1; ordinal <= 24; ordinal++) {
+      var amount =
+          BigDecimal.valueOf(
+              switch (ordinal) {
+                case 1 -> 4150;
+                case 22 -> 317;
+                case 23 -> 100;
+                case 24 -> 50;
+                default -> 220;
+              });
+      balance = balance.add(amount);
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description, title,
+             signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic credit', ?, ?, ?)
+          """,
+          statement,
+          ordinal,
+          date,
+          date,
+          ordinal == 1 ? "Rent 3 800,00 + costs 350,00" : "Synthetic credit",
+          amount,
+          balance);
+      var booking = new Booking(hash, account, ordinal, date, amount, "PLN");
+      actions.add(
+          switch (ordinal) {
+            case 1 ->
+                new BankBaselineManifest.ReviewAction(
+                    "mixed-rent",
+                    "Title establishes both amounts; December rent confirmed",
+                    false,
+                    booking,
+                    Kind.MIXED_RENTAL_RECEIPT,
+                    null,
+                    null,
+                    holding,
+                    null,
+                    null,
+                    split);
+            case 23 ->
+                new BankBaselineManifest.ReviewAction(
+                    "business",
+                    "Business funding confirmed; detailed use unknown",
+                    false,
+                    booking,
+                    Kind.BUSINESS_FUNDING,
+                    null,
+                    null,
+                    null,
+                    AnnualBankCashFlows.FundingPurpose.UNKNOWN);
+            case 24 ->
+                new BankBaselineManifest.ReviewAction(
+                    "shared-cost-reimbursement",
+                    "Reimburses shared rental costs",
+                    false,
+                    booking,
+                    Kind.RENTAL_REIMBURSEMENT,
+                    null,
+                    null);
+            default ->
+                new BankBaselineManifest.ReviewAction(
+                    "allowance-" + ordinal,
+                    "Owner confirmed allowance reimbursement; original unknown",
+                    false,
+                    booking,
+                    Kind.CATEGORY_REIMBURSEMENT,
+                    new BankBaselineManifest.BudgetAssignment(
+                        category, BankSpendingReview.Treatment.RECURRING),
+                    null);
+          });
+    }
+    String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
+    var disputed =
+        new BankBaselineManifest.ReviewAction(
+            "wrong-title-amount",
+            "Components do not occur in title",
+            false,
+            actions.getFirst().booking(),
+            Kind.MIXED_RENTAL_RECEIPT,
+            null,
+            null,
+            holding,
+            null,
+            null,
+            new AnnualBankCashFlows.RentalSplit(
+                new BigDecimal("3700"), new BigDecimal("450"), null, null));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new Manifest(
+                            "synthetic-bad-rent", List.of(), List.of(), List.of(disputed)))))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.reconciliation.conflicts[0]", containsString("immutable booking title")));
+    var manifest =
+        new Manifest("synthetic-mixed-and-reimbursements", List.of(), List.of(), actions);
+    var fingerprint = manifestPreview(base, manifest);
+    for (int attempt = 0; attempt < 2; attempt++) {
+      mvc.perform(
+              post(base + "apply")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      json.writeValueAsString(
+                          new BankBaselineManifestController.Apply(manifest, fingerprint))))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.applied").value(true));
+    }
+
+    var decisions = BankReviewEvidence.decisions(1, jdbc);
+    var source = ledger.transactions(1, date, date);
+    var report = BankReviewEvidence.report(year, source, decisions, ledger.accounts(1), Map.of());
+    assertThat(report.bookings()).hasSize(24);
+    assertThat(report.needsReview()).isEmpty();
+    assertThat(report.adjustmentAllocations()).isEmpty();
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("9017");
+    assertThat(report.totals().get("PLN").income()).isZero();
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("-4717");
+    assertThat(report.monthlyBreakdowns().getFirst().flows().rentalReceipts())
+        .isEqualByComparingTo("3800");
+    var booked =
+        BankFundingReview.booked(
+            report,
+            decisions,
+            new BankSpendingReview(jdbc).assignments(1),
+            (amount, target, from, day) -> amount,
+            CurrencyType.PLN);
+    assertThat(booked.sharedRentalCosts()).isEqualByComparingTo("-400");
+    assertThat(booked.rentalByHolding().get(holding).net()).isEqualByComparingTo("3800");
+    assertThat(booked.householdSpending()).isEqualByComparingTo("-4717");
+    assertThat(booked.proxy(AnnualBankCashFlows.FundingPurpose.UNKNOWN))
+        .isEqualByComparingTo("100");
+    assertThat(booked.unassigned()).isZero();
+    var comparison =
+        BankSpendingReview.monitor(
+            new RetirementAnnualCostsApi.SpendingBudget(
+                "Synthetic budget", List.of(), BigDecimal.ZERO, BigDecimal.ZERO),
+            report,
+            spending.assignments(1),
+            Map.of(category, "Synthetic allowance"),
+            date.withDayOfYear(1),
+            date,
+            12,
+            true,
+            true,
+            AnnualBankCashFlows.Entry::amount);
+    assertThat(comparison.total().actual()).isEqualByComparingTo("-4717");
+    assertThat(comparison.grossActual()).isZero();
+    assertThat(comparison.unassignedCount()).isZero();
+    assertThat(comparison.unclassifiedCount()).isZero();
+    assertThat(decisions.get(new EntryId(statement, 1)).rentalSplit()).isEqualTo(split);
+    assertThat(source.getFirst().transaction().amount()).isEqualByComparingTo("4150");
+    mvc.perform(get("/portfolios/1/annual-bank-review/" + year).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Shared / unallocated rental costs")))
+        .andExpect(content().string(containsString("Rental period: " + (year - 1) + "-12")));
+    var booking = actions.getFirst().booking();
+    var previousCoverage =
+        new BankRentalCoverage.Item(
+            holding,
+            split.rentalPeriod().atDay(1),
+            BankRentalCoverage.Purpose.RECEIPT,
+            CurrencyType.PLN,
+            split.rentAmount(),
+            true,
+            "Synthetic December rental evidence",
+            booking);
+    applyManifest(
+        base,
+        new Manifest(
+            "synthetic-mixed-coverage",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankRentalCoverage.Action(previousCoverage, false))));
+    var nextSplit =
+        new AnnualBankCashFlows.RentalSplit(
+            split.rentAmount(), split.reimbursementAmount(), null, java.time.YearMonth.from(date));
+    var change =
+        new BankBaselineManifest.ReviewAction(
+            "move-rental-period",
+            "Proposed rental period change",
+            true,
+            booking,
+            Kind.MIXED_RENTAL_RECEIPT,
+            null,
+            null,
+            holding,
+            null,
+            null,
+            nextSplit);
+    var newCoverage =
+        new BankRentalCoverage.Item(
+            holding,
+            date.withDayOfMonth(1),
+            BankRentalCoverage.Purpose.RECEIPT,
+            CurrencyType.PLN,
+            split.rentAmount(),
+            true,
+            "Synthetic new rental evidence",
+            booking);
+    var attempted =
+        new Manifest(
+            "synthetic-duplicate-mixed-coverage",
+            List.of(),
+            List.of(),
+            List.of(change),
+            List.of(new BankRentalCoverage.Action(newCoverage, false)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(attempted)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath(
+                "$.reconciliation.conflicts[0]", containsString("invalidate existing external")))
+        .andExpect(jsonPath("$.reconciliation.conflicts[1]", containsString("already linked")));
+  }
+
+  @Test
+  void auditedOffAccountTravelDoesNotRequireOrCreateAnAccount() throws Exception {
+    int firstYear = 2186;
+    var amounts = List.of("25000", "20000", "20000");
+    var actions = new java.util.ArrayList<BankAnnualExtraEstimate.Action>();
+    for (int i = 0; i < amounts.size(); i++) {
+      actions.add(
+          new BankAnnualExtraEstimate.Action(
+              new BankAnnualExtraEstimate.Item(
+                  firstYear + i,
+                  null,
+                  new BigDecimal(amounts.get(i)),
+                  "Synthetic off-account evidence"),
+              false));
+    }
+    var accounts = ledger.accounts(1);
+    applyManifest(
+        "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/",
+        new Manifest(
+            "synthetic-off-account-travel", List.of(), List.of(), List.of(), List.of(), actions));
+    for (var action : actions) {
+      var item = action.item();
+      assertThat(BankAnnualExtraEstimate.read(jdbc, 1, item.year(), Map.of(1L, 366), List.of()))
+          .contains(new BankAnnualExtraEstimate.Observation(item, false));
+    }
+    assertThat(ledger.accounts(1)).isEqualTo(accounts);
   }
 
   @Test

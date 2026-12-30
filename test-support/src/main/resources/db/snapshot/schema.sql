@@ -4453,7 +4453,7 @@ CREATE TABLE investory.bank_review_adjustment_allocation (
 CREATE TABLE investory.bank_review_annual_travel_estimate (
     portfolio_id bigint NOT NULL,
     estimate_year integer NOT NULL,
-    source_account_id bigint NOT NULL,
+    source_account_id bigint,
     amount numeric(20,2) NOT NULL,
     evidence character varying(500) NOT NULL,
     CONSTRAINT bank_review_annual_travel_estimate_amount_check CHECK ((amount > (0)::numeric)),
@@ -4469,18 +4469,23 @@ CREATE TABLE investory.bank_review_annual_travel_estimate (
 CREATE TABLE investory.bank_review_decision (
     statement_id bigint NOT NULL,
     source_ordinal integer NOT NULL,
-    kind character varying(20) NOT NULL,
+    kind character varying(24) NOT NULL,
     related_statement_id bigint,
     related_source_ordinal integer,
     rental_asset_id bigint,
     funding_purpose character varying(16),
     spending_rule_id bigint,
     estimate_coverage_account_id bigint,
-    CONSTRAINT bank_review_business_funding_check CHECK (((((kind)::text = 'BUSINESS_FUNDING'::text) = (funding_purpose IS NOT NULL)) AND ((funding_purpose IS NULL) OR ((funding_purpose)::text = ANY ((ARRAY['RECURRING'::character varying, 'ANNUAL_EXTRA'::character varying, 'CAPITAL'::character varying, 'UNKNOWN'::character varying])::text[]))))),
+    split_rent_amount numeric(42,12),
+    split_reimbursement_amount numeric(42,12),
+    split_reimbursement_asset_id bigint,
+    split_rental_month date,
+    CONSTRAINT bank_review_business_funding_check CHECK (((((kind)::text = 'BUSINESS_FUNDING'::text) = (funding_purpose IS NOT NULL)) AND ((funding_purpose IS NULL) OR ((funding_purpose)::text = ANY (ARRAY[('RECURRING'::character varying)::text, ('ANNUAL_EXTRA'::character varying)::text, ('CAPITAL'::character varying)::text, ('UNKNOWN'::character varying)::text]))))),
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY (ARRAY[('REFUND'::character varying)::text, ('REIMBURSEMENT'::character varying)::text, ('REVERSAL'::character varying)::text])) = (related_statement_id IS NOT NULL))),
+    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying, 'COMPENSATION'::character varying, 'RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying, 'BUSINESS_FUNDING'::character varying, 'CASH_WITHDRAWAL'::character varying, 'ESTIMATED_WITHDRAWAL'::character varying, 'CATEGORY_REIMBURSEMENT'::character varying, 'RENTAL_REIMBURSEMENT'::character varying, 'MIXED_RENTAL_RECEIPT'::character varying])::text[]))),
     CONSTRAINT bank_review_estimate_coverage_account_check CHECK (((estimate_coverage_account_id IS NULL) OR ((kind)::text = 'ESTIMATED_ALLOCATION'::text))),
-    CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying, 'COMPENSATION'::character varying, 'RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying, 'BUSINESS_FUNDING'::character varying, 'CASH_WITHDRAWAL'::character varying, 'ESTIMATED_WITHDRAWAL'::character varying])::text[]))),
-    CONSTRAINT bank_review_rental_asset_check CHECK (((((kind)::text <> 'RENTAL_RECEIPT'::text) OR (rental_asset_id IS NOT NULL)) AND ((rental_asset_id IS NULL) OR ((kind)::text = ANY ((ARRAY['RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying])::text[])))))
+    CONSTRAINT bank_review_rental_asset_check CHECK (((((kind)::text <> ALL ((ARRAY['RENTAL_RECEIPT'::character varying, 'MIXED_RENTAL_RECEIPT'::character varying])::text[])) OR (rental_asset_id IS NOT NULL)) AND ((rental_asset_id IS NULL) OR ((kind)::text = ANY ((ARRAY['RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying, 'RENTAL_REIMBURSEMENT'::character varying, 'MIXED_RENTAL_RECEIPT'::character varying])::text[]))))),
+    CONSTRAINT bank_review_rental_split_check CHECK (((((kind)::text = 'MIXED_RENTAL_RECEIPT'::text) AND (split_rent_amount IS NOT NULL) AND (split_rent_amount > (0)::numeric) AND (split_reimbursement_amount IS NOT NULL) AND (split_reimbursement_amount > (0)::numeric) AND ((split_rental_month IS NULL) OR ((EXTRACT(day FROM split_rental_month) = (1)::numeric) AND (EXTRACT(year FROM split_rental_month) >= (1900)::numeric) AND (EXTRACT(year FROM split_rental_month) <= (2200)::numeric)))) OR (((kind)::text <> 'MIXED_RENTAL_RECEIPT'::text) AND (split_rent_amount IS NULL) AND (split_reimbursement_amount IS NULL) AND (split_reimbursement_asset_id IS NULL) AND (split_rental_month IS NULL))))
 );
 
 
@@ -10369,7 +10374,7 @@ COPY investory.bank_review_annual_travel_estimate (portfolio_id, estimate_year, 
 -- Data for Name: bank_review_decision; Type: TABLE DATA; Schema: investory; Owner: -
 --
 
-COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal, rental_asset_id, funding_purpose, spending_rule_id, estimate_coverage_account_id) FROM stdin;
+COPY investory.bank_review_decision (statement_id, source_ordinal, kind, related_statement_id, related_source_ordinal, rental_asset_id, funding_purpose, spending_rule_id, estimate_coverage_account_id, split_rent_amount, split_reimbursement_amount, split_reimbursement_asset_id, split_rental_month) FROM stdin;
 \.
 
 
@@ -13512,6 +13517,14 @@ ALTER TABLE ONLY investory.bank_review_decision
 
 ALTER TABLE ONLY investory.bank_review_decision
     ADD CONSTRAINT bank_review_decision_spending_rule_id_fkey FOREIGN KEY (spending_rule_id) REFERENCES investory.bank_spending_rule(id);
+
+
+--
+-- Name: bank_review_decision bank_review_decision_split_reimbursement_asset_id_fkey; Type: FK CONSTRAINT; Schema: investory; Owner: -
+--
+
+ALTER TABLE ONLY investory.bank_review_decision
+    ADD CONSTRAINT bank_review_decision_split_reimbursement_asset_id_fkey FOREIGN KEY (split_reimbursement_asset_id) REFERENCES investory.real_estate(id);
 
 
 --

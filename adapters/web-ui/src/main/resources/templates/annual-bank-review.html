@@ -146,9 +146,15 @@
           <dl class="mb-0" th:if="${booked.unavailable == null}">
             <dt>Rental receipts</dt><dd th:text="${format.moneyInput(booked.rentalReceipts)}"></dd>
             <dt>Rental operating costs</dt><dd th:text="${format.moneyInput(booked.rentalCosts)}"></dd>
+            <dt>Rental net from imported cash</dt><dd th:text="${format.moneyInput(booked.rentalReceipts - booked.rentalCosts)}"></dd>
+            <dt>Shared / unallocated rental costs, net of reimbursements</dt><dd th:text="${format.moneyInput(booked.sharedRentalCosts)}"></dd>
+            <th:block th:each="holding : ${booked.rentalByHolding}">
+              <dt th:text="${rentalNames.get(holding.key)}"></dt>
+              <dd th:text="|Rent ${format.moneyInput(holding.value.receipts)}, net costs ${format.moneyInput(holding.value.costs)}, net ${format.moneyInput(holding.value.net())}|"></dd>
+            </th:block>
             <dt>Classified household spending</dt><dd th:text="${format.moneyInput(booked.householdSpending)}"></dd>
             <th:block th:each="purpose : ${fundingPurposes}">
-              <dt th:text="|Business funding: ${purpose.name()}|"></dt><dd th:text="${format.moneyInput(booked.proxy(purpose))}"></dd>
+              <dt th:text="${purpose.name() == 'UNKNOWN' ? 'Business funding: detailed use unknown' : 'Business funding: ' + purpose.name()}"></dt><dd th:text="${format.moneyInput(booked.proxy(purpose))}"></dd>
             </th:block>
             <dt>Known funding balance</dt><dd th:text="${format.moneyInput(booked.knownFundingBalance)}"></dd>
           </dl>
@@ -426,7 +432,9 @@
       <ul class="list-unstyled mb-0">
         <li th:each="group : ${reviewGroups}" class="border rounded p-2 my-2">
           <strong th:text="|Account ${group.accountId} · ${group.counterparty ?: group.title ?: 'Unknown counterparty'}|"></strong>
-          <p class="mb-1 text-secondary" th:text="|${group.operation} · ${group.status} · ${format.moneyInput(group.gross)} ${group.currency} gross (${format.moneyInput(group.net)} net)|"></p>
+          <p class="mb-1 text-secondary" th:text="|${group.operation} · ${group.status} · ${group.count} bookings · ${format.moneyInput(group.gross)} ${group.currency} gross (${format.moneyInput(group.net)} net)|"></p>
+          <p class="mb-1" th:if="${group.title != null}" th:text="${group.title}"></p>
+          <p class="mb-1" th:text="${group.proposedAction}"></p>
           <button th:unless="${group.inherited}" type="button" class="btn btn-sm btn-outline-secondary" th:attr="data-bank-group=${#strings.listJoin(group.keys, ',')}" th:text="|Select ${group.count}|"></button>
           <div th:if="${group.inherited}" class="small">
             <span th:text="|${group.count} linked bookings. Refunds inherit the original purchase category and treatment. Edit the original purchase:|"></span>
@@ -476,8 +484,13 @@
             <div class="small text-secondary" th:if="${row.kind.name() == 'OWNED_TRANSFER'}">Transfer evidence: uniquely matched reciprocal booking.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'INVESTMENT_FUNDING' and (decision == null or decision.spendingRuleId != null)}">Account evidence: outgoing to a registered investment account.</div>
             <div class="small text-secondary" th:if="${row.kind.name() == 'ESTIMATED_ALLOCATION'}">Account evidence: owner-confirmed allocation to an owned account without statement coverage.</div>
-            <div class="small text-secondary" th:if="${decision != null and row.kind.rental()}"
+            <div class="small text-secondary" th:if="${decision != null and (row.kind.rental() or row.kind.name() == 'RENTAL_REIMBURSEMENT')}"
                  th:text="${decision.rentalAssetId == null ? 'Unallocated' : rentalNames.get(decision.rentalAssetId)}"></div>
+            <div class="small text-secondary" th:if="${decision != null and row.kind.name() == 'MIXED_RENTAL_RECEIPT'}" th:with="split=${decision.rentalSplit}">
+              <div th:text="|Rent ${format.moneyInput(split.rentAmount)} · ${rentalNames.get(decision.rentalAssetId)}|"></div>
+              <div th:text="|Rental period: ${split.rentalPeriod ?: 'not established'}|"></div>
+              <div th:text="|Cost reimbursement ${format.moneyInput(split.reimbursementAmount)} · ${split.reimbursementAssetId == null ? 'Unallocated' : rentalNames.get(split.reimbursementAssetId)}|"></div>
+            </div>
             <div class="small text-secondary" th:if="${decision != null and decision.fundingPurpose != null}" th:text="${decision.fundingPurpose.name()}"></div>
             <th:block th:if="${bankCanWrite}">
               <div th:each="suggestion : ${suggestions.get(row.key)}" class="small mt-1">

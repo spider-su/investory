@@ -19,6 +19,7 @@ import java.time.Year;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -103,20 +104,62 @@ public class BankFundingReview {
       CurrencyConversion fx,
       CurrencyType currency) {
     if (report.bookings().isEmpty()) {
-      return new Booked(null, null, null, Map.of(), null, 0, "No imported bookings for this year");
+      return new Booked(
+          null,
+          null,
+          null,
+          Map.of(),
+          null,
+          0,
+          "No imported bookings for this year",
+          Map.of(),
+          null);
     }
     BigDecimal rent = BigDecimal.ZERO;
     BigDecimal rentalCosts = BigDecimal.ZERO;
     BigDecimal household = BigDecimal.ZERO;
     var funding = new EnumMap<FundingPurpose, BigDecimal>(FundingPurpose.class);
+    var properties = new TreeMap<Long, RentalCash>();
+    var shared = RentalCash.ZERO;
     int unknownHouseholdEntries = 0;
     try {
       for (var booking : report.bookings()) {
         var entry = booking.entry();
-        if (booking.kind() == Kind.RENTAL_RECEIPT) {
-          rent = rent.add(BankReviewEvidence.convert(entry, currency, fx));
-        } else if (booking.kind() == Kind.RENTAL_COST || booking.kind() == Kind.RENTAL_REFUND) {
-          rentalCosts = rentalCosts.subtract(BankReviewEvidence.convert(entry, currency, fx));
+        if (booking.rentalSplit() != null) {
+          var split = booking.rentalSplit();
+          var converted = BankReviewEvidence.convert(entry, currency, fx);
+          var rentPart =
+              BankReviewEvidence.convert(entry.withAmount(split.rentAmount()), currency, fx);
+          var reduction = rentPart.subtract(converted);
+          rent = rent.add(rentPart);
+          rentalCosts = rentalCosts.add(reduction);
+          properties.merge(
+              decisions.get(entry.id()).rentalAssetId(),
+              new RentalCash(rentPart, BigDecimal.ZERO),
+              RentalCash::add);
+          var cost = new RentalCash(BigDecimal.ZERO, reduction);
+          if (split.reimbursementAssetId() == null) shared = shared.add(cost);
+          else properties.merge(split.reimbursementAssetId(), cost, RentalCash::add);
+        } else if (booking.kind() == Kind.RENTAL_RECEIPT) {
+          var amount = BankReviewEvidence.convert(entry, currency, fx);
+          rent = rent.add(amount);
+          properties.merge(
+              decisions.get(entry.id()).rentalAssetId(),
+              new RentalCash(amount, BigDecimal.ZERO),
+              RentalCash::add);
+        } else if (booking.kind() == Kind.RENTAL_COST
+            || booking.kind() == Kind.RENTAL_REFUND
+            || booking.kind() == Kind.RENTAL_REIMBURSEMENT) {
+          var amount = BankReviewEvidence.convert(entry, currency, fx).negate();
+          rentalCosts = rentalCosts.add(amount);
+          var asset =
+              booking.kind() == Kind.RENTAL_REFUND
+                  ? report.adjustmentAllocations().get(entry.id()).keySet().iterator().next()
+                  : entry.id();
+          var holding = decisions.get(asset).rentalAssetId();
+          var cost = new RentalCash(BigDecimal.ZERO, amount);
+          if (holding == null) shared = shared.add(cost);
+          else properties.merge(holding, cost, RentalCash::add);
         } else if (booking.kind() == Kind.BUSINESS_FUNDING) {
           funding.merge(
               decisions.get(entry.id()).fundingPurpose(),
@@ -151,9 +194,20 @@ public class BankFundingReview {
           Map.copyOf(funding),
           rent.subtract(rentalCosts).add(householdFunding).subtract(household),
           unknownHouseholdEntries,
-          null);
+          null,
+          Map.copyOf(properties),
+          shared.costs());
     } catch (CurrencyConversionUnavailableException e) {
-      return new Booked(null, null, null, Map.of(), null, unknownHouseholdEntries, e.getMessage());
+      return new Booked(
+          null,
+          null,
+          null,
+          Map.of(),
+          null,
+          unknownHouseholdEntries,
+          e.getMessage(),
+          Map.of(),
+          null);
     }
   }
 
@@ -167,6 +221,18 @@ public class BankFundingReview {
       BigDecimal planGap,
       String unavailable) {}
 
+  public record RentalCash(BigDecimal receipts, BigDecimal costs) {
+    private static final RentalCash ZERO = new RentalCash(BigDecimal.ZERO, BigDecimal.ZERO);
+
+    private RentalCash add(RentalCash other) {
+      return new RentalCash(receipts.add(other.receipts), costs.add(other.costs));
+    }
+
+    public BigDecimal net() {
+      return receipts.subtract(costs);
+    }
+  }
+
   public record Booked(
       BigDecimal rentalReceipts,
       BigDecimal rentalCosts,
@@ -174,7 +240,9 @@ public class BankFundingReview {
       Map<FundingPurpose, BigDecimal> proxies,
       BigDecimal knownFundingBalance,
       int unassigned,
-      String unavailable) {
+      String unavailable,
+      Map<Long, RentalCash> rentalByHolding,
+      BigDecimal sharedRentalCosts) {
     public BigDecimal proxy(FundingPurpose purpose) {
       return proxies.getOrDefault(purpose, BigDecimal.ZERO);
     }

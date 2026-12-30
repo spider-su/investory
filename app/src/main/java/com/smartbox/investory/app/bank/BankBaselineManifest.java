@@ -5,6 +5,7 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.RentalSplit;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -22,6 +23,9 @@ final class BankBaselineManifest {
   interface DecisionAuditJson {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     Long estimateCoverageAccountId();
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    RentalSplit rentalSplit();
   }
 
   static ReviewChange reconcileReviewAction(
@@ -112,6 +116,10 @@ final class BankBaselineManifest {
         if (current.decision() != null && current.decision().kind() == Kind.ESTIMATED_WITHDRAWAL) {
           conflicts.add(
               prefix + "replace the withdrawal estimate through an individual review action");
+        }
+        if (current.decision() != null && current.decision().kind().auditedAdjustment()) {
+          conflicts.add(
+              prefix + "replace the audited adjustment through an individual review action");
         }
       }
       boolean fullyExcluded =
@@ -331,7 +339,33 @@ final class BankBaselineManifest {
       Normalization normalization,
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) RentalSplit rentalSplit) {
+    ReviewAction(
+        String id,
+        String evidence,
+        boolean supersede,
+        Booking booking,
+        Kind kind,
+        BudgetAssignment assignment,
+        Normalization normalization,
+        Long rentalAssetId,
+        FundingPurpose fundingPurpose,
+        Long estimateCoverageAccountId) {
+      this(
+          id,
+          evidence,
+          supersede,
+          booking,
+          kind,
+          assignment,
+          normalization,
+          rentalAssetId,
+          fundingPurpose,
+          estimateCoverageAccountId,
+          null);
+    }
+
     ReviewAction(
         String id,
         String evidence,
@@ -376,6 +410,11 @@ final class BankBaselineManifest {
           || (kind == null ? rentalAssetId != null : !kind.acceptsRentalAsset(rentalAssetId))
           || (rentalAssetId != null && rentalAssetId <= 0)
           || (kind == Kind.BUSINESS_FUNDING) != (fundingPurpose != null)
+          || (kind == Kind.MIXED_RENTAL_RECEIPT) != (rentalSplit != null)
+          || (kind == Kind.CATEGORY_REIMBURSEMENT
+              && (assignment == null
+                  || assignment.categoryId() == null
+                  || assignment.treatment() == BankSpendingReview.Treatment.OUTSIDE_BUDGET))
           || (estimateCoverageAccountId != null
               && (kind != Kind.ESTIMATED_ALLOCATION
                   || estimateCoverageAccountId <= 0
@@ -388,6 +427,7 @@ final class BankBaselineManifest {
                 case OWNED_TRANSFER,
                     COVERED_CARD_TOP_UP,
                     COMPENSATION,
+                    RENTAL_REFUND,
                     REFUND,
                     REIMBURSEMENT,
                     REVERSAL ->
@@ -400,7 +440,14 @@ final class BankBaselineManifest {
 
     Decision nextDecision() {
       return new Decision(
-          kind, null, List.of(), rentalAssetId, fundingPurpose, null, estimateCoverageAccountId);
+          kind,
+          null,
+          List.of(),
+          rentalAssetId,
+          fundingPurpose,
+          null,
+          estimateCoverageAccountId,
+          rentalSplit);
     }
 
     boolean changesDecision(Decision current) {

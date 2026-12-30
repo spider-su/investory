@@ -319,6 +319,26 @@ A confirmed refund linked to rental costs reduces operating costs on the refund'
 Its originals must have the same property assignment (the same holding or all unallocated).
 It is neither rent received nor a household refund.
 
+If no original rental expense can be identified, use an audited `RENTAL_REIMBURSEMENT` credit
+with owner evidence. Omit `rentalAssetId` when the holding is unknown. It reduces operating
+costs, including shared/unallocated net costs when applicable. Neither an unknown holding nor
+`BUSINESS_FUNDING` with `fundingPurpose: "UNKNOWN"` blocks household spending comparison. The
+review shows these separately from unknown economic purpose, missing household assignments,
+incomplete statement coverage, and confirmed decisions blocked on evidence.
+
+For a single title-evidenced credit covering both rent and costs, use an audited
+`MIXED_RENTAL_RECEIPT`. Set the rent's `rentalAssetId` and `rentalSplit` with positive
+`rentAmount` and `reimbursementAmount` stated in the immutable booking title; they must sum to
+the source credit in its currency. The title must show both as currency-marked or decimal amounts,
+or as an explicit addition (for example `100 + 20`); dates and invoice numbers are not amounts.
+Set `reimbursementAssetId` only if that holding is known.
+Supply `rentalPeriod` (`YYYY-MM`) only when established; do not infer it from the booking date.
+The source row stays intact and both amounts are recognized once, on its booking date.
+An explicitly linked external rent estimate can be replaced by the rent portion only when
+the confirmed rental period and holding match.
+Before changing the period of a booking linked to an external estimate, explicitly unlink the old
+open-year evidence. A closed year's coverage cannot be silently invalidated.
+
 After the supporting release and Flyway migration are in place, backfill through the audited
 manifest, not by editing bookings or updating the database directly. Use a new manifest ID and
 a `reviewActions` entry per confirmed cost. The following example uses synthetic evidence:
@@ -378,13 +398,16 @@ the full immutable `coveredBy` booking identity, same month and currency, with t
 confirmed spending or rental classification. An imported booking covers at most one item.
 The previous evidence and the replacement are audited. No evidence is created for other years.
 
-`annualTravelEstimates` accepts `item` (`year`, `sourceAccountId`, positive PLN `amount`, and
-`evidence`) and optional `supersedeManual`. There is one estimate per portfolio and year. Register
-the source account before recording external evidence. Estimate amounts stay separate from
-observed spending and variance, with no synthetic bookings or month allocation. Any imported
-booking or verified statement coverage from that source during the year suppresses the whole
-estimate: the system cannot safely allocate the balance of an annual estimate to uncovered months.
-The dry-run shows whether it is suppressed and rejects changes for a closed Planning year.
+`annualTravelEstimates` accepts `item` (`year`, positive PLN `amount`, and `evidence`) and optional
+`supersedeManual`. There is one estimate per portfolio and year. Supply `sourceAccountId` when an
+existing registered source is known. Omit it or pass `null` only for owner-confirmed expenses
+paid outside imported accounts. Estimate amounts stay separate from observed spending and
+variance, with no synthetic account, booking, or month allocation. Any imported booking or
+verified statement coverage from an anchored source during the year suppresses the whole estimate:
+the system cannot safely allocate the balance to uncovered months. If a formerly off-account
+source is identified, attach it by superseding the estimate in a new guarded manifest; unrelated
+imports never suppress unanchored evidence. The dry-run shows whether it is suppressed and
+rejects changes for a closed Planning year.
 
 `OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
 refunds visible in cash totals and in their own comparison row, but out of household variance,
@@ -397,6 +420,12 @@ are missing. Normalized actuals respect explicit normalization exclusions and th
 booking families; excluded activity remains in factual Bank Review. The comparison does not
 annualize partial coverage, hide unassigned spending, treat unclassified outflows as actual
 spending, or modify plans and approvals.
+
+Use audited `CATEGORY_REIMBURSEMENT` only when the owner has confirmed a household spending
+category and treatment but no individual original can be identified. A `reviewActions` entry
+requires the immutable `booking`, explicit `evidence`, and `assignment` with `categoryId` and
+`treatment` (`RECURRING` or `ANNUAL_EXTRA`). A credit reduces spending; a debit correction
+increases it. Neither is earned income or a gross purchase. Do not create an original link.
 
 Unallocated recurring plan amounts stay in planned totals but have no category actual or
 variance. Recurring booked drilldowns remain available when purchases and refunds net to zero.

@@ -26,6 +26,67 @@ import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
   @Test
+  void mixedRentalReceiptKeepsOneBookingAndRecognizesBothPartsOnBookingDate() {
+    var credit = entry(1, "main", null, "2025-02-03", "4150");
+    var decision =
+        new Decision(
+            Kind.MIXED_RENTAL_RECEIPT,
+            null,
+            List.of(),
+            10L,
+            null,
+            null,
+            null,
+            new AnnualBankCashFlows.RentalSplit(
+                new BigDecimal("3800"), new BigDecimal("350"), null, YearMonth.of(2025, 1)));
+    var report = AnnualBankCashFlows.review(2025, List.of(credit), Map.of(credit.id(), decision));
+
+    assertThat(report.bookings()).hasSize(1);
+    assertThat(report.bookings().getFirst().entry()).isEqualTo(credit);
+    assertThat(report.totals().get("PLN").cashChange()).isEqualByComparingTo("4150");
+    assertThat(report.totals().get("PLN").rentalReceipts()).isEqualByComparingTo("3800");
+    assertThat(report.totals().get("PLN").rentalOperatingCosts()).isEqualByComparingTo("-350");
+    assertThat(report.monthlyBreakdowns().getFirst().month()).isEqualTo(YearMonth.of(2025, 2));
+    assertThat(report.monthlyBreakdowns().getFirst().flows().rentalCostCash())
+        .isEqualByComparingTo("350");
+    assertThat(report.normalizedTotals(Entry::amount, Set.of(credit.id())).cashChange()).isZero();
+    var converted =
+        report.normalizedTotals(
+            part ->
+                part.amount()
+                    .multiply(new BigDecimal("0.00518"))
+                    .setScale(2, java.math.RoundingMode.HALF_UP));
+    assertThat(converted.cashChange()).isEqualByComparingTo("21.50");
+    assertThat(converted.rentalOperatingCosts()).isEqualByComparingTo("-1.82");
+    assertThat(converted.rentalReceipts().subtract(converted.rentalOperatingCosts()))
+        .isEqualByComparingTo(converted.cashChange());
+    assertThat(
+            AnnualBankCashFlows.review(
+                    2025,
+                    List.of(credit.withAmount(new BigDecimal("4100"))),
+                    Map.of(credit.id(), decision))
+                .needsReview())
+        .containsExactly(credit.id());
+  }
+
+  @Test
+  void categoryReimbursementsAreSignedSpendingWithoutOriginalLinks() {
+    var credit = entry(1, "main", null, "2025-01-31", "4717");
+    var correction = entry(2, "main", null, "2025-02-03", "-17");
+    var decision = new Decision(Kind.CATEGORY_REIMBURSEMENT, null);
+    var report =
+        AnnualBankCashFlows.review(
+            2025,
+            List.of(credit, correction),
+            Map.of(credit.id(), decision, correction.id(), decision));
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo("-4700");
+    assertThat(report.totals().get("PLN").income()).isZero();
+    assertThat(report.adjustmentAllocations()).isEmpty();
+    assertThat(report.spendingAmounts(report.bookings().getLast()))
+        .containsEntry(correction.id(), correction.amount());
+  }
+
+  @Test
   void unallocatedRentalCostsAndTheirRefundsAreResolvedOutsideHouseholdSpending() {
     var cost = entry(1, "main", null, "2026-01-31", "-85");
     var refund = entry(2, "main", null, "2026-02-03", "24");

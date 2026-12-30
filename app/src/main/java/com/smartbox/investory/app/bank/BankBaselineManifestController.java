@@ -13,6 +13,7 @@ import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -265,7 +266,7 @@ public class BankBaselineManifestController {
       var from = year.atDay(1);
       var through = year.atDay(year.length());
       var coverage = ledger.statementCoverage(portfolioId, from, through);
-      if (!coverage.containsKey(item.sourceAccountId())) {
+      if (item.sourceAccountId() != null && !coverage.containsKey(item.sourceAccountId())) {
         conflicts.add(prefix + "source account is not registered in this portfolio");
         continue;
       }
@@ -273,6 +274,11 @@ public class BankBaselineManifestController {
       var before =
           BankAnnualExtraEstimate.read(jdbc, portfolioId, item.year(), coverage, rows).orElse(null);
       var proposed = BankAnnualExtraEstimate.observe(item, coverage, rows);
+      if (before != null
+          && before.item().sourceAccountId() != null
+          && item.sourceAccountId() == null) {
+        conflicts.add(prefix + "an existing coverage anchor cannot be removed");
+      }
       if (before != null && !before.equals(proposed) && !action.supersedeManual()) {
         conflicts.add(prefix + "existing estimate requires explicit supersession");
       }
@@ -290,6 +296,22 @@ public class BankBaselineManifestController {
       List<ReviewChange> reviews,
       List<Integer> closed,
       List<String> conflicts) {
+    var mixedChanged =
+        reviews.stream()
+            .filter(
+                change -> change.proposed().changesDecision(change.before().current().decision()))
+            .filter(
+                change ->
+                    change.proposed().kind() == Kind.MIXED_RENTAL_RECEIPT
+                        || change.before().current().decision() != null
+                            && change.before().current().decision().kind()
+                                == Kind.MIXED_RENTAL_RECEIPT)
+            .collect(
+                Collectors.toMap(
+                    change -> change.before().current().id(),
+                    ReviewChange::proposed,
+                    (first, ignored) -> first));
+    if (manifest.externalRentalCash().isEmpty() && mixedChanged.isEmpty()) return List.of();
     var changes = new ArrayList<BankRentalCoverage.Change>();
     var blocked = new HashSet<EntryId>();
     compensation
@@ -305,17 +327,29 @@ public class BankBaselineManifestController {
                     (first, ignored) -> first));
     var existing = new HashMap<BankRentalCoverage.Key, BankRentalCoverage.Stored>();
     var taken = new HashMap<EntryId, BankRentalCoverage.Key>();
-    manifest.externalRentalCash().stream()
-        .map(action -> action.item().month().getYear())
-        .distinct()
-        .forEach(
-            year ->
-                BankRentalCoverage.read(jdbc, portfolioId, year)
-                    .forEach(
-                        row -> {
-                          existing.put(row.item().key(), row);
-                          if (row.bookingId() != null) taken.put(row.bookingId(), row.item().key());
-                        }));
+    var explicitUnlinks =
+        manifest.externalRentalCash().stream()
+            .filter(action -> action.supersedeManual() && action.item().coveredBy() == null)
+            .map(action -> action.item().key())
+            .collect(Collectors.toSet());
+    for (var row : BankRentalCoverage.readAll(jdbc, portfolioId)) {
+      var item = row.item();
+      var key = item.key();
+      existing.put(key, row);
+      if (row.bookingId() == null) continue;
+      taken.put(row.bookingId(), key);
+      var change = mixedChanged.get(row.bookingId());
+      if (change != null
+          && !BankRentalCoverage.matches(item, item.coveredBy(), change.nextDecision(), null)
+          && (closed.contains(item.month().getYear()) || !explicitUnlinks.contains(key))) {
+        conflicts.add(
+            change.id()
+                + ": changing the booking would invalidate existing external "
+                + "rental coverage for "
+                + item.month()
+                + "; explicitly unlink open-year coverage first");
+      }
+    }
     var seen = new HashSet<BankRentalCoverage.Key>();
     for (var action : manifest.externalRentalCash()) {
       var item = action.item();
@@ -435,6 +469,50 @@ public class BankBaselineManifestController {
                         && BankReviewEvidence.householdEstimateDestination(account));
   }
 
+  private static final java.util.regex.Pattern TITLE_AMOUNT =
+      java.util.regex.Pattern.compile(
+          "(?<![\\p{L}\\d.,/\\-])[-\\u2212]?[0-9]+(?:[ \\u00a0\\u202f][0-9]{3})*"
+              + "(?:[,.][0-9]{1,12})?(?![\\p{L}\\d.,/\\-])");
+
+  static boolean titleStatesSplit(
+      String title, String currency, BigDecimal rent, BigDecimal reimbursement) {
+    if (title == null) return false;
+    var currencySuffix =
+        java.util.regex.Pattern.compile(
+            "(?iu)^[\\s\\u00a0\\u202f]*"
+                + ("PLN".equals(currency)
+                    ? "(?:PLN|z\\u0142|zl)"
+                    : java.util.regex.Pattern.quote(currency))
+                + "(?!\\p{L})");
+    var tokens = TITLE_AMOUNT.matcher(title).results().toList();
+    var monetary = new ArrayList<BigDecimal>();
+    for (int index = 0; index < tokens.size(); index++) {
+      var token = tokens.get(index);
+      var amount = titleAmount(token.group());
+      if (index > 0) {
+        var previous = tokens.get(index - 1);
+        if (title.substring(previous.end(), token.start()).strip().equals("+")) {
+          var first = titleAmount(previous.group());
+          if (first.compareTo(rent) == 0 && amount.compareTo(reimbursement) == 0
+              || first.compareTo(reimbursement) == 0 && amount.compareTo(rent) == 0) {
+            return true;
+          }
+        }
+      }
+      if (amount.scale() > 0 || currencySuffix.matcher(title.substring(token.end())).find()) {
+        monetary.add(amount);
+      }
+    }
+    return monetary.stream().filter(amount -> amount.compareTo(rent) == 0).count()
+            >= (rent.compareTo(reimbursement) == 0 ? 2 : 1)
+        && monetary.stream().anyMatch(amount -> amount.compareTo(reimbursement) == 0);
+  }
+
+  private static BigDecimal titleAmount(String token) {
+    return new BigDecimal(
+        token.replaceAll("[ \\u00a0\\u202f]", "").replace('\u2212', '-').replace(',', '.'));
+  }
+
   private List<ReviewChange> reconcileReviews(
       long portfolioId,
       Manifest manifest,
@@ -494,6 +572,12 @@ public class BankBaselineManifestController {
       if (action.rentalAssetId() != null
           && !BankReviewEvidence.rentalAvailable(jdbc, portfolioId, action.rentalAssetId()))
         conflicts.add(prefix + "rental holding is not available in this portfolio");
+      if (action.rentalSplit() != null
+          && action.rentalSplit().reimbursementAssetId() != null
+          && !BankReviewEvidence.rentalAvailable(
+              jdbc, portfolioId, action.rentalSplit().reimbursementAssetId())) {
+        conflicts.add(prefix + "reimbursement holding is not available in this portfolio");
+      }
       if (action.assignment() != null
           && action.assignment().categoryId() != null
           && !categories.contains(action.assignment().categoryId())) {
@@ -516,15 +600,18 @@ public class BankBaselineManifestController {
                     row -> new EntryId(row.statementId(), row.sourceOrdinal()),
                     row -> row.transaction().bookingDate().getYear()));
     var accounts = ledger.accounts(portfolioId);
-    var anchoredIds =
+    var evidenceIds =
         changes.stream()
-            .filter(change -> change.proposed().estimateCoverageAccountId() != null)
+            .filter(
+                change ->
+                    change.proposed().estimateCoverageAccountId() != null
+                        || change.proposed().rentalSplit() != null)
             .map(change -> change.before().current().id())
             .collect(Collectors.toSet());
-    var anchoredRows =
+    var evidenceRows =
         rows.stream()
             .filter(
-                row -> anchoredIds.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
+                row -> evidenceIds.contains(new EntryId(row.statementId(), row.sourceOrdinal())))
             .collect(
                 Collectors.toMap(
                     row -> new EntryId(row.statementId(), row.sourceOrdinal()), row -> row));
@@ -550,11 +637,21 @@ public class BankBaselineManifestController {
         var nextKind = nextKinds.get(id);
         if (action.estimateCoverageAccountId() != null
             && !validCardEstimate(
-                anchoredRows.get(id), action.estimateCoverageAccountId(), accounts)) {
+                evidenceRows.get(id), action.estimateCoverageAccountId(), accounts)) {
           conflicts.add(
               prefix
                   + "card estimate requires an outgoing Revolut card booking without a "
                   + "recorded counterparty and a distinct owned everyday-spending destination");
+        }
+        if (action.rentalSplit() != null) {
+          var source = evidenceRows.get(id);
+          var split = action.rentalSplit();
+          if (source == null
+              || !titleStatesSplit(
+                  source.title(), action.booking().currency(),
+                  split.rentAmount(), split.reimbursementAmount())) {
+            conflicts.add(prefix + "the immutable booking title must state both component amounts");
+          }
         }
         if (action.kind() != null
             && (action.kind() != nextKind || previousKinds.get(id) == Kind.OWNED_TRANSFER)) {
@@ -562,9 +659,18 @@ public class BankBaselineManifestController {
         }
         if (action.assignment() != null
             && nextKind != Kind.SPENDING
+            && nextKind != Kind.CATEGORY_REIMBURSEMENT
             && (nextKind == null || !nextKind.estimated())) {
           conflicts.add(
               prefix + "household treatment applies only to spending or an eligible estimate");
+        }
+        if (nextKind == Kind.CATEGORY_REIMBURSEMENT
+            && action.assignment() != null
+            && (action.assignment().categoryId() == null
+                || action.assignment().treatment()
+                    == BankSpendingReview.Treatment.OUTSIDE_BUDGET)) {
+          conflicts.add(
+              prefix + "category reimbursement requires a recurring or annual-extra category");
         }
         if (nextKind == Kind.ESTIMATED_WITHDRAWAL) {
           var priorAssignment = change.before().current().assignment();
@@ -667,6 +773,9 @@ public class BankBaselineManifestController {
         conflicts.add(prefix + "booking already appears as a changed leg");
       if (refund.decision() != null && refund.decision().kind() == Kind.COMPENSATION) {
         conflicts.add(prefix + "refund is part of a confirmed compensation group");
+      } else if (refund.decision() != null && refund.decision().kind().auditedAdjustment()) {
+        conflicts.add(
+            prefix + "replace the audited adjustment through an individual review action");
       } else if ((refund.decision() != null || refund.assignment() != null) && !split.supersede()) {
         conflicts.add(prefix + "existing review; explicit supersession required");
       }
