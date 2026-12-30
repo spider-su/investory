@@ -7,6 +7,7 @@ import com.smartbox.investory.profile.application.AnnualBankCashFlows.Allocation
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Entry;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.EstimateCoverage;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.FundingPurpose;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.shared.currency.CurrencyConversion;
@@ -261,9 +262,16 @@ final class BankReviewEvidence {
             .collect(Collectors.toUnmodifiableSet()),
         accounts.stream()
             .filter(BankReviewEvidence::householdEstimateDestination)
-            .filter(account -> Integer.valueOf(0).equals(coverage.get(account.id())))
-            .filter(account -> !bookedAccounts.contains(account.id()))
-            .map(BankStatementLedger.Account::id)
-            .collect(Collectors.toUnmodifiableSet()));
+            .filter(
+                account ->
+                    coverage.containsKey(account.id()) || bookedAccounts.contains(account.id()))
+            .collect(
+                Collectors.toUnmodifiableMap(
+                    BankStatementLedger.Account::id,
+                    account ->
+                        coverage.getOrDefault(account.id(), 0) > 0
+                                || bookedAccounts.contains(account.id())
+                            ? EstimateCoverage.COVERED
+                            : EstimateCoverage.UNCOVERED)));
   }
 }

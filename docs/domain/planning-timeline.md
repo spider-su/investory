@@ -298,7 +298,11 @@ run `/dry-run`, check that exactly two expected estimates appear with no conflic
 identical `manifest` and returned `previewSha256` to `/apply`. Do not relax the guard or edit
 bookings if the preview conflicts. A separate statement is not needed for estimation: any
 verified statement coverage or any booked row on the anchor account in the booking year blocks
-new estimates and suppresses existing ones. A suppressed top-up retains its saved anchor: bulk
+new estimates and suppresses existing ones. A valid covered top-up is a resolved, non-spending
+cash movement, shown as **Card top-up (destination covered)** even without a matching credit.
+It contributes to transfer cash totals but is not a matched owned transfer. If the anchor is no
+longer a valid household destination or its coverage is unknown, the top-up remains in review.
+A suppressed top-up retains its saved anchor: bulk
 review cannot reset or reclassify it, and an individual manifest action cannot remove the anchor
 to turn it into booked spending. If the imported destination includes a corresponding credit,
 an audited, explicitly evidenced balanced compensation group can reconcile the two legs as a

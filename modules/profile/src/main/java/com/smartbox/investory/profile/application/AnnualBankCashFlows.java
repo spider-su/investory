@@ -1,6 +1,5 @@
 package com.smartbox.investory.profile.application;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -55,7 +54,12 @@ public final class AnnualBankCashFlows {
         ownedAccountsWithoutCoverage,
         nonOwnedAccounts,
         investmentAccounts,
-        Set.of());
+        Map.of());
+  }
+
+  public enum EstimateCoverage {
+    COVERED,
+    UNCOVERED
   }
 
   public static Report review(
@@ -65,7 +69,7 @@ public final class AnnualBankCashFlows {
       Set<String> ownedAccountsWithoutCoverage,
       Set<String> nonOwnedAccounts,
       Set<String> investmentAccounts,
-      Set<Long> uncoveredEstimateAccountIds) {
+      Map<Long, EstimateCoverage> estimateCoverage) {
     var rows = source.stream().sorted(BOOKING_ORDER).toList();
     Map<EntryId, Entry> byId =
         rows.stream().collect(Collectors.toUnmodifiableMap(Entry::id, Function.identity()));
@@ -86,9 +90,15 @@ public final class AnnualBankCashFlows {
           && decision.estimateCoverageAccountId() != null
           && entry.counterpartyAccount() == null
           && entry.amount().signum() < 0
-          && !nonOwnedAccounts.contains(entry.account())
-          && uncoveredEstimateAccountIds.contains(decision.estimateCoverageAccountId())) {
-        automaticKinds.put(entry.id(), Kind.ESTIMATED_ALLOCATION);
+          && !nonOwnedAccounts.contains(entry.account())) {
+        var destinationCoverage = estimateCoverage.get(decision.estimateCoverageAccountId());
+        if (destinationCoverage != null) {
+          automaticKinds.put(
+              entry.id(),
+              destinationCoverage == EstimateCoverage.COVERED
+                  ? Kind.COVERED_CARD_TOP_UP
+                  : Kind.ESTIMATED_ALLOCATION);
+        }
       }
       if (!eligibleTransfer(entry, decisions, nonOwnedAccounts)) continue;
       var matches = matches(entry, transferCandidates);
@@ -167,7 +177,8 @@ public final class AnnualBankCashFlows {
               automaticKinds,
               alreadyRefunded,
               adjustmentAllocations);
-      case OWNED_TRANSFER, REVIEW, ESTIMATED_ALLOCATION, RENTAL_REFUND -> Kind.REVIEW;
+      case OWNED_TRANSFER, COVERED_CARD_TOP_UP, REVIEW, ESTIMATED_ALLOCATION, RENTAL_REFUND ->
+          Kind.REVIEW;
     };
   }
 
@@ -277,6 +288,7 @@ public final class AnnualBankCashFlows {
     REIMBURSEMENT,
     REVERSAL,
     OWNED_TRANSFER,
+    COVERED_CARD_TOP_UP,
     COMPENSATION,
     REVIEW;
 
@@ -323,7 +335,7 @@ public final class AnnualBankCashFlows {
       Long rentalAssetId,
       FundingPurpose fundingPurpose,
       Long spendingRuleId,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Long estimateCoverageAccountId) {
+      Long estimateCoverageAccountId) {
     public Decision {
       allocations = allocations == null ? List.of() : List.copyOf(allocations);
       if (estimateCoverageAccountId != null
@@ -446,7 +458,9 @@ public final class AnnualBankCashFlows {
           updatedSpending,
           kind.estimated() ? estimatedSpending.subtract(amount) : estimatedSpending,
           kind == Kind.TAX ? tax.subtract(amount) : tax,
-          kind == Kind.OWNED_TRANSFER || kind == Kind.COMPENSATION
+          kind == Kind.OWNED_TRANSFER
+                  || kind == Kind.COMPENSATION
+                  || kind == Kind.COVERED_CARD_TOP_UP
               ? transfers.add(amount)
               : transfers,
           kind == Kind.EXCEPTIONAL ? exceptional.add(amount) : exceptional,
@@ -651,7 +665,9 @@ public final class AnnualBankCashFlows {
     }
 
     public BigDecimal transfers() {
-      return amount(Kind.OWNED_TRANSFER).add(amount(Kind.COMPENSATION));
+      return amount(Kind.OWNED_TRANSFER)
+          .add(amount(Kind.COMPENSATION))
+          .add(amount(Kind.COVERED_CARD_TOP_UP));
     }
 
     public BigDecimal exceptional() {

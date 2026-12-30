@@ -25,6 +25,7 @@ import com.smartbox.investory.integrations.bank.BankStatementLedger;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.AccountRole;
 import com.smartbox.investory.integrations.bank.BankStatementLedger.LedgerTransaction;
 import com.smartbox.investory.integrations.bank.ExternalBankTransaction;
+import com.smartbox.investory.profile.application.AnnualBankCashFlows.Decision;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.EntryId;
 import com.smartbox.investory.profile.application.AnnualBankCashFlows.Kind;
 import com.smartbox.investory.retirement.api.RetirementAnnualCostsApi;
@@ -51,6 +52,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(
@@ -553,6 +555,7 @@ class AnnualBankReviewHistoricalFxIT {
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("2088,PLN,-41,0,0,20,")));
+    assertCardTopUpReport(statement, 1, "REVIEW", "0", false);
 
     jdbc.update(
         """
@@ -567,7 +570,12 @@ class AnnualBankReviewHistoricalFxIT {
         day);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-41,0,0,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-41,0,0,0,0,true,-20,")));
+    assertCardTopUpReport(statement, 1, "COVERED_CARD_TOP_UP", "0", true);
+    ledger.configureAccount(1, destination, "Synthetic household wallet", AccountRole.FAMILY, true);
+    assertCardTopUpReport(statement, 1, "REVIEW", "0", true);
+    ledger.configureAccount(
+        1, destination, "Synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
 
     ledger.configureAccount(
         1, unrelated, "Second synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
@@ -587,7 +595,7 @@ class AnnualBankReviewHistoricalFxIT {
             INSERT INTO investory.bank_ledger_statement
                 (account_id, source_sha256, period_start, period_end, opening_balance,
                  closing_balance, transaction_count, verified_coverage)
-            VALUES (?, ?, ?, ?, 10, 14, 2, false) RETURNING id
+            VALUES (?, ?, ?, ?, 10, 3, 1, false) RETURNING id
             """,
             Long.class,
             unrelated,
@@ -599,12 +607,8 @@ class AnnualBankReviewHistoricalFxIT {
         INSERT INTO investory.bank_ledger_transaction
             (statement_id, source_ordinal, booking_date, operation_date, description,
              signed_amount, balance_after)
-        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3),
-               (?, 2, ?, ?, 'Synthetic wallet credit', 11, 14)
+        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3)
         """,
-        destinationStatement,
-        day,
-        day,
         destinationStatement,
         day,
         day);
@@ -613,7 +617,8 @@ class AnnualBankReviewHistoricalFxIT {
         destinationStatement);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,0,true,-31,")));
+    assertCardTopUpReport(statement, 3, "COVERED_CARD_TOP_UP", "7", true);
 
     var spendingOverride =
         new Manifest(
@@ -677,11 +682,41 @@ class AnnualBankReviewHistoricalFxIT {
         .isEqualTo(unrelated);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,")));
 
+    var creditDate = day.plusDays(1);
+    String creditChecksum = "9d".repeat(32);
+    long creditStatement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+                (account_id, source_sha256, period_start, period_end, opening_balance,
+                 closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 3, 14, 1, false) RETURNING id
+            """,
+            Long.class,
+            unrelated,
+            creditChecksum,
+            creditDate,
+            creditDate);
+    jdbc.update(
+        """
+        INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+        VALUES (?, 1, ?, ?, 'Synthetic wallet credit', 11, 14)
+        """,
+        creditStatement,
+        creditDate,
+        creditDate);
     var walletCredit =
         new Booking(
-            "9c".repeat(32), "synthetic-card-topup-unrelated", 2, day, new BigDecimal("11"), "PLN");
+            creditChecksum,
+            "synthetic-card-topup-unrelated",
+            1,
+            creditDate,
+            new BigDecimal("11"),
+            "PLN");
     applyManifest(
         base,
         new Manifest(
@@ -695,9 +730,54 @@ class AnnualBankReviewHistoricalFxIT {
                         spendingOverride.reviewActions().getFirst().booking(), walletCredit)))));
     assertThat(BankReviewEvidence.decisions(1, jdbc).get(new EntryId(statement, 3)).kind())
         .isEqualTo(Kind.COMPENSATION);
+    assertThat(
+            json.treeToValue(
+                    auditedPriorDecision(
+                        "synthetic-card-top-up-reconciled", "{groups,0,before,0,current,decision}"),
+                    Decision.class)
+                .estimateCoverageAccountId())
+        .isEqualTo(unrelated);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
         .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+  }
+
+  private void assertCardTopUpReport(
+      long statement, int ordinal, String kind, String spending, boolean coverageAvailable) {
+    var start = LocalDate.of(2088, 1, 1);
+    var end = start.plusYears(1).minusDays(1);
+    var report =
+        BankReviewEvidence.report(
+            2088,
+            ledger.transactions(1, start, end),
+            BankReviewEvidence.decisions(1, jdbc),
+            ledger.accounts(1),
+            coverageAvailable ? ledger.statementCoverage(1, start, end) : Map.of());
+    var id = new EntryId(statement, ordinal);
+    assertThat(report.bookings())
+        .filteredOn(booking -> booking.entry().id().equals(id))
+        .singleElement()
+        .satisfies(
+            booking -> {
+              assertThat(booking.kind().name()).isEqualTo(kind);
+              assertThat(booking.entry().counterpartyAccount()).isNull();
+              assertThat(report.spendingAmounts(booking)).isEmpty();
+            });
+    assertThat(report.needsReview().contains(id)).isEqualTo("REVIEW".equals(kind));
+    assertThat(report.totals().get("PLN").spending()).isEqualByComparingTo(spending);
+  }
+
+  private JsonNode auditedPriorDecision(String manifestId, String path) {
+    return json.readTree(
+        jdbc.queryForObject(
+            """
+            SELECT (reconciliation #> CAST(? AS text[]))::text
+            FROM investory.bank_review_manifest_audit
+            WHERE portfolio_id = 1 AND manifest_id = ?
+            """,
+            String.class,
+            path,
+            manifestId));
   }
 
   @Test
@@ -834,6 +914,10 @@ class AnnualBankReviewHistoricalFxIT {
                         category, BankSpendingReview.Treatment.ANNUAL_EXTRA),
                     null)));
     applyManifest(base, extra);
+    var prior =
+        auditedPriorDecision("synthetic-withdrawal-extra", "{reviews,0,before,current,decision}");
+    assertThat(prior.path("kind").asString()).isEqualTo("ESTIMATED_WITHDRAWAL");
+    assertThat(prior.has("estimateCoverageAccountId")).isFalse();
     assertThat(
             jdbc.queryForObject(
                 "SELECT treatment FROM investory.bank_spending_assignment WHERE statement_id = ? AND source_ordinal = 1",

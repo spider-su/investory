@@ -1415,6 +1415,10 @@ public class AnnualBankReviewController {
     } catch (IllegalArgumentException e) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown review classification");
     }
+    if (kind == Kind.COVERED_CARD_TOP_UP) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Card top-up coverage is determined from destination evidence");
+    }
     boolean adjustment = kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL;
     if (!kind.acceptsRentalAsset(rentalAssetId)
         || (kind == Kind.BUSINESS_FUNDING) != (purpose != null)
@@ -2377,6 +2381,7 @@ public class AnnualBankReviewController {
       return switch (kind) {
         case REVIEW -> "Needs review";
         case OWNED_TRANSFER -> "Owned transfer";
+        case COVERED_CARD_TOP_UP -> "Card top-up (destination covered)";
         case COMPENSATION -> "Compensating transfer";
         case ESTIMATED_ALLOCATION -> "Estimated allocation";
         case RENTAL_RECEIPT -> "Rental receipt";

@@ -12,10 +12,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import org.springframework.boot.jackson.JacksonMixin;
 
 /** Reconciles explicitly evidenced groups without auto-matching equal amounts. */
 final class BankBaselineManifest {
   private BankBaselineManifest() {}
+
+  @JacksonMixin(Decision.class)
+  interface DecisionAuditJson {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    Long estimateCoverageAccountId();
+  }
 
   static ReviewChange reconcileReviewAction(
       ReviewAction action, Current current, List<String> conflicts) {
@@ -378,7 +385,13 @@ final class BankBaselineManifest {
           || (kind == null && assignment == null && normalization == null)
           || (kind != null
               && switch (kind) {
-                case OWNED_TRANSFER, COMPENSATION, REFUND, REIMBURSEMENT, REVERSAL -> true;
+                case OWNED_TRANSFER,
+                    COVERED_CARD_TOP_UP,
+                    COMPENSATION,
+                    REFUND,
+                    REIMBURSEMENT,
+                    REVERSAL ->
+                    true;
                 default -> false;
               })) {
         throw new IllegalArgumentException("Invalid individual bank review action");
