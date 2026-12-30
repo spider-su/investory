@@ -241,6 +241,15 @@ final class BankReviewEvidence {
                 account -> coverage.getOrDefault(account.id(), 0)));
   }
 
+  static boolean missingCardCounterparty(BankStatementLedger.LedgerTransaction row) {
+    return missingCardAccount(row.transaction().counterpartyAccount())
+        && missingCardAccount(row.rawCounterpartyAccount());
+  }
+
+  private static boolean missingCardAccount(String account) {
+    return account == null || "''".equals(account);
+  }
+
   static AnnualBankCashFlows.Report report(
       int year,
       List<BankStatementLedger.LedgerTransaction> rows,
@@ -258,10 +267,16 @@ final class BankReviewEvidence {
             .map(
                 row -> {
                   var transaction = row.transaction();
+                  var id = new EntryId(row.statementId(), row.sourceOrdinal());
+                  var decision = decisions.get(id);
                   return new Entry(
-                      new EntryId(row.statementId(), row.sourceOrdinal()),
+                      id,
                       transaction.externalAccountId(),
-                      transaction.counterpartyAccount(),
+                      decision != null
+                              && decision.estimateCoverageAccountId() != null
+                              && missingCardCounterparty(row)
+                          ? null
+                          : transaction.counterpartyAccount(),
                       transaction.bookingDate(),
                       transaction.currency(),
                       transaction.amount());

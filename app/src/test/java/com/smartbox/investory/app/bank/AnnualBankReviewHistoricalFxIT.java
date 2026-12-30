@@ -486,7 +486,7 @@ class AnnualBankReviewHistoricalFxIT {
             INSERT INTO investory.bank_ledger_statement
                 (account_id, source_sha256, period_start, period_end, opening_balance,
                  closing_balance, transaction_count, verified_coverage)
-            VALUES (?, ?, ?, ?, 100, 59, 3, true) RETURNING id
+            VALUES (?, ?, ?, ?, 100, 56, 6, true) RETURNING id
             """,
             Long.class,
             source,
@@ -497,20 +497,41 @@ class AnnualBankReviewHistoricalFxIT {
         """
         INSERT INTO investory.bank_ledger_transaction
             (statement_id, source_ordinal, booking_date, operation_date, description, title,
-             signed_amount, balance_after)
-        VALUES (?, 1, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -20, 80),
-               (?, 2, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Other merchant', -10, 70),
-               (?, 3, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -11, 59)
+             signed_amount, balance_after, counterparty_account, counterparty_account_raw)
+        VALUES (?, 1, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', ?, -20, 80, ?, ?),
+               (?, 2, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Other**1234*     /Dublin     DATA TRANSAKCJI: 2088-01-08', -10, 70, ?, ?),
+               (?, 3, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -11, 59, null, null),
+               (?, 4, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -1, 58, 'synthetic-known-account', ?),
+               (?, 5, ?, ?, 'ZAKUP PRZY UŻYCIU KARTY', 'Revolut', -1, 57, ?, 'synthetic-known-account'),
+               (?, 6, ?, ?, 'PRZELEW', 'Revolut', -1, 56, ?, ?)
         """,
         statement,
         day,
         day,
+        "Revolut**1234*     /Dublin     DATA TRANSAKCJI: 2088-01-08",
+        "''",
+        "''",
+        statement,
+        day,
+        day,
+        "''",
+        "''",
         statement,
         day,
         day,
         statement,
         day,
-        day);
+        day,
+        "''",
+        statement,
+        day,
+        day,
+        "''",
+        statement,
+        day,
+        day,
+        "''",
+        "''");
     String base = "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/";
     String payload =
         """
@@ -534,28 +555,33 @@ class AnnualBankReviewHistoricalFxIT {
     }
     ledger.configureAccount(
         1, destination, "Synthetic household wallet", AccountRole.EVERYDAY_SPENDING, true);
-    mvc.perform(
-            post(base + "dry-run")
-                .with(csrf())
-                .with(user("admin").roles("ADMIN"))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(payload.formatted(checksum, 2, day, -10, destination, category)))
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.reconciliation.conflicts").isNotEmpty());
+    for (int ordinal : List.of(2, 4, 5, 6)) {
+      mvc.perform(
+              post(base + "dry-run")
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(
+                      payload.formatted(
+                          checksum, ordinal, day, ordinal == 2 ? -10 : -1, destination, category)))
+          .andExpect(status().isOk())
+          .andExpect(
+              jsonPath("$.reconciliation.conflicts[0]", containsString("card estimate requires")));
+    }
     var manifest =
         json.readValue(
             payload.formatted(checksum, 1, day, -20, destination, category), Manifest.class);
     applyManifest(base, manifest);
     assertThat(
             jdbc.queryForObject(
-                "SELECT counterparty_account FROM investory.bank_ledger_transaction WHERE statement_id = ? AND source_ordinal = 1",
+                "SELECT counterparty_account || counterparty_account_raw FROM investory.bank_ledger_transaction WHERE statement_id = ? AND source_ordinal = 1",
                 String.class,
                 statement))
-        .isNull();
+        .isEqualTo("''''");
     String csv = "/portfolios/1/annual-bank-review/2088/totals.csv";
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-41,0,0,20,")));
+        .andExpect(content().string(containsString("2088,PLN,-44,0,0,20,")));
     assertCardTopUpReport(statement, 1, "REVIEW", "0", false);
 
     jdbc.update(
@@ -571,7 +597,7 @@ class AnnualBankReviewHistoricalFxIT {
         day);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-41,0,0,0,0,true,-20,")));
+        .andExpect(content().string(containsString("2088,PLN,-44,0,0,0,0,true,-20,")));
     assertCardTopUpReport(statement, 1, "COVERED_CARD_TOP_UP", "0", true);
     ledger.configureAccount(1, destination, "Synthetic household wallet", AccountRole.FAMILY, true);
     assertCardTopUpReport(statement, 1, "REVIEW", "0", true);
@@ -589,7 +615,7 @@ class AnnualBankReviewHistoricalFxIT {
             Manifest.class));
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-41,0,0,11,")));
+        .andExpect(content().string(containsString("2088,PLN,-44,0,0,11,")));
     long destinationStatement =
         jdbc.queryForObject(
             """
@@ -618,7 +644,7 @@ class AnnualBankReviewHistoricalFxIT {
         destinationStatement);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,0,true,-31,")));
+        .andExpect(content().string(containsString("2088,PLN,-51,0,7,0,0,true,-31,")));
     assertCardTopUpReport(statement, 3, "COVERED_CARD_TOP_UP", "7", true);
 
     var spendingOverride =
@@ -683,7 +709,7 @@ class AnnualBankReviewHistoricalFxIT {
         .isEqualTo(unrelated);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-51,0,7,0,")));
 
     var creditDate = day.plusDays(1);
     String creditChecksum = "9d".repeat(32);
@@ -740,7 +766,7 @@ class AnnualBankReviewHistoricalFxIT {
         .isEqualTo(unrelated);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-40,0,7,0,")));
   }
 
   private void assertCardTopUpReport(
@@ -1856,7 +1882,9 @@ class AnnualBankReviewHistoricalFxIT {
           ordinal,
           date,
           date,
-          ordinal == 1 ? "Rent 3 800,00 + costs 350,00" : "Synthetic credit",
+          ordinal == 1
+              ? "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary"
+              : "Synthetic credit",
           amount,
           balance);
       var booking = new Booking(hash, account, ordinal, date, amount, "PLN");
@@ -1865,7 +1893,7 @@ class AnnualBankReviewHistoricalFxIT {
             case 1 ->
                 new BankBaselineManifest.ReviewAction(
                     "mixed-rent",
-                    "Title establishes both amounts; December rent confirmed",
+                    "Title itemizes costs; owner confirms residual rent for December",
                     false,
                     booking,
                     Kind.MIXED_RENTAL_RECEIPT,
@@ -2110,6 +2138,51 @@ class AnnualBankReviewHistoricalFxIT {
     applyManifest(base, manifest);
     assertThat(BankAnnualExtraEstimate.read(jdbc, 1, year, Map.of(), List.of()).orElseThrow())
         .isEqualTo(new BankAnnualExtraEstimate.Observation(item, false));
+    var offAccount =
+        new BankAnnualExtraEstimate.Item(
+            year,
+            null,
+            item.amount(),
+            "Owner confirmed outside-account spending and erroneous anchor");
+    var removeAnchor =
+        new Manifest(
+            "synthetic-travel-correct-anchor",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankAnnualExtraEstimate.Action(offAccount, true)));
+    var sameEvidence = new BankAnnualExtraEstimate.Item(year, null, item.amount(), item.evidence());
+    var unsupportedCorrection =
+        new Manifest(
+            "synthetic-travel-same-evidence",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankAnnualExtraEstimate.Action(sameEvidence, true)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(unsupportedCorrection)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath(
+                "$.reconciliation.conflicts[0]", containsString("fresh off-account evidence")));
+    applyManifest(base, removeAnchor);
+    assertThat(BankAnnualExtraEstimate.read(jdbc, 1, year, Map.of(), List.of()))
+        .contains(new BankAnnualExtraEstimate.Observation(offAccount, false));
+    applyManifest(
+        base,
+        new Manifest(
+            "synthetic-travel-reattach-anchor",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankAnnualExtraEstimate.Action(item, true))));
     jdbc.update(
         """
         INSERT INTO investory.bank_ledger_statement
@@ -2126,6 +2199,24 @@ class AnnualBankReviewHistoricalFxIT {
                     jdbc, 1, year, ledger.statementCoverage(1, date, date), List.of())
                 .orElseThrow())
         .isEqualTo(new BankAnnualExtraEstimate.Observation(item, true));
+    var coveredCorrection =
+        new Manifest(
+            "synthetic-travel-covered-anchor",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new BankAnnualExtraEstimate.Action(offAccount, true)));
+    mvc.perform(
+            post(base + "dry-run")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(coveredCorrection)))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath(
+                "$.reconciliation.conflicts[0]", containsString("verified coverage or bookings")));
   }
 
   private String manifestPreview(String base, Manifest manifest) throws Exception {

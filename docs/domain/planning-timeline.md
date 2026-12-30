@@ -280,8 +280,10 @@ individual `reviewActions` item with `kind: ESTIMATED_ALLOCATION` and
 `estimateCoverageAccountId` set to the verified Revolut destination's registered **ledger account
 ID**. Verify the destination with the owner and confirm it is a separate account in the same
 portfolio with role `EVERYDAY_SPENDING`; the source must be owned by that portfolio. The original
-booking must be a debit, have no raw or normalized counterparty account, and have exact statement
-title `Revolut` and operation `ZAKUP PRZY UŻYCIU KARTY` (case-insensitive, trimmed). The title never
+booking must be a debit with no raw or normalized counterparty account (`null` or the exact mBank
+empty placeholder `''`). The operation must be `ZAKUP PRZY UŻYCIU KARTY` and the title must be
+`Revolut` or the mBank masked-card form `Revolut**1234*     /Dublin     DATA TRANSAKCJI: YYYY-MM-DD`
+(case-insensitive, trimmed). The original evidence stays unchanged. The title never
 triggers automatic classification. The anchor belongs to the audited decision only, not the
 booking or reciprocal transfer matcher. Without an anchor, the existing exact-account estimate path
 is unchanged.
@@ -328,9 +330,13 @@ incomplete statement coverage, and confirmed decisions blocked on evidence.
 
 For a single title-evidenced credit covering both rent and costs, use an audited
 `MIXED_RENTAL_RECEIPT`. Set the rent's `rentalAssetId` and `rentalSplit` with positive
-`rentAmount` and `reimbursementAmount` stated in the immutable booking title; they must sum to
-the source credit in its currency. The title must show both as currency-marked or decimal amounts,
-or as an explicit addition (for example `100 + 20`); dates and invoice numbers are not amounts.
+`rentAmount` and `reimbursementAmount` that sum to the source credit in its currency.
+The immutable title can show both as currency-marked or decimal amounts, or as an explicit
+addition (for example `100 + 20`). It can also name the rent without pricing it and add two or
+more separately named, currency-marked costs (for example `Rent + 5PLN water + 15PLN power`).
+All those costs must sum to `reimbursementAmount`; the remainder is owner-confirmed rent.
+Dates, bare day/month numbers such as `12.01`, invoice numbers, and repeated cost labels do not
+establish component amounts. Mark an ambiguous decimal with its currency.
 Set `reimbursementAssetId` only if that holding is known.
 Supply `rentalPeriod` (`YYYY-MM`) only when established; do not infer it from the booking date.
 The source row stays intact and both amounts are recognized once, on its booking date.
@@ -408,6 +414,9 @@ the system cannot safely allocate the balance to uncovered months. If a formerly
 source is identified, attach it by superseding the estimate in a new guarded manifest; unrelated
 imports never suppress unanchored evidence. The dry-run shows whether it is suppressed and
 rejects changes for a closed Planning year.
+An incorrectly assigned source can be removed with `supersedeManual: true` and fresh evidence
+that the expense was paid off account, but only if the old source has no relevant verified
+coverage or bookings. A covered source cannot be removed or replaced.
 
 `OUTSIDE_BUDGET` is an explicit Bank Review spending treatment. It keeps booked payments and
 refunds visible in cash totals and in their own comparison row, but out of household variance,

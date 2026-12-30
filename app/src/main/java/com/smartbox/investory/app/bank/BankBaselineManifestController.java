@@ -22,9 +22,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -276,8 +278,13 @@ public class BankBaselineManifestController {
       var proposed = BankAnnualExtraEstimate.observe(item, coverage, rows);
       if (before != null
           && before.item().sourceAccountId() != null
-          && item.sourceAccountId() == null) {
-        conflicts.add(prefix + "an existing coverage anchor cannot be removed");
+          && !before.item().sourceAccountId().equals(item.sourceAccountId())) {
+        if (before.covered()) {
+          conflicts.add(prefix + "the existing source has verified coverage or bookings");
+        } else if (item.sourceAccountId() == null
+            && before.item().evidence().strip().equalsIgnoreCase(item.evidence().strip())) {
+          conflicts.add(prefix + "removing the source requires fresh off-account evidence");
+        }
       }
       if (before != null && !before.equals(proposed) && !action.supersedeManual()) {
         conflicts.add(prefix + "existing estimate requires explicit supersession");
@@ -446,6 +453,12 @@ public class BankBaselineManifestController {
     }
   }
 
+  private static final Pattern REVOLUT_CARD_TITLE =
+      Pattern.compile(
+          "Revolut(?:\\*\\*[0-9]{4}\\*\\h+/[\\p{L}\\p{M}][\\p{L}\\p{M} .'-]*"
+              + "\\h+DATA TRANSAKCJI:\\h+[0-9]{4}-[0-9]{2}-[0-9]{2})?",
+          Pattern.CASE_INSENSITIVE);
+
   private static boolean validCardEstimate(
       BankStatementLedger.LedgerTransaction row,
       long destinationId,
@@ -453,10 +466,9 @@ public class BankBaselineManifestController {
     if (row == null || row.accountId() == destinationId) return false;
     var booking = row.transaction();
     return booking.amount().signum() < 0
-        && booking.counterpartyAccount() == null
-        && row.rawCounterpartyAccount() == null
+        && BankReviewEvidence.missingCardCounterparty(row)
         && row.title() != null
-        && "Revolut".equalsIgnoreCase(row.title().strip())
+        && REVOLUT_CARD_TITLE.matcher(row.title().strip()).matches()
         && booking.remittanceInformation() != null
         && "ZAKUP PRZY U\u017bYCIU KARTY".equalsIgnoreCase(booking.remittanceInformation().strip())
         && accounts.stream()
@@ -469,29 +481,31 @@ public class BankBaselineManifestController {
                         && BankReviewEvidence.householdEstimateDestination(account));
   }
 
-  private static final java.util.regex.Pattern TITLE_AMOUNT =
-      java.util.regex.Pattern.compile(
-          "(?<![\\p{L}\\d.,/\\-])[-\\u2212]?[0-9]+(?:[ \\u00a0\\u202f][0-9]{3})*"
-              + "(?:[,.][0-9]{1,12})?(?![\\p{L}\\d.,/\\-])");
+  private static final String TITLE_NUMBER =
+      "[0-9]+(?:[ \\u00a0\\u202f][0-9]{3})*(?:[,.][0-9]{1,12})?";
+  private static final Pattern TITLE_AMOUNT =
+      Pattern.compile("(?<![\\p{L}\\d.,/\\-])[-\\u2212]?" + TITLE_NUMBER + "(?![\\p{L}\\d.,/\\-])");
+  private static final Pattern UNPRICED_TITLE_LABEL =
+      Pattern.compile("\\p{L}[\\p{L}\\p{M}\\p{Zs} ().,'-]*");
+  private static final Pattern DAY_MONTH =
+      Pattern.compile("(?:0?[1-9]|[12][0-9]|3[01])\\.(?:0[1-9]|1[0-2])");
 
   static boolean titleStatesSplit(
       String title, String currency, BigDecimal rent, BigDecimal reimbursement) {
     if (title == null) return false;
-    var currencySuffix =
-        java.util.regex.Pattern.compile(
-            "(?iu)^[\\s\\u00a0\\u202f]*"
-                + ("PLN".equals(currency)
-                    ? "(?:PLN|z\\u0142|zl)"
-                    : java.util.regex.Pattern.quote(currency))
-                + "(?!\\p{L})");
+    var currencyMarker = "PLN".equals(currency) ? "(?:PLN|z\\u0142|zl)" : Pattern.quote(currency);
+    var currencySuffix = Pattern.compile("(?iu)^[\\s\\p{Zs}]*" + currencyMarker + "(?!\\p{L})");
     var tokens = TITLE_AMOUNT.matcher(title).results().toList();
     var monetary = new ArrayList<BigDecimal>();
     for (int index = 0; index < tokens.size(); index++) {
       var token = tokens.get(index);
+      boolean currencyMarked = currencySuffix.matcher(title.substring(token.end())).find();
+      if (!currencyMarked && DAY_MONTH.matcher(token.group()).matches()) continue;
       var amount = titleAmount(token.group());
       if (index > 0) {
         var previous = tokens.get(index - 1);
-        if (title.substring(previous.end(), token.start()).strip().equals("+")) {
+        if (title.substring(previous.end(), token.start()).strip().equals("+")
+            && !DAY_MONTH.matcher(previous.group()).matches()) {
           var first = titleAmount(previous.group());
           if (first.compareTo(rent) == 0 && amount.compareTo(reimbursement) == 0
               || first.compareTo(reimbursement) == 0 && amount.compareTo(rent) == 0) {
@@ -499,13 +513,42 @@ public class BankBaselineManifestController {
           }
         }
       }
-      if (amount.scale() > 0 || currencySuffix.matcher(title.substring(token.end())).find()) {
+      if (amount.scale() > 0 || currencyMarked) {
         monetary.add(amount);
       }
     }
-    return monetary.stream().filter(amount -> amount.compareTo(rent) == 0).count()
-            >= (rent.compareTo(reimbursement) == 0 ? 2 : 1)
-        && monetary.stream().anyMatch(amount -> amount.compareTo(reimbursement) == 0);
+    return (monetary.stream().filter(amount -> amount.compareTo(rent) == 0).count()
+                >= (rent.compareTo(reimbursement) == 0 ? 2 : 1)
+            && monetary.stream().anyMatch(amount -> amount.compareTo(reimbursement) == 0))
+        || titleItemizesReimbursement(title, currencyMarker, reimbursement);
+  }
+
+  private static boolean titleItemizesReimbursement(
+      String title, String currencyMarker, BigDecimal reimbursement) {
+    var clauses = title.split("\\+", -1);
+    if (clauses.length < 3 || !UNPRICED_TITLE_LABEL.matcher(clauses[0].strip()).matches()) {
+      return false;
+    }
+    var cost =
+        Pattern.compile(
+            "(?iu)("
+                + TITLE_NUMBER
+                + ")[\\s\\p{Zs}]*"
+                + currencyMarker
+                + "[\\s\\p{Zs}]+(\\p{L}[\\p{L}\\p{M}\\p{Zs} ]*)");
+    var labels = new HashSet<String>();
+    var total = BigDecimal.ZERO;
+    for (int index = 1; index < clauses.length; index++) {
+      var clause = cost.matcher(clauses[index].strip());
+      if (!clause.matches()
+          || !labels.add(clause.group(2).replaceAll("\\p{Zs}+", " ").toLowerCase(Locale.ROOT))) {
+        return false;
+      }
+      var amount = titleAmount(clause.group(1));
+      if (amount.signum() <= 0) return false;
+      total = total.add(amount);
+    }
+    return total.compareTo(reimbursement) == 0;
   }
 
   private static BigDecimal titleAmount(String token) {
@@ -650,7 +693,7 @@ public class BankBaselineManifestController {
               || !titleStatesSplit(
                   source.title(), action.booking().currency(),
                   split.rentAmount(), split.reimbursementAmount())) {
-            conflicts.add(prefix + "the immutable booking title must state both component amounts");
+            conflicts.add(prefix + "the immutable booking title must establish the split amounts");
           }
         }
         if (action.kind() != null

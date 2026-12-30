@@ -17,6 +17,52 @@ import org.junit.jupiter.api.Test;
 
 class BankBaselineManifestTest {
   @Test
+  void bareDayMonthNumbersDoNotEstablishMoney() {
+    var rent = new BigDecimal("12.01");
+    var costs = new BigDecimal("25.02");
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent periods 12.01 and 25.02", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent periods 12.01 + 25.02", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "Rent 12.01 PLN and costs 25.02 PLN", "PLN", rent, costs))
+        .isTrue();
+  }
+
+  @Test
+  void mixedTitleCanListCurrencyMarkedCostComponentsWithResidualRent() {
+    var rent = new BigDecimal("3800");
+    var costs = new BigDecimal("350");
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary", "PLN", rent, costs))
+        .isTrue();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + invoice 100 + fee reference 250", "PLN", rent, costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + 175ZL electricity + 175 PLN ELECTRICITY",
+                "PLN",
+                rent,
+                costs))
+        .isFalse();
+    assertThat(
+            BankBaselineManifestController.titleStatesSplit(
+                "PAYMENT FOR THE APARTMENT + 100ZL electricity + 250ZL notary + 20ZL water",
+                "PLN",
+                rent,
+                costs))
+        .isFalse();
+  }
+
+  @Test
   void mixedTitleRequiresMonetaryEvidenceRatherThanDatesOrInvoiceNumbers() {
     var rent = new BigDecimal("2025");
     var costs = new BigDecimal("125");
