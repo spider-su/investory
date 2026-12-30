@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -586,7 +587,7 @@ class AnnualBankReviewHistoricalFxIT {
             INSERT INTO investory.bank_ledger_statement
                 (account_id, source_sha256, period_start, period_end, opening_balance,
                  closing_balance, transaction_count, verified_coverage)
-            VALUES (?, ?, ?, ?, 10, 3, 1, false) RETURNING id
+            VALUES (?, ?, ?, ?, 10, 14, 2, false) RETURNING id
             """,
             Long.class,
             unrelated,
@@ -598,8 +599,12 @@ class AnnualBankReviewHistoricalFxIT {
         INSERT INTO investory.bank_ledger_transaction
             (statement_id, source_ordinal, booking_date, operation_date, description,
              signed_amount, balance_after)
-        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3)
+        VALUES (?, 1, ?, ?, 'Synthetic destination groceries', -7, 3),
+               (?, 2, ?, ?, 'Synthetic wallet credit', 11, 14)
         """,
+        destinationStatement,
+        day,
+        day,
         destinationStatement,
         day,
         day);
@@ -608,7 +613,91 @@ class AnnualBankReviewHistoricalFxIT {
         destinationStatement);
     mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
         .andExpect(status().isOk())
-        .andExpect(content().string(containsString("2088,PLN,-48,0,7,0,")));
+        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+
+    var spendingOverride =
+        new Manifest(
+            "synthetic-card-top-up-spending-override",
+            List.of(),
+            List.of(),
+            List.of(
+                new BankBaselineManifest.ReviewAction(
+                    "top-up",
+                    "Synthetic attempted booked spending override",
+                    true,
+                    new Booking(
+                        checksum,
+                        "synthetic-card-topup-source",
+                        3,
+                        day,
+                        new BigDecimal("-11"),
+                        "PLN"),
+                    Kind.SPENDING,
+                    new BankBaselineManifest.BudgetAssignment(
+                        category, BankSpendingReview.Treatment.RECURRING),
+                    null)));
+    var dryRun =
+        mvc.perform(
+                post(base + "dry-run")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(spendingOverride)))
+            .andExpect(status().isOk())
+            .andReturn();
+    var bulk =
+        mvc.perform(
+                post("/portfolios/1/annual-bank-review/2088/review")
+                    .with(csrf())
+                    .with(user("admin").roles("ADMIN"))
+                    .param("selected", statement + ":3")
+                    .param("classification", "SPENDING")
+                    .param("treatment", "RECURRING")
+                    .param("categoryId", Long.toString(category)))
+            .andExpect(status().is3xxRedirection())
+            .andReturn();
+    var preview = json.readTree(dryRun.getResponse().getContentAsString());
+    assertAll(
+        () -> assertThat(preview.path("reconciliation").path("conflicts").size()).isPositive(),
+        () -> assertThat(bulk.getFlashMap().keySet()).contains("bankReviewError"));
+    mvc.perform(
+            post(base + "apply")
+                .with(csrf())
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    json.writeValueAsString(
+                        new BankBaselineManifestController.Apply(
+                            spendingOverride, preview.path("previewSha256").asString()))))
+        .andExpect(status().isConflict());
+    assertThat(
+            BankReviewEvidence.decisions(1, jdbc)
+                .get(new EntryId(statement, 3))
+                .estimateCoverageAccountId())
+        .isEqualTo(unrelated);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
+
+    var walletCredit =
+        new Booking(
+            "9c".repeat(32), "synthetic-card-topup-unrelated", 2, day, new BigDecimal("11"), "PLN");
+    applyManifest(
+        base,
+        new Manifest(
+            "synthetic-card-top-up-reconciled",
+            List.of(
+                new Compensation(
+                    "wallet-movement",
+                    "Synthetic evidence links both legs of the wallet movement",
+                    true,
+                    List.of(
+                        spendingOverride.reviewActions().getFirst().booking(), walletCredit)))));
+    assertThat(BankReviewEvidence.decisions(1, jdbc).get(new EntryId(statement, 3)).kind())
+        .isEqualTo(Kind.COMPENSATION);
+    mvc.perform(get(csv).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("2088,PLN,-37,0,7,0,")));
   }
 
   @Test
@@ -682,7 +771,8 @@ class AnnualBankReviewHistoricalFxIT {
                 .content(json.writeValueAsString(noCategory)))
         .andExpect(status().isOk())
         .andExpect(
-            jsonPath("$.reconciliation.conflicts[0]").value(containsString("annual-extra category")));
+            jsonPath("$.reconciliation.conflicts[0]")
+                .value(containsString("annual-extra category")));
     var confirmation =
         new Manifest(
             "synthetic-withdrawal-v1",
@@ -835,7 +925,8 @@ class AnnualBankReviewHistoricalFxIT {
                   .param("classification", "RENTAL_COST"))
           .andExpect(status().is3xxRedirection())
           .andExpect(
-              result ->               assertThat(result.getFlashMap().keySet()).doesNotContain("bankReviewError"));
+              result ->
+                  assertThat(result.getFlashMap().keySet()).doesNotContain("bankReviewError"));
     }
     var action =
         new BankBaselineManifest.ReviewAction(

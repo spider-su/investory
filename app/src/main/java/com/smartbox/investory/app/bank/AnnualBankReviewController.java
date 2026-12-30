@@ -1363,6 +1363,12 @@ public class AnnualBankReviewController {
     }
     var ids = selectedInYear(selected, owned, year);
     var savedDecisions = decisions(profileId);
+    if (ids.stream()
+        .map(savedDecisions::get)
+        .anyMatch(decision -> decision != null && decision.estimateCoverageAccountId() != null)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Use an audited manifest to review an anchored card top-up");
+    }
     if (Kind.ESTIMATED_WITHDRAWAL.name().equals(classification)
         || ids.stream()
             .map(savedDecisions::get)

@@ -39,6 +39,12 @@ final class BankBaselineManifest {
     if (changesDecision && decision.kind() == Kind.COMPENSATION) {
       conflicts.add(
           action.id() + ": confirmed compensation cannot be classified one leg at a time");
+    } else if (changesDecision
+        && decision.estimateCoverageAccountId() != null
+        && action.estimateCoverageAccountId() == null) {
+      conflicts.add(
+          action.id()
+              + ": an anchored card top-up cannot be reclassified as an individual booking");
     } else if (changesDecision && !action.supersede()) {
       conflicts.add(action.id() + ": existing classification requires explicit supersession");
     }
