@@ -26,6 +26,34 @@ import org.junit.jupiter.api.Test;
 
 class AnnualBankCashFlowsTest {
   @Test
+  void unallocatedRentalCostsAndTheirRefundsAreResolvedOutsideHouseholdSpending() {
+    var cost = entry(1, "main", null, "2026-01-31", "-85");
+    var refund = entry(2, "main", null, "2026-02-03", "24");
+    var assigned = entry(3, "main", null, "2026-02-04", "-10");
+    var receipt = entry(4, "main", null, "2026-02-05", "150");
+    var report =
+        AnnualBankCashFlows.review(
+            2026,
+            List.of(cost, refund, assigned, receipt),
+            Map.of(
+                cost.id(),
+                new Decision(Kind.RENTAL_COST, null),
+                refund.id(),
+                new Decision(Kind.REFUND, cost.id()),
+                assigned.id(),
+                Decision.rental(Kind.RENTAL_COST, 10),
+                receipt.id(),
+                Decision.rental(Kind.RENTAL_RECEIPT, 10)));
+
+    var totals = report.totals().get("PLN");
+    assertThat(totals.rentalOperatingCosts()).isEqualByComparingTo("71");
+    assertThat(totals.rentalReceipts()).isEqualByComparingTo("150");
+    assertThat(totals.spending()).isZero();
+    assertThat(totals.unclassifiedCount()).isZero();
+    assertThat(report.adjustmentOriginals()).containsEntry(refund.id(), cost.id());
+  }
+
+  @Test
   void rentalRefundOffsetsRentalCostsWithoutFundingHouseholdOrIncreasingRent() {
     var cost = entry(1, "main", null, "2026-01-31", "-85");
     var refund = entry(2, "main", null, "2026-02-03", "24");

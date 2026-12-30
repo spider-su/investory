@@ -783,6 +783,119 @@ class AnnualBankReviewHistoricalFxIT {
   }
 
   @Test
+  void classifiesUnallocatedRentalCostsThroughBothFormsAndAuditedManifest() throws Exception {
+    int year = 2011;
+    var start = LocalDate.of(year, 1, 1);
+    var end = start.withMonth(12).withDayOfMonth(31);
+    String externalAccount = "synthetic-unallocated-rental";
+    String sha = "ab".repeat(32);
+    long account =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_account (profile_id, external_account_id, currency)
+            VALUES (1, ?, 'PLN') RETURNING id
+            """,
+            Long.class,
+            externalAccount);
+    long statement =
+        jdbc.queryForObject(
+            """
+            INSERT INTO investory.bank_ledger_statement
+              (account_id, source_sha256, period_start, period_end, opening_balance,
+               closing_balance, transaction_count, verified_coverage)
+            VALUES (?, ?, ?, ?, 100, 40, 3, true) RETURNING id
+            """,
+            Long.class,
+            account,
+            sha,
+            start,
+            end);
+    for (int ordinal = 1; ordinal <= 3; ordinal++) {
+      jdbc.update(
+          """
+          INSERT INTO investory.bank_ledger_transaction
+            (statement_id, source_ordinal, booking_date, operation_date, description,
+             signed_amount, balance_after)
+          VALUES (?, ?, ?, ?, 'Synthetic property cost', ?, ?)
+          """,
+          statement,
+          ordinal,
+          start.plusDays(ordinal),
+          start.plusDays(ordinal),
+          -10 * ordinal,
+          100 - 5 * ordinal * (ordinal + 1));
+    }
+    String page = "/portfolios/1/annual-bank-review/" + year;
+    for (var route : List.of("decisions", "review")) {
+      mvc.perform(
+              post(page + "/" + route)
+                  .with(csrf())
+                  .with(user("admin").roles("ADMIN"))
+                  .param("selected", statement + (route.equals("decisions") ? ":1" : ":2"))
+                  .param("classification", "RENTAL_COST"))
+          .andExpect(status().is3xxRedirection())
+          .andExpect(
+              result ->               assertThat(result.getFlashMap().keySet()).doesNotContain("bankReviewError"));
+    }
+    var action =
+        new BankBaselineManifest.ReviewAction(
+            "third-cost",
+            "Synthetic evidence confirms a rental cost, but not which property",
+            false,
+            new Booking(sha, externalAccount, 3, start.plusDays(3), new BigDecimal("-30"), "PLN"),
+            Kind.RENTAL_COST,
+            null,
+            null);
+    applyManifest(
+        "/api/v1/portfolios/1/annual-bank-review/baseline-manifests/",
+        new Manifest("synthetic-unallocated-rental", List.of(), List.of(), List.of(action)));
+    assertThat(
+            BankReviewEvidence.decisions(1, jdbc).entrySet().stream()
+                .filter(entry -> entry.getKey().statementId() == statement)
+                .map(Map.Entry::getValue))
+        .hasSize(3)
+        .allMatch(
+            decision -> decision.kind() == Kind.RENTAL_COST && decision.rentalAssetId() == null);
+    mvc.perform(get(page).with(user("admin").roles("ADMIN")))
+        .andExpect(status().isOk())
+        .andExpect(content().string(containsString("Rental operating cost")))
+        .andExpect(content().string(containsString(">Unallocated</div>")));
+    var totalsCsv =
+        mvc.perform(get(page + "/totals.csv").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString()
+            .lines()
+            .toList();
+    var columns = List.of(totalsCsv.getFirst().split(","));
+    var pln =
+        totalsCsv.stream()
+            .filter(line -> line.startsWith(year + ",PLN,"))
+            .findFirst()
+            .orElseThrow()
+            .split(",");
+    assertThat(new BigDecimal(pln[columns.indexOf("rental_cost_cash")]))
+        .isEqualByComparingTo("-60");
+    assertThat(new BigDecimal(pln[columns.indexOf("net_classified_spending")])).isZero();
+    var presentation = mock(RetirementPresentationApi.class);
+    when(presentation.toDisplay(BigDecimal.ZERO, CurrencyType.PLN)).thenReturn(BigDecimal.ZERO);
+    var comparison =
+        new AnnualCostsSpendingComparison(
+                ledger,
+                jdbc,
+                mock(RetirementAnnualCostsApi.class),
+                (amount, target, from, date) -> amount,
+                presentation)
+            .loadObserved(1, CurrencyType.PLN, new Period(start, end, 12, true));
+    assertThat(comparison.unclassifiedCount()).isZero();
+    assertThat(comparison.unassignedCount()).isZero();
+    assertThat(comparison.grossActual()).isZero();
+    assertThat(comparison.fullyCoveredAccounts()).isEqualTo(1);
+    assertThat(comparison.total().variance()).isZero();
+  }
+
+  @Test
   void explicitRentalCoverageReplacesAnEstimateWithoutAddingABankBooking() throws Exception {
     var month = LocalDate.of(2082, 2, 1);
     long asset =

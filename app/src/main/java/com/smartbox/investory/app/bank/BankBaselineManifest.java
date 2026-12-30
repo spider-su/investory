@@ -360,7 +360,7 @@ final class BankBaselineManifest {
           || evidence.isBlank()
           || evidence.length() > 500
           || booking == null
-          || (kind != null && kind.rental()) != (rentalAssetId != null)
+          || (kind == null ? rentalAssetId != null : !kind.acceptsRentalAsset(rentalAssetId))
           || (rentalAssetId != null && rentalAssetId <= 0)
           || (kind == Kind.BUSINESS_FUNDING) != (fundingPurpose != null)
           || (estimateCoverageAccountId != null

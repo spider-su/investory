@@ -302,9 +302,50 @@ new estimates and suppresses existing ones. When destination evidence arrives, r
 as cash movements and classify merchant bookings from their own evidence; the anchor itself does
 not match or reconcile transfer legs. Estimates are not observed merchant spending.
 
-`RENTAL_RECEIPT` and `RENTAL_COST` require a `rentalAssetId` from the portfolio's holdings.
+`RENTAL_RECEIPT` requires a `rentalAssetId` from the portfolio's holdings. For a confirmed
+`RENTAL_COST`, omit `rentalAssetId` (or send `null`) when the property is unknown. Annual Bank
+Review shows **Unallocated** as the property assignment, not as a classification to resolve.
+The booking contributes to aggregate rental operating costs, not household spending. It cannot
+cover a specific property's external cash evidence and does not by itself affect statement coverage,
+household comparison availability, or eligibility to close the financial year.
 A confirmed refund linked to rental costs reduces operating costs on the refund's booking date.
-Its originals must belong to the same holding; it is neither rent received nor a household refund.
+Its originals must have the same property assignment (the same holding or all unallocated).
+It is neither rent received nor a household refund.
+
+After the supporting release and Flyway migration are in place, backfill through the audited
+manifest, not by editing bookings or updating the database directly. Use a new manifest ID and
+a `reviewActions` entry per confirmed cost. The following example uses synthetic evidence:
+
+```json
+{
+  "id": "rental-cost-backfill-2025-01",
+  "reviewActions": [{
+    "id": "cost-1",
+    "evidence": "Invoice confirms a rental operating expense; property not established",
+    "booking": {
+      "account": "synthetic-bank-account",
+      "statementSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ordinal": 12,
+      "bookingDate": "2025-03-18",
+      "signedAmount": -125.00,
+      "currency": "PLN"
+    },
+    "kind": "RENTAL_COST"
+  }]
+}
+```
+
+Use an authorized owner/admin session, its CSRF token, and the exact immutable booking evidence.
+Keep the payload private. POST it to `/dry-run` under the manifest route above; review every match, prior decision,
+spending link, and exclusion. Keep `supersede` omitted unless you have explicitly reviewed and
+intend to replace an existing decision, then set it to `true` on only those actions and preview
+again. Do not override closed years, transfer or adjustment protections. If a prior normalization
+exclusion would wrongly hide a confirmed expense from normalized rental totals, review its reason
+and explicitly request `"normalization": {"excluded": false}` with `supersede: true`.
+Only with a conflict-free preview, POST `{"manifest": <the same object>, "previewSha256": "<returned hash>"}`
+to `/apply`. Confirm `applied: true`, then check the Annual Bank Review rental totals and Annual Costs
+household comparison. If evidence changed, stop and obtain a fresh preview.
+
 `BUSINESS_FUNDING` requires `fundingPurpose`: `RECURRING`, `ANNUAL_EXTRA`, `CAPITAL`, or `UNKNOWN`.
 Only the first two purposes contribute to the booked household funding balance. Use
 `ESTIMATED_WITHDRAWAL` with an existing portfolio category, `RECURRING` or `ANNUAL_EXTRA` treatment,

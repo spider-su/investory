@@ -147,10 +147,7 @@ public final class AnnualBankCashFlows {
           current.amount().signum() > 0 && decision.rentalAssetId() != null
               ? Kind.RENTAL_RECEIPT
               : Kind.REVIEW;
-      case RENTAL_COST ->
-          current.amount().signum() < 0 && decision.rentalAssetId() != null
-              ? Kind.RENTAL_COST
-              : Kind.REVIEW;
+      case RENTAL_COST -> current.amount().signum() < 0 ? Kind.RENTAL_COST : Kind.REVIEW;
       case BUSINESS_FUNDING ->
           current.amount().signum() > 0 && decision.fundingPurpose() != null
               ? Kind.BUSINESS_FUNDING
@@ -234,8 +231,7 @@ public final class AnnualBankCashFlows {
       if (original == null
           || originalDecision == null
           || (originalDecision.kind() != Kind.SPENDING
-              && (originalDecision.kind() != Kind.RENTAL_COST
-                  || originalDecision.rentalAssetId() == null))
+              && originalDecision.kind() != Kind.RENTAL_COST)
           || automaticKinds.containsKey(original.id())
           || original.amount().signum() >= 0
           || !original.currency().equals(current.currency())
@@ -286,6 +282,10 @@ public final class AnnualBankCashFlows {
 
     public boolean rental() {
       return this == RENTAL_RECEIPT || this == RENTAL_COST;
+    }
+
+    public boolean acceptsRentalAsset(Long rentalAssetId) {
+      return rentalAssetId == null ? this != RENTAL_RECEIPT : rental();
     }
 
     public boolean estimated() {

@@ -1410,13 +1410,13 @@ public class AnnualBankReviewController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown review classification");
     }
     boolean adjustment = kind == Kind.REFUND || kind == Kind.REIMBURSEMENT || kind == Kind.REVERSAL;
-    if (kind.rental() != (rentalAssetId != null)
+    if (!kind.acceptsRentalAsset(rentalAssetId)
         || (kind == Kind.BUSINESS_FUNDING) != (purpose != null)
         || (rentalAssetId != null
             && !BankReviewEvidence.rentalAvailable(jdbc, profileId, rentalAssetId))) {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST,
-          "Select a portfolio rental holding or business funding purpose for the matching classification");
+          "Select a portfolio holding for a rental receipt or a purpose for business funding. A rental operating cost may be unallocated.");
     }
     if (kind == Kind.OWNED_TRANSFER
         || kind == Kind.COMPENSATION

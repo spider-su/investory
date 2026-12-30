@@ -4480,7 +4480,7 @@ CREATE TABLE investory.bank_review_decision (
     CONSTRAINT bank_review_decision_check CHECK ((((kind)::text = ANY (ARRAY[('REFUND'::character varying)::text, ('REIMBURSEMENT'::character varying)::text, ('REVERSAL'::character varying)::text])) = (related_statement_id IS NOT NULL))),
     CONSTRAINT bank_review_estimate_coverage_account_check CHECK (((estimate_coverage_account_id IS NULL) OR ((kind)::text = 'ESTIMATED_ALLOCATION'::text))),
     CONSTRAINT bank_review_decision_kind_check CHECK (((kind)::text = ANY ((ARRAY['INCOME'::character varying, 'SPENDING'::character varying, 'TAX'::character varying, 'ESTIMATED_ALLOCATION'::character varying, 'REFUND'::character varying, 'REIMBURSEMENT'::character varying, 'REVERSAL'::character varying, 'REVIEW'::character varying, 'EXCEPTIONAL'::character varying, 'INVESTMENT_FUNDING'::character varying, 'FX_EXCHANGE'::character varying, 'COMPENSATION'::character varying, 'RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying, 'BUSINESS_FUNDING'::character varying, 'CASH_WITHDRAWAL'::character varying, 'ESTIMATED_WITHDRAWAL'::character varying])::text[]))),
-    CONSTRAINT bank_review_rental_asset_check CHECK ((((kind)::text = ANY ((ARRAY['RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying])::text[])) = (rental_asset_id IS NOT NULL)))
+    CONSTRAINT bank_review_rental_asset_check CHECK (((((kind)::text <> 'RENTAL_RECEIPT'::text) OR (rental_asset_id IS NOT NULL)) AND ((rental_asset_id IS NULL) OR ((kind)::text = ANY ((ARRAY['RENTAL_RECEIPT'::character varying, 'RENTAL_COST'::character varying])::text[])))))
 );
 
 
