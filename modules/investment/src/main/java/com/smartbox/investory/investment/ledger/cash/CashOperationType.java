@@ -41,7 +41,7 @@ public enum CashOperationType {
       case "sec fee" -> SEC_FEE;
       case "subaccount transfer" -> SUBACCOUNT_TRANSFER;
       case "stock purchase" -> STOCK_PURCHASE;
-      case "stock sell", "stock sale" -> STOCK_SELL;
+      case "stock sell", "stock sale", "stocks/etf sale" -> STOCK_SELL;
       case "close trade" -> CLOSE_TRADE;
       case "dividend" -> DIVIDEND;
       case "commission" -> COMMISSION;

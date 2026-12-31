@@ -114,6 +114,7 @@ class CashOperationTypeTest {
     assertEquals(
         CashOperationType.STOCK_SELL, CashOperationType.fromString("stock sale")); // backward
     // compat
+    assertEquals(CashOperationType.STOCK_SELL, CashOperationType.fromString("Stocks/ETF sale"));
     assertEquals(CashOperationType.STOCK_SELL, CashOperationType.fromString("STOCK SELL"));
     assertEquals(CashOperationType.STOCK_SELL, CashOperationType.fromString("Stock Sale"));
   }
