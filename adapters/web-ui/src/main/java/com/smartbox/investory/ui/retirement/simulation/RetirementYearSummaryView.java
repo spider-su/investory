@@ -45,6 +45,8 @@ public record RetirementYearSummaryView(
 
   /** Sum of the annual cash, bond, and equity values. */
   public BigDecimal annualIncome() {
+    if (cash.annualValue() == null && bonds.annualValue() == null && equities.annualValue() == null)
+      return null;
     return zero(cash.annualValue())
         .add(zero(bonds.annualValue()))
         .add(zero(equities.annualValue()));
@@ -52,7 +54,7 @@ public record RetirementYearSummaryView(
 
   /** Net cash after planned bond and equity returns are included. */
   public BigDecimal gapAfterInvestmentReturns() {
-    return netCash == null
+    return netCash == null || annualIncome() == null
         ? null
         : netCash.add(zero(bonds.annualValue())).add(zero(equities.annualValue()));
   }

@@ -432,7 +432,8 @@ public class PlanningCurrencyPresentationService {
           funded = null,
           fundingSurplus = null,
           incomeUsed = null,
-          capitalFunding = null;
+          capitalFunding = null,
+          historicalMarketIncome = null;
       if ((row.state() == PlanningTimelineState.ACTUAL
               || row.state() == PlanningTimelineState.NEEDS_REVIEW)
           && row.past() != null) {
@@ -441,7 +442,22 @@ public class PlanningCurrencyPresentationService {
             firstValue(
                 row.past().values(), PlanningMetric.RENTAL_INCOME, PlanningMetric.PASSIVE_INCOME);
         bondIncome = planningValue(row.past().values(), PlanningMetric.BOND_INCOME);
+        historicalMarketIncome = planningValue(row.past().values(), PlanningMetric.MARKET_INCOME);
         totalIncome = sumKnown(rentalIncome, bondIncome);
+        // A prior reviewed year-end is the only available historical opening boundary.
+        // Do not infer withdrawals or returns from balance changes (transfers may exist).
+        var previous =
+            timeline.years().stream()
+                .filter(y -> y.year() == row.year() - 1 && y.past() != null)
+                .findFirst()
+                .orElse(null);
+        if (previous != null) {
+          var prior = previous.past().values();
+          cashStart = planningValue(prior, PlanningMetric.CASH_RESERVE_VALUE);
+          bondsStart = planningValue(prior, PlanningMetric.BOND_VALUE);
+          equitiesStart = planningValue(prior, PlanningMetric.EQUITY);
+          realEstateStart = planningValue(prior, PlanningMetric.REAL_ESTATE);
+        }
         // Historical reserve, safe reserve, and manual liquidity are distinct facts. Do not
         // present either reserve metric as a historical cash balance when cash is unavailable.
         cashEnd = planningValue(row.past().values(), PlanningMetric.CASH_RESERVE_VALUE);
@@ -611,7 +627,8 @@ public class PlanningCurrencyPresentationService {
               toDisplay(funded, sourceCurrency, currency),
               toDisplay(fundingSurplus, sourceCurrency, currency),
               toDisplay(incomeUsed, sourceCurrency, currency),
-              toDisplay(capitalFunding, sourceCurrency, currency)));
+              toDisplay(capitalFunding, sourceCurrency, currency),
+              toDisplay(historicalMarketIncome, sourceCurrency, currency)));
     }
     return result;
   }

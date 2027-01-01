@@ -1,6 +1,7 @@
 package com.smartbox.investory.ui.retirement.simulation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.smartbox.investory.retirement.api.model.*;
 import com.smartbox.investory.retirement.api.model.PlanningTimeline;
@@ -16,6 +17,27 @@ import org.junit.jupiter.api.Test;
 
 @DisplayName("Retirement Year Summary View")
 class RetirementYearSummaryViewTest {
+  @Test
+  void missingHistoricalReturnsAreNotZeroIncome() {
+    var empty = new RetirementYearSummaryView.BucketSummary(null, null, null);
+    var summary =
+        new RetirementYearSummaryView(
+            2026,
+            41,
+            "Actual",
+            bd("257000"),
+            bd("186234"),
+            bd("-70766"),
+            empty,
+            empty,
+            empty,
+            empty,
+            "Actual");
+    assertNull(summary.annualIncome());
+    assertNull(summary.gapAfterInvestmentReturns());
+    assertEquals(bd("-70766"), summary.netCash());
+  }
+
   @DisplayName("maps Canonical Returns And End Capital Into Summary Buckets")
   @Test
   void mapsCanonicalReturnsAndEndCapitalIntoSummaryBuckets() {
