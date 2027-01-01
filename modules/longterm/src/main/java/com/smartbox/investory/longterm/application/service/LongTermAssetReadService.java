@@ -38,6 +38,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class LongTermAssetReadService {
   private static final Logger log = LoggerFactory.getLogger(LongTermAssetReadService.class);
   private final BondRepository bondRepository;
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  private com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraftRepository reinvestmentDrafts;
   private final RealEstateRepository realEstateRepository;
   private final CashReserveRepository cashReserveRepository;
   private final PersonalAssetRepository personalAssetRepository;
@@ -447,6 +449,16 @@ public class LongTermAssetReadService {
               null,
               null,
               false));
+    LocalDate projectionMaturity = row.maturityDate();
+    if (row.type() == LongTermAssetType.BOND && reinvestmentDrafts != null) {
+      var draft = reinvestmentDrafts.findById(row.id()).orElse(null);
+      if (draft != null && draft.getState() == com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraft.State.DRAFT && row.maturityDate() != null && draft.getMaturityDate().isAfter(row.maturityDate())) {
+        var source = data.bonds().stream().filter(b -> b.getId().equals(row.id())).findFirst().orElseThrow();
+        BigDecimal value = toBase(draft.getValue(), source.getCurrency(), currency, date);
+        periods.add(new LongTermAssetProjectionModel.Period(row.maturityDate(), draft.getMaturityDate().minusDays(1), value.multiply(draft.getInterestRate()), BigDecimal.ZERO, null, null, false));
+        projectionMaturity = draft.getMaturityDate();
+      }
+    }
     List<RentalContractProjectionModel> rentalContracts =
         row.type() == LongTermAssetType.REAL_ESTATE
             ? data.contracts().getOrDefault(row.id(), List.of()).stream()
@@ -471,7 +483,7 @@ public class LongTermAssetReadService {
         row.currentValue(),
         periods,
         rentalContracts,
-        row.maturityDate(),
+        projectionMaturity,
         row.type() == LongTermAssetType.CASH_RESERVE
             && (row.maturityDate() == null || !row.maturityDate().isAfter(date)));
   }

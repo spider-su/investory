@@ -21,6 +21,10 @@ public interface BondRepository extends JpaRepository<BondEntity, Long> {
   List<WeightedReturnBond> findWeightedReturnBonds(
       @Param("portfolioId") Long portfolioId, @Param("date") LocalDate date);
 
+  @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT b FROM BondEntity b WHERE b.portfolioId = :portfolioId AND b.id = :id")
+  Optional<BondEntity> lockByPortfolioAndId(@Param("portfolioId") Long portfolioId, @Param("id") Long id);
+
   interface WeightedReturnBond {
     BigDecimal getValue();
 

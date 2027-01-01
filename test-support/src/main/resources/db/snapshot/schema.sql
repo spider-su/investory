@@ -2908,6 +2908,15 @@ CREATE TABLE investory.bond (
     CONSTRAINT ck_bond_maturity_after_acquisition CHECK (((acquisition_date IS NULL) OR (maturity_date >= acquisition_date)))
 );
 
+CREATE TABLE investory.bond_reinvestment_draft (
+    source_bond_id bigint PRIMARY KEY REFERENCES investory.bond(id),
+    value numeric(30,12) NOT NULL CHECK (value >= 0),
+    interest_rate numeric(20,12) NOT NULL CHECK (interest_rate >= 0),
+    maturity_date date NOT NULL,
+    state varchar(16) NOT NULL DEFAULT 'DRAFT' CHECK (state IN ('DRAFT', 'CONFIRMED')),
+    replacement_bond_id bigint REFERENCES investory.bond(id)
+);
+
 
 --
 -- Name: cash_reserve; Type: TABLE; Schema: investory; Owner: -
