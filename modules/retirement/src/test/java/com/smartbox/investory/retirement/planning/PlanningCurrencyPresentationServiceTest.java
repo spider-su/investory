@@ -320,6 +320,52 @@ class PlanningCurrencyPresentationServiceTest {
         "171509", displayed.values().get(PlanningMetric.RENTAL_INCOME).value().toPlainString());
   }
 
+  @Test
+  void historicalTimelineUsesPriorClosingBalancesAndKeepsMarketIncomeSeparate() {
+    var prior =
+        new PastPlanningYear(
+            2025,
+            PlanningYearStatus.CLOSED,
+            null,
+            Map.of(
+                PlanningMetric.CASH_RESERVE_VALUE, value(PlanningMetric.CASH_RESERVE_VALUE, "100"),
+                PlanningMetric.BOND_VALUE, value(PlanningMetric.BOND_VALUE, "200"),
+                PlanningMetric.EQUITY, value(PlanningMetric.EQUITY, "300"),
+                PlanningMetric.REAL_ESTATE, value(PlanningMetric.REAL_ESTATE, "400")),
+            Map.of());
+    var current =
+        new PastPlanningYear(
+            2026,
+            PlanningYearStatus.DRAFT,
+            null,
+            Map.of(
+                PlanningMetric.MARKET_INCOME, value(PlanningMetric.MARKET_INCOME, "15"),
+                PlanningMetric.BOND_INCOME, value(PlanningMetric.BOND_INCOME, "8"),
+                PlanningMetric.RENTAL_INCOME, value(PlanningMetric.RENTAL_INCOME, "20")),
+            Map.of());
+    var timeline =
+        new PlanningTimeline(
+            CurrencyType.PLN,
+            List.of(
+                new PlanningTimelineYear(2025, 40, PlanningTimelineState.ACTUAL, prior, null, null),
+                new PlanningTimelineYear(
+                    2026, 41, PlanningTimelineState.ACTUAL, current, null, null)));
+    var displayed =
+        new PlanningCurrencyPresentationService(
+                new PlanningMoneyConversionService(
+                    Mockito.mock(CurrencyConversion.class),
+                    Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC)))
+            .displayTimelineMoney(timeline, CurrencyType.PLN)
+            .get(2026);
+    assertEquals(new BigDecimal("100"), displayed.cashStart());
+    assertEquals(new BigDecimal("200"), displayed.bondsStart());
+    assertEquals(new BigDecimal("300"), displayed.equitiesStart());
+    assertEquals(new BigDecimal("400"), displayed.realEstateStart());
+    assertEquals(new BigDecimal("15"), displayed.historicalMarketIncome());
+    assertEquals(new BigDecimal("28"), displayed.totalIncome());
+    assertNull(displayed.equityReturn());
+  }
+
   @DisplayName("historical Timeline Does Not Invent Funding Sources From Accounting Buckets")
   @Test
   void historicalTimelineDoesNotInventFundingSourcesFromAccountingBuckets() {
