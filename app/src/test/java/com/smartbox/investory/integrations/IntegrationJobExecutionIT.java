@@ -9,7 +9,6 @@ import com.smartbox.investory.integrations.management.api.model.IntegrationType;
 import com.smartbox.investory.integrations.management.persistence.IntegrationInstanceRepository;
 import com.smartbox.investory.integrations.management.persistence.IntegrationJobRepository;
 import com.smartbox.investory.integrations.management.scheduling.IntegrationJobScheduler;
-import com.smartbox.investory.investment.port.fx.FxRateHistoryProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider;
 import com.smartbox.investory.shared.time.ApplicationTime;
 import com.smartbox.investory.testsupport.FastDatabaseTest;

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-import com.smartbox.investory.investment.port.fx.FxRateHistoryProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider.FxQuote;
 import com.smartbox.investory.shared.currency.CurrencyType;
@@ -52,7 +51,9 @@ class CurrencyRateUpdaterPostgresIT extends FastDatabaseTest {
   @Autowired private CurrencyRateUpdaterService updater;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private CurrencyRateService currencyRateService;
-  @MockitoBean private com.smartbox.investory.integrations.fx.ConfiguredFxRateProvider fxRateProvider;
+
+  @MockitoBean
+  private com.smartbox.investory.integrations.fx.ConfiguredFxRateProvider fxRateProvider;
 
   @Test
   void canonicalHappyInvestorRefreshPersistsOrientedPlnEurUsdRates() {
