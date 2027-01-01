@@ -18,7 +18,32 @@ public record ProjectedLongTermAsset(
     Liquidity liquidity,
     List<Period> periods,
     List<RentalContractProjectionModel> rentalContracts,
-    LocalDate maturityDate) {
+    LocalDate maturityDate,
+    com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment
+        reinvestment) {
+  public ProjectedLongTermAsset(
+      Long id,
+      String name,
+      EconomicBucket bucket,
+      CurrencyType currency,
+      BigDecimal currentValue,
+      Liquidity liquidity,
+      List<Period> periods,
+      List<RentalContractProjectionModel> rentalContracts,
+      LocalDate maturityDate) {
+    this(
+        id,
+        name,
+        bucket,
+        currency,
+        currentValue,
+        liquidity,
+        periods,
+        rentalContracts,
+        maturityDate,
+        null);
+  }
+
   public ProjectedLongTermAsset {
     periods = CollectionUtils.immutableListOrEmpty(periods);
     rentalContracts = CollectionUtils.immutableListOrEmpty(rentalContracts);
@@ -36,6 +61,15 @@ public record ProjectedLongTermAsset(
   /** Returns the same asset facts with a rebased aggregate value. */
   public ProjectedLongTermAsset withCurrentValue(BigDecimal value) {
     return new ProjectedLongTermAsset(
-        id, name, bucket, currency, value, liquidity, periods, rentalContracts, maturityDate);
+        id,
+        name,
+        bucket,
+        currency,
+        value,
+        liquidity,
+        periods,
+        rentalContracts,
+        maturityDate,
+        reinvestment);
   }
 }

@@ -20,6 +20,28 @@ import org.junit.jupiter.api.Test;
 
 class RetirementBondBoundaryIntegrationTest {
   @Test
+  void draftUsesRemainingPrincipalAndDoesNotDuplicateIncome() {
+    var live = profileWithRealEstateButMissingFrozenBonds();
+    var asset = new ProjectedLongTermAsset(2L, "Bond", EconomicBucket.FIXED_INCOME,
+        CurrencyType.PLN, bd("100"), Liquidity.ILLIQUID,
+        List.of(new ProjectedLongTermAsset.Period(null, java.time.LocalDate.of(2026, 12, 31),
+            bd("4"), ZERO, null, null, false)), List.of(),
+        java.time.LocalDate.of(2026, 12, 31),
+        new com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment(
+            bd("90"), bd("0.05"), java.time.LocalDate.of(2029, 1, 1)));
+    var profile = new InvestmentProfile(live.portfolioId(), live.currency(), live.marketPortfolioValue(),
+        live.longTermAssetValue(), live.totalNetWorth(), live.liquidAssets(), live.illiquidAssets(),
+        live.allocations(), live.currentRentalIncome(), live.currentBondIncome(),
+        new ProfileAssetProjection(List.of(asset), ZERO, 2026, ProjectionSource.ACTUAL),
+        live.retirementReserve(), live.investmentCapital(), live.incomeSummary(), live.allocationReconciliation());
+    var ledger = new BondReinvestmentLedger(profile);
+    var transfer = ledger.closeYear(2026, bd("100"), bd("30"), bd("70"), bd("10"));
+    assertThat(transfer.bonds()).isEqualByComparingTo("80");
+    assertThat(transfer.cash()).isZero();
+    assertThat(ledger.cashIncome(2027)).isEqualByComparingTo("4");
+  }
+
+  @Test
   void cashPayoutBondsDoNotAlsoAccrueThePlanYield() {
     var live = profileWithRealEstateButMissingFrozenBonds();
     var cashBond =

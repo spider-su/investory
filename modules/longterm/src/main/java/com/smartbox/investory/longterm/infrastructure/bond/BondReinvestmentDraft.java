@@ -22,7 +22,10 @@ public class BondReinvestmentDraft {
   @Column(name = "replacement_bond_id")
   private Long replacementBondId;
 
-  public enum State { DRAFT, CONFIRMED }
+  public enum State {
+    DRAFT,
+    CONFIRMED
+  }
 
   @Column(nullable = false)
   private BigDecimal value;

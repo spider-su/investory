@@ -41,6 +41,30 @@ class LongTermAssetLifecyclePostgresIT extends FastDatabaseTest {
   @Autowired private EntityManager entityManager;
   @Autowired private BondRepository bonds;
 
+  @Autowired private com.smartbox.investory.longterm.application.service.BondReinvestmentService reinvestments;
+
+  @Test
+  void draftDoesNotChangeHoldingsAndConfirmationIsScopedAndIdempotent() {
+    jdbc.update("insert into portfolios(id, name, base_currency, local_currency, user_id) values (?, ?, 'USD', 'USD', 1)", PORTFOLIO_ID, "Reinvestment test");
+    var bond = new com.smartbox.investory.longterm.infrastructure.bond.BondEntity();
+    bond.setPortfolioId(PORTFOLIO_ID);
+    bond.setName("Matured");
+    bond.setCurrency(CurrencyType.USD);
+    bond.setValue(new BigDecimal("100"));
+    bond.setInterestRate(new BigDecimal("0.04"));
+    bond.setMaturityDate(LocalDate.of(2026, 9, 1));
+    bonds.saveAndFlush(bond);
+    reinvestments.save(PORTFOLIO_ID, bond.getId(), new BigDecimal("80"), new BigDecimal("0.05"), LocalDate.of(2028, 1, 1));
+    assertThat(bond.getValue()).isEqualByComparingTo("100");
+    org.junit.jupiter.api.Assertions.assertThrows(java.util.NoSuchElementException.class,
+        () -> reinvestments.confirm(PORTFOLIO_ID + 1, bond.getId()));
+    reinvestments.confirm(PORTFOLIO_ID, bond.getId());
+    reinvestments.confirm(PORTFOLIO_ID, bond.getId());
+    entityManager.flush();
+    assertThat(bond.getArchivedAt()).isEqualTo(LocalDate.of(2026, 9, 7));
+    assertThat(bonds.findAllByPortfolioIdAndArchivedAtIsNullOrderByName(PORTFOLIO_ID)).hasSize(1);
+  }
+
   @Test
   void realEstateAndRentalContractLifecycleRoundTripsThroughPostgres() {
     jdbc.update(

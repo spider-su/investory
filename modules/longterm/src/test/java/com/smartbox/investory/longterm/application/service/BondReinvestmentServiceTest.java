@@ -27,17 +27,24 @@ class BondReinvestmentServiceTest {
     draft.setMaturityDate(LocalDate.of(2028, 1, 1));
     when(bonds.lockByPortfolioAndId(1L, 11L)).thenReturn(Optional.of(source));
     when(drafts.findById(11L)).thenReturn(Optional.of(draft));
-    when(bonds.save(any())).thenAnswer(call -> {
-      BondEntity bond = call.getArgument(0);
-      if (bond.getId() == null) bond.setId(12L);
-      return bond;
-    });
-    var service = new BondReinvestmentService(bonds, drafts, Clock.fixed(Instant.parse("2027-01-02T00:00:00Z"), ZoneOffset.UTC), mock(com.smartbox.investory.longterm.infrastructure.cash.CashReserveRepository.class));
+    when(bonds.save(any()))
+        .thenAnswer(
+            call -> {
+              BondEntity bond = call.getArgument(0);
+              if (bond.getId() == null) bond.setId(12L);
+              return bond;
+            });
+    var service =
+        new BondReinvestmentService(
+            bonds,
+            drafts,
+            Clock.fixed(Instant.parse("2027-01-02T00:00:00Z"), ZoneOffset.UTC),
+            mock(com.smartbox.investory.longterm.infrastructure.cash.CashReserveRepository.class));
     service.confirm(1L, 11L);
-    assertEquals(LocalDate.of(2027, 1, 1), source.getArchivedAt());
+    assertEquals(LocalDate.of(2027, 1, 2), source.getArchivedAt());
     assertEquals(BondReinvestmentDraft.State.CONFIRMED, draft.getState());
     assertEquals(12L, draft.getReplacementBondId());
-    assertThrows(IllegalArgumentException.class, () -> service.confirm(1L, 11L));
+    service.confirm(1L, 11L);
     verify(bonds, times(2)).save(any());
   }
 }
