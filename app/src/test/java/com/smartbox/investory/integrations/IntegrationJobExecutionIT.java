@@ -33,8 +33,7 @@ class IntegrationJobExecutionIT extends FastDatabaseTest {
   @Autowired private IntegrationJobRepository jobs;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private ApplicationTime time;
-  @MockitoBean private FxRateProvider fxProvider;
-  @MockitoBean private FxRateHistoryProvider fxHistoryProvider;
+  @MockitoBean private com.smartbox.investory.integrations.fx.ConfiguredFxRateProvider fxProvider;
 
   @Test
   void schedulerPollIsSafeWhenNoPersistedJobsAreDue() {
