@@ -63,7 +63,7 @@ public class RetirementSimulationController {
       model.addAttribute("sandboxAnnualIncome", annualIncome(form));
       return "simulation-sandbox";
     }
-    var result = sandbox.simulate(portfolioId, form.input());
+    var result = sandbox.simulate(portfolioId, form.input(java.time.Year.now(clock).getValue()));
     var rows =
         result.years().stream()
             .map(

@@ -9,7 +9,6 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
-import java.time.Year;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -93,7 +92,7 @@ public class SandboxSimulationForm {
     return retirementAge <= endAge;
   }
 
-  public SandboxSimulationInput input() {
+  public SandboxSimulationInput input(int startYear) {
     return new SandboxSimulationInput(
         currentAge,
         retirementAge,
@@ -108,6 +107,6 @@ public class SandboxSimulationForm {
         monthlyRentalIncome,
         monthlyPensionIncome,
         pensionAge,
-        Year.now().getValue());
+        startYear);
   }
 }
