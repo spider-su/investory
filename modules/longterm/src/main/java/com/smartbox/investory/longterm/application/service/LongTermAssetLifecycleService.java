@@ -38,9 +38,9 @@ class LongTermAssetLifecycleService {
   }
 
   void changeArchive(Long portfolioId, Long assetId, LocalDate archivedAt) {
-    var bond = bonds.findByIdAndPortfolioId(assetId, portfolioId);
+    var bond = bonds.lockByPortfolioAndId(portfolioId, assetId);
     var estate = realEstates.findByIdAndPortfolioId(assetId, portfolioId);
-    var cash = cashReserves.findByIdAndPortfolioId(assetId, portfolioId);
+    var cash = cashReserves.lockByPortfolioAndId(portfolioId, assetId);
     var personal = personalAssets.findByIdAndPortfolioId(assetId, portfolioId);
     long matches =
         java.util.stream.Stream.of(bond, estate, cash, personal)

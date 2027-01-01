@@ -41,6 +41,145 @@ class LongTermAssetLifecyclePostgresIT extends FastDatabaseTest {
   @Autowired private EntityManager entityManager;
   @Autowired private BondRepository bonds;
 
+  @Autowired
+  private com.smartbox.investory.longterm.application.service.BondReinvestmentService reinvestments;
+
+  @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+  @Test
+  @org.springframework.transaction.annotation.Transactional(
+      propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+  void concurrentConfirmationDebitsOnceAndPreservesEarlierBalances() throws Exception {
+    long portfolio = 7000003L;
+    jdbc.update(
+        "insert into portfolios(id,name,base_currency,local_currency,user_id) values (?, 'Ladder IT', 'USD','USD',1)",
+        portfolio);
+    try {
+      long id =
+          jdbc.queryForObject(
+              "insert into bond(portfolio_id,name,currency,value,interest_rate,maturity_date) values (?, 'Ladder', 'USD',100,0.04,'2026-09-01') returning id",
+              Long.class,
+              portfolio);
+      jdbc.update(
+          "insert into cash_reserve(portfolio_id,name,currency,value) values (?, 'Cash', 'USD', 25), (?, 'Other', 'PLN', 100)",
+          portfolio,
+          portfolio);
+      var maturity = LocalDate.of(2028, 1, 1);
+      reinvestments.save(portfolio, id, new BigDecimal("130"), new BigDecimal("0.05"), maturity);
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class, () -> reinvestments.confirm(portfolio, id));
+      org.junit.jupiter.api.Assertions.assertThrows(
+          java.util.NoSuchElementException.class, () -> reinvestments.confirm(portfolio + 1, id));
+      reinvestments.save(portfolio, id, new BigDecimal("120"), new BigDecimal("0.05"), maturity);
+      var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+      tx.executeWithoutResult(
+          status -> {
+            reinvestments.confirm(portfolio, id);
+            entityManager.flush();
+            status.setRollbackOnly();
+          });
+      assertThat(
+              jdbc.queryForObject(
+                  "select value from cash_reserve where portfolio_id=? and currency='USD'",
+                  BigDecimal.class,
+                  portfolio))
+          .isEqualByComparingTo("25");
+      assertThat(
+              jdbc.queryForObject(
+                  "select count(*) from bond where portfolio_id=? and archived_at is null",
+                  Integer.class,
+                  portfolio))
+          .isOne();
+      assertThat(reinvestments.sources(portfolio).getFirst().draft()).isNotNull();
+      var start = new java.util.concurrent.CyclicBarrier(2);
+      try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+        java.util.concurrent.Callable<Void> confirm =
+            () -> {
+              start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+              reinvestments.confirm(portfolio, id);
+              return null;
+            };
+        var first = pool.submit(confirm);
+        var second = pool.submit(confirm);
+        first.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        second.get(20, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      assertThat(
+              jdbc.queryForObject(
+                  "select value from cash_reserve where portfolio_id=? and currency='USD'",
+                  BigDecimal.class,
+                  portfolio))
+          .isEqualByComparingTo("5");
+      assertThat(
+              jdbc.queryForObject(
+                  "select count(*) from bond where portfolio_id=?", Integer.class, portfolio))
+          .isEqualTo(2);
+      jdbc.update("delete from cash_reserve where portfolio_id=? and currency='PLN'", portfolio);
+      for (var date : List.of(LocalDate.of(2026, 9, 6), LocalDate.of(2026, 9, 7))) {
+        var rows = profiles.snapshot(portfolio, date).projectionInputs();
+        assertThat(
+                rows.stream()
+                    .filter(a -> a.name().equals("Ladder"))
+                    .findFirst()
+                    .orElseThrow()
+                    .currentValue())
+            .isEqualByComparingTo(date.getDayOfMonth() == 6 ? "100" : "120");
+        assertThat(
+                rows.stream()
+                    .filter(a -> a.name().equals("Cash"))
+                    .findFirst()
+                    .orElseThrow()
+                    .currentValue())
+            .isEqualByComparingTo(date.getDayOfMonth() == 6 ? "25" : "5");
+      }
+    } finally {
+      jdbc.update(
+          "delete from bond_reinvestment_cash where source_bond_id in (select id from bond where portfolio_id=?)",
+          portfolio);
+      jdbc.update(
+          "delete from bond_reinvestment_draft where source_bond_id in (select id from bond where portfolio_id=?)",
+          portfolio);
+      jdbc.update("delete from bond where portfolio_id=?", portfolio);
+      jdbc.update("delete from cash_reserve where portfolio_id=?", portfolio);
+      jdbc.update("delete from portfolios where id=?", portfolio);
+    }
+  }
+
+  @Test
+  void draftDoesNotChangeHoldingsAndConfirmationIsScopedAndIdempotent() {
+    jdbc.update(
+        "insert into portfolios(id, name, base_currency, local_currency, user_id) values (?, ?, 'USD', 'USD', 1)",
+        PORTFOLIO_ID,
+        "Reinvestment test");
+    var bond = new com.smartbox.investory.longterm.infrastructure.bond.BondEntity();
+    bond.setPortfolioId(PORTFOLIO_ID);
+    bond.setName("Matured");
+    bond.setCurrency(CurrencyType.USD);
+    bond.setValue(new BigDecimal("100"));
+    bond.setInterestRate(new BigDecimal("0.04"));
+    bond.setMaturityDate(LocalDate.of(2026, 9, 1));
+    bonds.saveAndFlush(bond);
+    reinvestments.save(
+        PORTFOLIO_ID,
+        bond.getId(),
+        new BigDecimal("80"),
+        new BigDecimal("0.05"),
+        LocalDate.of(2028, 1, 1));
+    assertThat(bond.getValue()).isEqualByComparingTo("100");
+
+    reinvestments.confirm(PORTFOLIO_ID, bond.getId());
+    reinvestments.confirm(PORTFOLIO_ID, bond.getId());
+    entityManager.flush();
+    assertThat(
+            jdbc.queryForObject(
+                "select sum(value) from cash_reserve where portfolio_id=? and currency='USD'",
+                BigDecimal.class,
+                PORTFOLIO_ID))
+        .isEqualByComparingTo("20");
+    assertThat(bond.getArchivedAt()).isEqualTo(LocalDate.of(2026, 9, 7));
+    assertThat(bonds.findAllByPortfolioIdAndArchivedAtIsNullOrderByName(PORTFOLIO_ID)).hasSize(1);
+  }
+
   @Test
   void realEstateAndRentalContractLifecycleRoundTripsThroughPostgres() {
     jdbc.update(

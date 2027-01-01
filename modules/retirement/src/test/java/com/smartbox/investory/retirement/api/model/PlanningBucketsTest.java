@@ -161,6 +161,7 @@ class PlanningBucketsTest {
         bucket == EconomicBucket.REAL_ESTATE ? Liquidity.ILLIQUID : Liquidity.LIQUID,
         List.of(),
         List.of(),
+        null,
         null);
   }
 

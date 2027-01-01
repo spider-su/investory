@@ -113,7 +113,8 @@ public final class PlanningProfileBaseline {
                       source.liquidity(),
                       source.periods(),
                       source.rentalContracts(),
-                      source.maturityDate());
+                      source.maturityDate(),
+                      source.reinvestment());
                 })
             .toList();
     if (repaired.stream().anyMatch(asset -> asset.bucket() == null)) return current;

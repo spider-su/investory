@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+<meta charset="UTF-8">
+<title>Bond reinvestments</title>
+<link href="/css/tabler.min.css" rel="stylesheet">
+</head>
+<body>
+<main class="container">
+<h1>Bond reinvestment drafts</h1>
+<a th:href="@{/portfolios/{id}/long-term-assets(id=${portfolioId})}">Back to long-term assets</a>
+<p>Forecasts keep the remaining principal at the same yield unless you save a draft. Confirm manually after maturity to change holdings.</p>
+<p role="alert" th:if="${error}" th:text="${error}">
+</p>
+<p role="status" th:if="${message}" th:text="${message}">
+</p>
+<p th:if="${bonds.empty}">No active bonds.</p>
+<section th:each="bond : ${bonds}" class="card p-3 mb-2" th:with="draft=${bond.draft}">
+<h2 th:text="${bond.name + ' · ' + bond.currency}">Bond</h2>
+<p th:text="${'Source maturity: ' + bond.maturityDate}">
+</p>
+<form method="post" th:action="@{/portfolios/{p}/long-term-assets/reinvestments/{b}(p=${portfolioId},b=${bond.id})}">
+<label>Value <input type="number" step="any" min="0.01" name="value" th:value="${draft == null ? bond.value : draft.value}" required>
+</label>
+<label>Annual yield % <input type="number" step="any" min="0" name="rate" th:value="${draft == null ? bond.interestRate * 100 : draft.interestRate * 100}" required>
+</label>
+<label>Maturity <input type="date" name="maturity" th:value="${draft == null ? bond.maturityDate.plusYears(1) : draft.maturityDate}" required>
+</label>
+<button>Save draft</button>
+</form>
+<form th:if="${draft != null and bond.mature}" method="post" th:action="@{/portfolios/{p}/long-term-assets/reinvestments/{b}/confirm(p=${portfolioId},b=${bond.id})}">
+<button>Confirm reinvestment</button>
+</form>
+</section>
+</main>
+</body>
+</html>

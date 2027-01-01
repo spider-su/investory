@@ -57,7 +57,7 @@ public class BondCommandService {
         command.id() == null
             ? new BondEntity()
             : bonds
-                .findByIdAndPortfolioId(command.id(), command.portfolioId())
+                .lockByPortfolioAndId(command.portfolioId(), command.id())
                 .orElseThrow(
                     () ->
                         new com.smartbox.investory.longterm.api.model.AssetNotFoundException(

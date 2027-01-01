@@ -18,7 +18,9 @@ public record ProjectedLongTermAsset(
     Liquidity liquidity,
     List<Period> periods,
     List<RentalContractProjectionModel> rentalContracts,
-    LocalDate maturityDate) {
+    LocalDate maturityDate,
+    com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment
+        reinvestment) {
   public ProjectedLongTermAsset {
     periods = CollectionUtils.immutableListOrEmpty(periods);
     rentalContracts = CollectionUtils.immutableListOrEmpty(rentalContracts);
@@ -33,9 +35,40 @@ public record ProjectedLongTermAsset(
       CashFlowType cashFlowType,
       boolean paidByTenant) {}
 
-  /** Returns the same asset facts with a rebased aggregate value. */
+  /** Preserve coupon yield, not the original cash amount, when principal changes. */
   public ProjectedLongTermAsset withCurrentValue(BigDecimal value) {
+    var rebased = periods;
+    if (bucket == EconomicBucket.FIXED_INCOME
+        && currentValue != null
+        && currentValue.signum() > 0) {
+      rebased =
+          periods.stream()
+              .map(
+                  p ->
+                      p.annualIncome() == null
+                          ? p
+                          : new Period(
+                              p.validFrom(),
+                              p.validTo(),
+                              p.annualIncome()
+                                  .multiply(value)
+                                  .divide(currentValue, 12, java.math.RoundingMode.HALF_UP),
+                              p.annualExpense(),
+                              p.annualReturnRate(),
+                              p.cashFlowType(),
+                              p.paidByTenant()))
+              .toList();
+    }
     return new ProjectedLongTermAsset(
-        id, name, bucket, currency, value, liquidity, periods, rentalContracts, maturityDate);
+        id,
+        name,
+        bucket,
+        currency,
+        value,
+        liquidity,
+        rebased,
+        rentalContracts,
+        maturityDate,
+        reinvestment);
   }
 }

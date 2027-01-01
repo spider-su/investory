@@ -25,7 +25,33 @@ public record LongTermAssetProjectionModel(
     List<Period> periods,
     List<RentalContractProjectionModel> rentalContracts,
     LocalDate maturityDate,
-    boolean fundingAvailable) {
+    boolean fundingAvailable,
+    Reinvestment reinvestment) {
+  public LongTermAssetProjectionModel(
+      Long id,
+      String name,
+      AssetEconomicCategory category,
+      CurrencyType currency,
+      BigDecimal currentValue,
+      List<Period> periods,
+      List<RentalContractProjectionModel> rentalContracts,
+      LocalDate maturityDate,
+      boolean fundingAvailable) {
+    this(
+        id,
+        name,
+        category,
+        currency,
+        currentValue,
+        periods,
+        rentalContracts,
+        maturityDate,
+        fundingAvailable,
+        null);
+  }
+
+  public record Reinvestment(BigDecimal value, BigDecimal interestRate, LocalDate maturityDate) {}
+
   public LongTermAssetProjectionModel {
     periods = CollectionUtils.immutableListOrEmpty(periods);
     rentalContracts = CollectionUtils.immutableListOrEmpty(rentalContracts);

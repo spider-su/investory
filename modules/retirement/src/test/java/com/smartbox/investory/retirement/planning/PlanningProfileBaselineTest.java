@@ -30,6 +30,7 @@ class PlanningProfileBaselineTest {
             Liquidity.LIQUID,
             List.of(),
             List.of(),
+            null,
             null);
     var state =
         new ProfileAssetProjection(List.of(asset), BigDecimal.ZERO, 2025, ProjectionSource.ACTUAL);

@@ -59,7 +59,13 @@ final class ProfilePlanningCalculator {
         input.rentalContracts().stream()
             .map(contract -> rentalContract(contract, input.currency(), baseCurrency, date))
             .toList(),
-        input.maturityDate());
+        input.maturityDate(),
+        input.reinvestment() == null
+            ? null
+            : new LongTermAssetProjectionModel.Reinvestment(
+                toBaseIfPresent(input.reinvestment().value(), input.currency(), baseCurrency, date),
+                input.reinvestment().interestRate(),
+                input.reinvestment().maturityDate()));
   }
 
   private BigDecimal toBaseIfPresent(

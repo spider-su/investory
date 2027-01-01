@@ -29,6 +29,8 @@ class SchemaStructureContractIT {
           "asset_price_history",
           "account_daily",
           "bond",
+          "bond_reinvestment_draft",
+          "bond_reinvestment_cash",
           "real_estate",
           "cash_reserve",
           "personal_asset",

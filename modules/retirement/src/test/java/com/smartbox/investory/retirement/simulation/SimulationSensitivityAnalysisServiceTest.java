@@ -589,6 +589,7 @@ class SimulationSensitivityAnalysisServiceTest {
                     null,
                     false)),
         java.util.List.of(),
+        null,
         null);
   }
 }

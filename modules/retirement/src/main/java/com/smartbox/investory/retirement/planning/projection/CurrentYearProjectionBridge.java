@@ -125,7 +125,7 @@ public class CurrentYearProjectionBridge {
             equityBoundary.startValue(),
             equityBoundary.expectedEndValue().add(additionalEquityReturn)));
     InvestmentProfile bridgedProfile =
-        rebaseSpendableState(reviewedProfile, profile.currentRentalIncome(), boundaries);
+        rebaseSpendableState(reviewedProfile, profile.currentRentalIncome(), boundaries, projected);
     return result(
         context,
         bridgedProfile,
@@ -147,7 +147,8 @@ public class CurrentYearProjectionBridge {
   private static InvestmentProfile rebaseSpendableState(
       InvestmentProfile profile,
       BigDecimal liveRentalIncome,
-      Map<EconomicBucket, CurrentYearProjection.BucketBoundary> boundaries) {
+      Map<EconomicBucket, CurrentYearProjection.BucketBoundary> boundaries,
+      SimulationYear projected) {
     BigDecimal cashStart = boundaries.get(EconomicBucket.LIQUID_CASH).startValue();
     BigDecimal cashEnd = boundaries.get(EconomicBucket.LIQUID_CASH).expectedEndValue();
     BigDecimal bondStart = boundaries.get(EconomicBucket.FIXED_INCOME).startValue();
@@ -180,7 +181,10 @@ public class CurrentYearProjectionBridge {
         // still supplies the growth assumption, but its captured rental amount may be stale.
         liveRentalIncome,
         profile.currentBondIncome(),
-        rebasePlanningState(profile.longTermPlanningState(), boundaries),
+        rebasePlanningState(
+            profile.longTermPlanningState(),
+            boundaries,
+            BondReinvestmentLedger.closingFacts(profile, projected)),
         cashEnd,
         equityEnd,
         profile.incomeSummary(),
@@ -190,10 +194,19 @@ public class CurrentYearProjectionBridge {
   /** Rebase frozen asset facts so aggregate bucket consumers see the bridged end state. */
   private static ProfileAssetProjection rebasePlanningState(
       ProfileAssetProjection state,
-      Map<EconomicBucket, CurrentYearProjection.BucketBoundary> boundaries) {
+      Map<EconomicBucket, CurrentYearProjection.BucketBoundary> boundaries,
+      Map<Long, com.smartbox.investory.profile.api.model.ProjectedLongTermAsset> closingBonds) {
     if (state.assets().isEmpty()) return state;
-    BigDecimal bondTotal =
+    var rebasedAssets =
         state.assets().stream()
+            .map(
+                asset ->
+                    asset.bucket() == EconomicBucket.FIXED_INCOME && asset.id() != null
+                        ? closingBonds.getOrDefault(asset.id(), asset)
+                        : asset)
+            .toList();
+    BigDecimal bondTotal =
+        rebasedAssets.stream()
             .filter(asset -> asset.bucket() == EconomicBucket.FIXED_INCOME)
             .map(asset -> zero(asset.currentValue()))
             .reduce(ZERO, BigDecimal::add);
@@ -203,7 +216,7 @@ public class CurrentYearProjectionBridge {
             .map(asset -> zero(asset.currentValue()))
             .reduce(ZERO, BigDecimal::add);
     return new ProfileAssetProjection(
-        state.assets().stream()
+        rebasedAssets.stream()
             .map(
                 asset -> {
                   BigDecimal total =

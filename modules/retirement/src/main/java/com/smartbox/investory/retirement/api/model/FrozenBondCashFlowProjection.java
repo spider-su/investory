@@ -19,8 +19,6 @@ public class FrozenBondCashFlowProjection {
       InvestmentProfile profile, SimulationAssumptions assumptions, int year) {
     return frozenAssets(profile).stream()
         .filter(asset -> asset.bucket() == EconomicBucket.FIXED_INCOME)
-        .filter(asset -> asset.maturityDate() == null || year <= asset.maturityDate().getYear())
-        .filter(asset -> hasCashIncome(asset, year))
         .map(asset -> periodCashIncome(asset, year))
         .reduce(ZERO, BigDecimal::add);
   }
@@ -92,11 +90,6 @@ public class FrozenBondCashFlowProjection {
     return zeroIfNull(asset.currentValue()).multiply(zeroIfNull(period.annualReturnRate()));
   }
 
-  private static boolean hasCashIncome(ProjectedLongTermAsset asset, int year) {
-    var period = activePeriod(asset, year);
-    return period != null && period.annualIncome() != null;
-  }
-
   private static boolean hasCapitalizedReturn(ProjectedLongTermAsset asset, int year) {
     var period = activePeriod(asset, year);
     return period != null
@@ -122,9 +115,17 @@ public class FrozenBondCashFlowProjection {
     return profile.longTermPlanningState().assets();
   }
 
-  private static BigDecimal periodCashIncome(ProjectedLongTermAsset asset, int year) {
+  /** Carry the last coupon across automatic rollovers, but not across unrelated period gaps. */
+  public static BigDecimal periodCashIncome(ProjectedLongTermAsset asset, int year) {
     var period = activePeriod(asset, year);
-    if (period == null) return ZERO;
-    return zeroIfNull(period.annualIncome());
+    if (period == null && asset.maturityDate() != null && year >= asset.maturityDate().getYear()) {
+      var lastDay = asset.maturityDate().minusDays(1);
+      period =
+          asset.periods().stream()
+              .filter(p -> lastDay.equals(p.validTo()))
+              .findFirst()
+              .orElse(null);
+    }
+    return period == null ? ZERO : zeroIfNull(period.annualIncome());
   }
 }

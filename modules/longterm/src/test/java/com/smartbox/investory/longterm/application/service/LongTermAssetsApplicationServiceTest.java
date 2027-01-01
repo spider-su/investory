@@ -70,7 +70,16 @@ class LongTermAssetsApplicationServiceTest {
                   .LongTermAssetHistoryRepository.class);
   private final LongTermAssetReadService reads =
       new LongTermAssetReadService(
-          bonds, realEstates, cashReserves, personalAssets, contracts, conversion, portfolios);
+          bonds,
+          mock(
+              com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraftRepository
+                  .class),
+          realEstates,
+          cashReserves,
+          personalAssets,
+          contracts,
+          conversion,
+          portfolios);
   private final LongTermAssetHistoricalSnapshotService historical =
       new LongTermAssetHistoricalSnapshotService(
           realEstates, contracts, lifecycle, conversion, portfolios);

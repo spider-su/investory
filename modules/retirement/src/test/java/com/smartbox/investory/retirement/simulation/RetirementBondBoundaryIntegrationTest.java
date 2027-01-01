@@ -20,6 +20,150 @@ import org.junit.jupiter.api.Test;
 
 class RetirementBondBoundaryIntegrationTest {
   @Test
+  void draftUsesRemainingPrincipalAndDoesNotDuplicateIncome() {
+    var live = profileWithRealEstateButMissingFrozenBonds();
+    var asset =
+        new ProjectedLongTermAsset(
+            2L,
+            "Bond",
+            EconomicBucket.FIXED_INCOME,
+            CurrencyType.PLN,
+            bd("100"),
+            Liquidity.ILLIQUID,
+            List.of(
+                new ProjectedLongTermAsset.Period(
+                    null, java.time.LocalDate.of(2026, 12, 31), bd("4"), ZERO, null, null, false)),
+            List.of(),
+            java.time.LocalDate.of(2026, 12, 31),
+            new com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment(
+                bd("90"), bd("0.05"), java.time.LocalDate.of(2029, 1, 1)));
+    var profile =
+        new InvestmentProfile(
+            live.portfolioId(),
+            live.currency(),
+            live.marketPortfolioValue(),
+            live.longTermAssetValue(),
+            live.totalNetWorth(),
+            live.liquidAssets(),
+            live.illiquidAssets(),
+            live.allocations(),
+            live.currentRentalIncome(),
+            live.currentBondIncome(),
+            new ProfileAssetProjection(List.of(asset), ZERO, 2026, ProjectionSource.ACTUAL),
+            live.retirementReserve(),
+            live.investmentCapital(),
+            live.incomeSummary(),
+            live.allocationReconciliation());
+    var second =
+        new ProjectedLongTermAsset(
+            3L,
+            "Second",
+            EconomicBucket.FIXED_INCOME,
+            CurrencyType.PLN,
+            bd("300"),
+            Liquidity.ILLIQUID,
+            List.of(
+                new ProjectedLongTermAsset.Period(null, null, bd("30"), ZERO, null, null, false)),
+            List.of(),
+            java.time.LocalDate.of(2030, 1, 1),
+            null);
+    var mixed =
+        new InvestmentProfile(
+            live.portfolioId(),
+            live.currency(),
+            live.marketPortfolioValue(),
+            live.longTermAssetValue(),
+            live.totalNetWorth(),
+            live.liquidAssets(),
+            live.illiquidAssets(),
+            live.allocations(),
+            live.currentRentalIncome(),
+            live.currentBondIncome(),
+            new ProfileAssetProjection(List.of(asset, second), ZERO, 2026, ProjectionSource.ACTUAL),
+            live.retirementReserve(),
+            live.investmentCapital(),
+            live.incomeSummary(),
+            live.allocationReconciliation());
+    var ladder = new BondReinvestmentLedger(mixed);
+    var end = ladder.closeYear(2026, bd("400"), bd("80"), bd("320"), bd("10"));
+    assertThat(end.bonds()).isEqualByComparingTo("330");
+    assertThat(end.cash()).isZero();
+    assertThat(ladder.cashIncome(2027)).isEqualByComparingTo("28.5");
+    var ledger = new BondReinvestmentLedger(profile);
+    var transfer = ledger.closeYear(2026, bd("100"), bd("30"), bd("70"), bd("10"));
+    assertThat(transfer.bonds()).isEqualByComparingTo("80");
+    assertThat(transfer.cash()).isZero();
+    assertThat(ledger.cashIncome(2027)).isEqualByComparingTo("4");
+    assertThat(ledger.cashIncome(2035)).isEqualByComparingTo("4");
+    assertThat(ledger.closeYear(2027, bd("80"), ZERO, bd("80"), bd("100")).cash())
+        .isEqualByComparingTo("100");
+  }
+
+  @Test
+  void cashThenPrincipalFundsSpendingAndOnlyRemainingCapitalKeepsPaying() {
+    var live = profileWithRealEstateButMissingFrozenBonds();
+    var maturity = java.time.LocalDate.of(2026, 6, 1);
+    var asset =
+        new ProjectedLongTermAsset(
+            2L,
+            "Ladder",
+            EconomicBucket.FIXED_INCOME,
+            CurrencyType.PLN,
+            bd("800000"),
+            Liquidity.ILLIQUID,
+            List.of(
+                new ProjectedLongTermAsset.Period(
+                    null, maturity.minusDays(1), bd("40000"), ZERO, null, null, false)),
+            List.of(),
+            maturity,
+            null);
+    var profile =
+        new InvestmentProfile(
+            live.portfolioId(),
+            live.currency(),
+            live.marketPortfolioValue(),
+            live.longTermAssetValue(),
+            live.totalNetWorth(),
+            live.liquidAssets(),
+            live.illiquidAssets(),
+            live.allocations(),
+            live.currentRentalIncome(),
+            live.currentBondIncome(),
+            new ProfileAssetProjection(List.of(asset), ZERO, 2026, ProjectionSource.ACTUAL),
+            live.retirementReserve(),
+            live.investmentCapital(),
+            live.incomeSummary(),
+            live.allocationReconciliation());
+    var assumptions =
+        SimulationAssumptions.defaults(60, 62, 2026)
+            .withRetirementAge(60)
+            .withRecurringSpending(bd("170000"))
+            .withInflationRate(ZERO)
+            .withEquityReturnRate(ZERO)
+            .withFixedIncomeReturnRate(bd("0.05"));
+    var years =
+        new RetirementSimulationService()
+            .simulate(profile, assumptions, SimulationScenario.BASE)
+            .years();
+    assertThat(years.getFirst().bondIncome()).isEqualByComparingTo("40000");
+    assertThat(years.getFirst().cashEnd()).isZero();
+    assertThat(years.getFirst().fixedIncomeEnd()).isEqualByComparingTo("680000");
+    assertThat(years.get(1).bondIncome()).isEqualByComparingTo("34000");
+    assertThat(years.get(1).capitalizedBondReturn()).isZero();
+    var closing = BondReinvestmentLedger.closingFacts(profile, years.getFirst()).get(2L);
+    assertThat(closing.currentValue()).isEqualByComparingTo("680000");
+    assertThat(closing.periods().getFirst().annualIncome()).isEqualByComparingTo("34000");
+    var ledger = new BondReinvestmentLedger(profile);
+    assertThat(ledger.cashIncome(2026)).isEqualByComparingTo("40000");
+    var end = ledger.closeYear(2026, bd("800000"), bd("120000"), bd("680000"), ZERO);
+    assertThat(end.bonds()).isEqualByComparingTo("680000");
+    assertThat(end.cash()).isZero();
+    assertThat(ledger.cashIncome(2050)).isEqualByComparingTo("34000");
+    ledger.closeYear(2050, bd("680000"), bd("680000"), ZERO, ZERO);
+    assertThat(ledger.cashIncome(2051)).isZero();
+  }
+
+  @Test
   void cashPayoutBondsDoNotAlsoAccrueThePlanYield() {
     var live = profileWithRealEstateButMissingFrozenBonds();
     var cashBond =
@@ -34,6 +178,7 @@ class RetirementBondBoundaryIntegrationTest {
                 new ProjectedLongTermAsset.Period(
                     null, null, bd("31800"), ZERO, null, null, false)),
             List.of(),
+            null,
             null);
     var profile =
         new InvestmentProfile(
@@ -291,6 +436,7 @@ class RetirementBondBoundaryIntegrationTest {
             Liquidity.LIQUID,
             List.of(),
             List.of(),
+            null,
             null);
     return new InvestmentProfile(
         live.portfolioId(),
@@ -340,6 +486,7 @@ class RetirementBondBoundaryIntegrationTest {
                     Liquidity.ILLIQUID,
                     List.of(),
                     List.of(),
+                    null,
                     null)),
             ZERO,
             2026,

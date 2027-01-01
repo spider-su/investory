@@ -91,6 +91,8 @@ public class RetirementSimulationService implements RetirementSimulation {
         eventTotals(assumptions, SimulationEventType.ONE_OFF_EXPENSE);
     PlanningBuckets current = buckets;
     boolean apartmentSold = false;
+    var bondLedger =
+        BondReinvestmentLedger.needed(profile) ? new BondReinvestmentLedger(profile) : null;
     for (int age = assumptions.currentAge(); age <= assumptions.endAge(); age++) {
       int year = assumptions.startYear() + age - assumptions.currentAge();
       BigDecimal recurringFraction =
@@ -117,7 +119,10 @@ public class RetirementSimulationService implements RetirementSimulation {
       BigDecimal eventExpense = eventExpenseByYear.getOrDefault(year, ZERO);
       BigDecimal periodRental = rental.multiply(recurringFraction);
       BigDecimal bondIncome =
-          bondCashFlows.cashIncome(profile, assumptions, year).multiply(recurringFraction);
+          (bondLedger == null
+                  ? bondCashFlows.cashIncome(profile, assumptions, year)
+                  : bondLedger.cashIncome(year))
+              .multiply(recurringFraction);
       BigDecimal cashIncome =
           recurringIncome(employment, pension, eventIncome, periodRental, bondIncome);
       BigDecimal reliableRecurringIncome =
@@ -142,6 +147,31 @@ public class RetirementSimulationService implements RetirementSimulation {
       BigDecimal safeReserveTarget = result.safeReserveTargetAmount();
       var c = result.buckets().get(EconomicBucket.LIQUID_CASH);
       var b = result.buckets().get(EconomicBucket.FIXED_INCOME);
+      if (bondLedger != null) {
+        var transfer =
+            bondLedger.closeYear(
+                year,
+                b.startValue().add(b.returnAmount()),
+                b.withdrawal(),
+                b.expectedEndValue(),
+                c.expectedEndValue());
+        b =
+            new BucketResult(
+                b.bucket(),
+                b.startValue(),
+                b.returnAmount(),
+                b.refill().add(transfer.bonds().subtract(b.expectedEndValue())),
+                b.withdrawal(),
+                transfer.bonds());
+        c =
+            new BucketResult(
+                c.bucket(),
+                c.startValue(),
+                c.returnAmount(),
+                c.refill().add(transfer.cash().subtract(c.expectedEndValue())),
+                c.withdrawal(),
+                transfer.cash());
+      }
       var rawEquities = result.buckets().get(EconomicBucket.EQUITY);
       // Contributions are an input cash flow before the next year, not a source-domain holding.
       BigDecimal contribution =
