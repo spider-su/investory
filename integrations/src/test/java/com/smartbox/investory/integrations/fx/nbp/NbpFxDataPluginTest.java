@@ -94,6 +94,19 @@ class NbpFxDataPluginTest {
     assertEquals(LocalDate.of(2026, 8, 1), quotes.getFirst().providerDate());
   }
 
+  @Test
+  void taxHistoryUsesDirectTableARatesForEachCurrency() {
+    var from = LocalDate.of(2026, 12, 17);
+    var to = LocalDate.of(2026, 12, 18);
+    when(client.findTables(from, to, NbpClient.DEFAULT_BASE_URL))
+        .thenReturn(List.of(table(to, "4.1458", "4.4470")));
+    var observations = plugin().fetchTaxRates(from, to, PluginConfig.empty());
+    assertEquals(2, observations.size());
+    assertEquals(CurrencyType.EUR, observations.getLast().currency());
+    assertEquals(new BigDecimal("4.4470"), observations.getLast().plnPerUnit());
+    assertEquals(to, observations.getLast().published());
+  }
+
   private NbpFxDataPlugin plugin() {
     return new NbpFxDataPlugin(client, TIME);
   }

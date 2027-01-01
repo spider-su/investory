@@ -30,6 +30,28 @@ public final class ReturnEstimateCalculator {
 
   private ReturnEstimateCalculator() {}
 
+  /** Geometric mean of available completed years, blended equally with a long-term baseline. */
+  public static ReturnMetric geometricForecast(
+      int lastCompletedYear, Map<Integer, BigDecimal> annualReturns, BigDecimal baseline) {
+    if (baseline == null || baseline.compareTo(BigDecimal.ONE.negate()) < 0)
+      return ReturnMetric.unavailable(ReturnMetric.Status.INSUFFICIENT_DATA, "Invalid baseline");
+    double logSum = 0;
+    int count = 0;
+    boolean totalLoss = false;
+    for (int year = lastCompletedYear - TARGET_YEARS + 1; year <= lastCompletedYear; year++) {
+      BigDecimal value = annualReturns.get(year);
+      if (value == null || value.compareTo(BigDecimal.ONE.negate()) < 0) continue;
+      count++;
+      if (value.compareTo(BigDecimal.ONE.negate()) == 0) totalLoss = true;
+      else logSum += Math.log1p(value.doubleValue());
+    }
+    if (count == 0) return ReturnMetric.available(baseline);
+    BigDecimal geometric =
+        totalLoss ? BigDecimal.ONE.negate() : BigDecimal.valueOf(Math.expm1(logSum / count));
+    return ReturnMetric.available(
+        geometric.add(baseline).divide(BigDecimal.valueOf(2), 8, RoundingMode.HALF_UP));
+  }
+
   /** Linear year-end extrapolation for a current partial-year return. */
   public static ReturnMetric linearAnnualized(
       ReturnMetric currentPeriodReturn, LocalDate start, LocalDate end) {

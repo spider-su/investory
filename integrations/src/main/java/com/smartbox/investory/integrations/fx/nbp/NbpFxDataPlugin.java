@@ -11,6 +11,7 @@ import com.smartbox.investory.integrations.management.model.ValidationResult;
 import com.smartbox.investory.investment.port.fx.FxRateProvider.FxHistoryQuote;
 import com.smartbox.investory.investment.port.fx.FxRateProvider.FxQuote;
 import com.smartbox.investory.investment.port.fx.FxRateProvider.FxRequest;
+import com.smartbox.investory.investment.port.fx.TaxRateHistoryProvider.Observation;
 import com.smartbox.investory.shared.currency.CurrencyType;
 import com.smartbox.investory.shared.time.ApplicationTime;
 import java.math.BigDecimal;
@@ -121,6 +122,23 @@ public class NbpFxDataPlugin
                 table.getEffectiveDate()));
       }
       cursor = chunkEnd.plusDays(1);
+    }
+    return result;
+  }
+
+  public List<Observation> fetchTaxRates(LocalDate from, LocalDate to, PluginConfig config) {
+    var result = new java.util.ArrayList<Observation>();
+    String baseUrl = config.value(BASE_URL).orElse(NbpClient.DEFAULT_BASE_URL);
+    for (LocalDate cursor = from; !cursor.isAfter(to); ) {
+      LocalDate end = cursor.plusDays(NBP_MAX_RANGE_DAYS - 1L);
+      if (end.isAfter(to)) end = to;
+      for (var table : client.findTables(cursor, end, baseUrl)) {
+        for (var currency : List.of(CurrencyType.USD, CurrencyType.EUR)) {
+          result.add(
+              new Observation(currency, table.getEffectiveDate(), rate(table, currency.name())));
+        }
+      }
+      cursor = end.plusDays(1);
     }
     return result;
   }

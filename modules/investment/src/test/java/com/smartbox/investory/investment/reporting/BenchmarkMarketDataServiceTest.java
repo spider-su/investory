@@ -28,6 +28,29 @@ class BenchmarkMarketDataServiceTest {
           ZoneId.of("Europe/Warsaw"));
 
   @Test
+  void annualPriceReturnsRequireBothDecemberClosesAndExcludeCurrentYear() {
+    when(repository.findBySymbolOrderByMonthDateAsc("SPY"))
+        .thenReturn(
+            List.of(
+                close(2024, "100"), close(2025, "110"), close(2026, "121"), close(2027, "130")));
+    var service = new BenchmarkMarketDataService(repository, marketDataProvider, time);
+
+    var returns = service.completedAnnualPriceReturns(2027);
+
+    assertThat(returns).containsOnlyKeys(2025, 2026);
+    assertThat(returns.get(2025)).isEqualByComparingTo("0.10");
+    assertThat(returns.get(2026)).isEqualByComparingTo("0.10");
+  }
+
+  private static BenchmarkMonthlyCloseEntity close(int year, String price) {
+    return BenchmarkMonthlyCloseEntity.builder()
+        .symbol("SPY")
+        .monthDate(java.time.LocalDate.of(year, 12, 1))
+        .closePrice(new BigDecimal(price))
+        .build();
+  }
+
+  @Test
   void marketPriceRefreshPersistsCurrentMonthBenchmarkCloseOncePerDay() {
     TreeMap<String, Double> fetched = new TreeMap<>();
     fetched.put("2026-10", 701.25);

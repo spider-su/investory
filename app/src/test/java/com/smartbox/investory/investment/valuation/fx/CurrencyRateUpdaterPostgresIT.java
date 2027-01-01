@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-import com.smartbox.investory.investment.port.fx.FxRateHistoryProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider.FxQuote;
 import com.smartbox.investory.shared.currency.CurrencyType;
@@ -52,15 +51,16 @@ class CurrencyRateUpdaterPostgresIT extends FastDatabaseTest {
   @Autowired private CurrencyRateUpdaterService updater;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private CurrencyRateService currencyRateService;
-  @MockitoBean private FxRateProvider fxRateProvider;
-  @MockitoBean private FxRateHistoryProvider fxRateHistoryProvider;
+
+  @MockitoBean
+  private com.smartbox.investory.integrations.fx.ConfiguredFxRateProvider fxRateProvider;
 
   @Test
   void canonicalHappyInvestorRefreshPersistsOrientedPlnEurUsdRates() {
     LocalDate date = LocalDate.of(2025, 12, 31);
     when(fxRateProvider.fetchRates(any()))
         .thenReturn(quotes(date, date, new BigDecimal("1.173562"), new BigDecimal("3.601600")));
-    when(fxRateHistoryProvider.fetchHistory(any(), any())).thenReturn(history(date));
+    when(fxRateProvider.fetchHistory(any(), any())).thenReturn(history(date));
 
     CurrencyRateUpdaterService.CurrencyRateRefreshResult result =
         updater.updateCurrencyRatesForDate(date);

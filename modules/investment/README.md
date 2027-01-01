@@ -49,3 +49,7 @@ Import status records broker persistence; refresh status is PENDING/RUNNING/COMP
 A refresh failure retains the imported ledger. Terminal refresh state and its portfolio-scoped
 Telegram notification outbox event commit together. Delivery retries use the existing notification
 outbox. Do not re-upload an imported statement solely to retry a failed projection refresh.
+
+Annual securities tax planning is a separate read-only calculation boundary. See
+[annual tax planning](../../docs/domain/annual-tax-planning.md) for evidence requirements,
+supported inputs and limits.

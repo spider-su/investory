@@ -34,6 +34,10 @@ import org.springframework.stereotype.Service;
 @Slf4j
 @Service
 public class BenchmarkService {
+  /** Persisted benchmark price returns; excludes dividends. */
+  public Map<Integer, BigDecimal> completedAnnualPriceReturns(int currentYear) {
+    return marketDataService.completedAnnualPriceReturns(currentYear);
+  }
 
   private final AccountDailyRepository accountDailyRepository;
   private final AccountMonthlyPerformanceRepository accountMonthlyPerformanceRepository;

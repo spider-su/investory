@@ -130,7 +130,7 @@ public class PlanningTimelineFacade {
             .years()
             .getFirst();
 
-    Map<PlanningMetric, BigDecimal> planned = new EnumMap<>(expectedValues(expected));
+    Map<PlanningMetric, BigDecimal> planned = new EnumMap<>(expectedValues(expected, profile));
     SimulationAssumptions historicalAssumptions = assumptionsForYear(assumptions, year);
     // Simulation rows report spending only after retirement. A retrospective Plan must still
     // show the selected plan's spending assumptions for working years.
@@ -139,7 +139,6 @@ public class PlanningTimelineFacade {
         PlanningMetric.DISCRETIONARY_SPENDING, historicalAssumptions.annualDiscretionaryExpenses());
     // A retrospective plan has no contemporaneous market snapshot. Use the selected current
     // plan/profile value as the explicit Planned reference for this historical comparison.
-    planned.putIfAbsent(PlanningMetric.MARKET_ASSETS, profile.marketPortfolioValue());
 
     planned.forEach(
         (metric, amount) ->
@@ -231,7 +230,7 @@ public class PlanningTimelineFacade {
             .simulate(profile, assumptionsForYear(assumptions, year), SimulationScenario.BASE, year)
             .years()
             .getFirst();
-    Map<PlanningMetric, BigDecimal> expectedValues = expectedValues(expected);
+    Map<PlanningMetric, BigDecimal> expectedValues = expectedValues(expected, profile);
     expectedValues.forEach(
         (metric, amount) ->
             upsert(
@@ -452,9 +451,30 @@ public class PlanningTimelineFacade {
         .build();
   }
 
-  private static Map<PlanningMetric, BigDecimal> expectedValues(SimulationYear row) {
+  private static Map<PlanningMetric, BigDecimal> expectedValues(
+      SimulationYear row, InvestmentProfile profile) {
     Map<PlanningMetric, BigDecimal> values = new EnumMap<>(PlanningMetric.class);
     values.put(PlanningMetric.NET_WORTH, row.endNetWorth());
+    // Same market boundary as CurrentYearProjectionBridge: cash plus equity changes.
+    BigDecimal marketStart = profile.marketPortfolioValue();
+    if (row.cashStart() != null
+        && row.cashEnd() != null
+        && row.equityStart() != null
+        && row.equityEnd() != null) {
+      values.put(
+          PlanningMetric.MARKET_ASSETS,
+          marketStart
+              .add(row.cashEnd().subtract(row.cashStart()))
+              .add(row.equityEnd().subtract(row.equityStart())));
+      if (marketStart.signum() > 0 && row.equityGain() != null)
+        values.put(
+            PlanningMetric.MARKET_RETURN,
+            row.equityGain().divide(marketStart, 12, java.math.RoundingMode.HALF_UP));
+    }
+    if (row.funding() != null)
+      values.put(
+          PlanningMetric.MARKET_WITHDRAWAL,
+          row.funding().reserveWithdrawal().add(row.funding().investmentWithdrawal()));
     values.put(PlanningMetric.SAFE_RESERVE, row.safeReserveEnd());
     values.put(PlanningMetric.SAFE_RESERVE_TARGET, row.safeReserveTarget());
     values.put(PlanningMetric.MANUAL_LIQUID_RESERVE, row.manualLiquidReserveEnd());

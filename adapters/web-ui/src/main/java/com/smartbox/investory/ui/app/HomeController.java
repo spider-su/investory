@@ -38,6 +38,11 @@ public class HomeController {
     return "home";
   }
 
+  @GetMapping("/dashboard")
+  public String dashboardEntry() {
+    return "redirect:/";
+  }
+
   @GetMapping("/portfolios/{portfolioId}/dashboard")
   public String getPortfolioDashboard(
       Model model,

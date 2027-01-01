@@ -5,6 +5,7 @@ import com.smartbox.investory.investment.infrastructure.persistence.benchmark.Be
 import com.smartbox.investory.investment.port.market.MarketDataProvider;
 import com.smartbox.investory.shared.time.ApplicationTime;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZonedDateTime;
@@ -69,6 +70,28 @@ public class BenchmarkMarketDataService {
   @CacheEvict(cacheNames = "benchmark", allEntries = true)
   public synchronized void refreshMonthlyCloses() {
     fetchAndPersist();
+  }
+
+  /** Completed calendar-year price returns from persisted December closes. No provider fetch. */
+  @Transactional(readOnly = true)
+  public Map<Integer, BigDecimal> completedAnnualPriceReturns(int currentYear) {
+    Map<Integer, BigDecimal> december = new TreeMap<>();
+    for (BenchmarkMonthlyCloseEntity row : repository.findBySymbolOrderByMonthDateAsc(symbol)) {
+      if (row.getMonthDate() != null
+          && row.getMonthDate().getMonthValue() == 12
+          && row.getClosePrice() != null
+          && row.getClosePrice().signum() > 0) {
+        december.put(row.getMonthDate().getYear(), row.getClosePrice());
+      }
+    }
+    Map<Integer, BigDecimal> returns = new TreeMap<>();
+    december.forEach(
+        (year, end) -> {
+          BigDecimal start = december.get(year - 1);
+          if (year < currentYear && start != null)
+            returns.put(year, end.divide(start, 12, RoundingMode.HALF_UP).subtract(BigDecimal.ONE));
+        });
+    return returns;
   }
 
   private boolean fetchAndPersist() {

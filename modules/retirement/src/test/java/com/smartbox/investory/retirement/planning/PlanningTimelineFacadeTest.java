@@ -123,6 +123,31 @@ class PlanningTimelineFacadeTest {
   }
 
   @Test
+  void historicalDraftCanReconstructMissingPlanReferenceWithoutChangingActuals() {
+    RetirementPlanningYearEntity past = planningYear(8L, 1L, 2025, PlanningYearStatus.DRAFT);
+    when(years.findByPortfolioIdAndYear(1L, 2025)).thenReturn(Optional.of(past));
+    SimulationYear projected = mock(SimulationYear.class);
+    when(projected.endNetWorth()).thenReturn(new BigDecimal("900"));
+    when(simulations.simulate(any(), any(), any(), anyInt()))
+        .thenReturn(
+            new SimulationResult(
+                SimulationScenario.BASE, false, null, BigDecimal.ZERO, List.of(projected)));
+    SimulationAssumptions historicalPlan = assumptions().toBuilder().startYear(2025).build();
+
+    PastPlanningYear result =
+        facade.seedHistoricalBaselineFromPlan(
+            1L, 2025, 4L, mock(InvestmentProfile.class), historicalPlan);
+
+    assertEquals(4L, result.baselinePlanId());
+    assertEquals(
+        new BigDecimal("900"), result.expectedValues().get(PlanningMetric.NET_WORTH).value());
+    assertEquals(
+        PlanningValueSource.SIMULATION_BASELINE,
+        result.expectedValues().get(PlanningMetric.NET_WORTH).source());
+    assertNull(result.values().get(PlanningMetric.NET_WORTH).value());
+  }
+
+  @Test
   void reviewModeUsesPersistedHistoricalAggregateAndClockForLiveYear() {
     RetirementPlanningYearEntity past = planningYear(8L, 1L, 2025, PlanningYearStatus.CLOSED);
     when(years.findByPortfolioIdAndYear(1L, 2025)).thenReturn(Optional.of(past));
