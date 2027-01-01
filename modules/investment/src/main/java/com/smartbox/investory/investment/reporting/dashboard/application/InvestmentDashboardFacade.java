@@ -293,25 +293,23 @@ public class InvestmentDashboardFacade {
           BigDecimal.ZERO,
           "Benchmark estimate");
     }
-    YearMonth currentYear = YearMonth.from(historicalPerformance.period().endDate());
-    PerformanceResult currentYearPerformance =
-        performanceResults.forMonths(YearMonth.of(currentYear.getYear(), 1), currentYear);
-    ReturnMetric currentYearAnnualized =
-        ReturnEstimateCalculator.linearAnnualized(
-            metric(currentYearPerformance, true),
-            currentYearPerformance.period().startDate(),
-            currentYearPerformance.period().endDate());
-    ReturnMetric fiveYearAverage =
-        ReturnEstimateCalculator.fiveYearAverage(
-            historicalPerformance.period().endDate().getYear(),
-            currentYearAnnualized.status() == ReturnMetric.Status.AVAILABLE
-                ? currentYearAnnualized.value()
-                : null,
-            annualPortfolioReturns(
-                performanceResults,
-                historicalPerformance.period().endDate().getYear(),
-                YearMonth.parse(performanceKpiStart).atDay(1)),
-            ReturnEstimateCalculator.SPY_ANNUAL_RETURNS);
+    LocalDate end = historicalPerformance.period().endDate();
+    int lastCompletedYear =
+        end.getDayOfYear() == end.lengthOfYear() ? end.getYear() : end.getYear() - 1;
+    Map<Integer, BigDecimal> benchmarkReturns =
+        new LinkedHashMap<>(ReturnEstimateCalculator.SPY_ANNUAL_RETURNS);
+    // Prefer persisted completed-year prices when available; these exclude distributions.
+    // Fixed SPY total-return references remain the fallback for missing years.
+    benchmarkReturns.putAll(benchmarkService.completedAnnualPriceReturns(lastCompletedYear + 1));
+    Map<Integer, BigDecimal> annualReturns = new LinkedHashMap<>(benchmarkReturns);
+    annualReturns.putAll(
+        annualPortfolioReturns(
+            performanceResults,
+            lastCompletedYear + 1,
+            YearMonth.parse(performanceKpiStart).atDay(1)));
+    ReturnMetric forecast =
+        ReturnEstimateCalculator.geometricForecast(
+            lastCompletedYear, annualReturns, benchmarkExpectedReturn);
     return new PerformanceKpi(
         totalReturn,
         totalReturnPerformance == null || totalReturnPerformance.period() == null
@@ -320,7 +318,7 @@ public class InvestmentDashboardFacade {
         ReturnMetric.unavailable(
             ReturnMetric.Status.INSUFFICIENT_DATA,
             "Historical annualized TWR is not a profile KPI"),
-        fiveYearAverage.value(),
+        forecast.value(),
         BigDecimal.valueOf(
                 historicalPerformance
                     .period()
@@ -330,14 +328,15 @@ public class InvestmentDashboardFacade {
                         java.time.temporal.ChronoUnit.MONTHS))
             .add(BigDecimal.ONE)
             .divide(BigDecimal.valueOf(12), 8, java.math.RoundingMode.HALF_UP),
-        "Current-year full-month TWR annualized; prior years use portfolio TWR or fixed SPY");
+        "50% five-year geometric return + 50% long-term baseline; completed years use portfolio "
+            + "TWR, then SPY price returns (excluding dividends), then fixed SPY references");
   }
 
   private Map<Integer, BigDecimal> annualPortfolioReturns(
       PerformanceResults performanceResults, int currentYear, LocalDate periodStart) {
     if (performanceResults.portfolioId == null || periodStart == null) return Map.of();
     Map<Integer, BigDecimal> result = new LinkedHashMap<>();
-    for (int year = currentYear - 4; year < currentYear; year++) {
+    for (int year = currentYear - 5; year < currentYear; year++) {
       // Portfolio history before the configured KPI start is outside the observed scope.
       // Those slots intentionally use the fixed SPY fallback in the caller.
       if (LocalDate.of(year, 1, 1).isBefore(periodStart)) continue;

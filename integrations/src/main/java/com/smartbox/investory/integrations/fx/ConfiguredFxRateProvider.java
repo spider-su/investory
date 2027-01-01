@@ -7,6 +7,7 @@ import com.smartbox.investory.integrations.management.model.PluginConfig;
 import com.smartbox.investory.investment.port.fx.FxRateHistoryProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProvider;
 import com.smartbox.investory.investment.port.fx.FxRateProviderException;
+import com.smartbox.investory.investment.port.fx.TaxRateHistoryProvider;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -14,7 +15,8 @@ import org.springframework.stereotype.Component;
 /** Resolves the default NBP adapter for Investment's provider-neutral port. */
 @Component
 @RequiredArgsConstructor
-public class ConfiguredFxRateProvider implements FxRateProvider, FxRateHistoryProvider {
+public class ConfiguredFxRateProvider
+    implements FxRateProvider, FxRateHistoryProvider, TaxRateHistoryProvider {
   private final NbpFxDataPlugin plugin;
   private final IntegrationConfigurationService configuration;
 
@@ -40,6 +42,14 @@ public class ConfiguredFxRateProvider implements FxRateProvider, FxRateHistoryPr
     } catch (RuntimeException exception) {
       throw new FxRateProviderException(diagnosticMessage(exception), exception);
     }
+  }
+
+  @Override
+  public List<Observation> fetchPlnRates(java.time.LocalDate from, java.time.LocalDate to) {
+    var config =
+        configuration.resolveForRuntime(
+            IntegrationType.FX_DATA, NbpFxDataPlugin.ID, PluginConfig.empty());
+    return plugin.fetchTaxRates(from, to, config);
   }
 
   private String diagnosticMessage(RuntimeException exception) {

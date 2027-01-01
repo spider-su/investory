@@ -54,13 +54,13 @@ Do not tune thresholds aggressively during this stage. First collect comparable 
 
 ## Stage 1.5 — Validation and signal quality
 
-**Status: implemented / evidence accumulating**
+**Status: baseline implemented / collection integrity and execution-aware validation pending**
 
 Goal: determine whether Radar states contain useful forward information.
 
-Capabilities:
+Existing capabilities:
 
-- immutable signal snapshots;
+- persisted daily signal snapshots (immutability is intended but not yet enforced on conflict);
 - 7/30/90-day forward outcomes;
 - benchmark-relative returns;
 - aggregate statistics by state and horizon;
@@ -86,6 +86,95 @@ Exit criterion:
 
 - enough observations exist to judge whether at least some states outperform a simple baseline.
 - if no state adds useful information, revise or simplify Stage 1 before adding more data sources.
+
+### Fixed pilot collection scope
+
+This is the recommended next implementation scope, recorded on 2026-10-30. These requirements
+are not a claim that the collector or evaluator already implements them.
+
+The pilot answers two separate questions:
+
+1. Do `TRENDING` observations produce a useful research shortlist? Report `EMERGING` and `HOT`
+   separately, without pooling them to improve a result.
+2. Does `EXTENDED` identify conditions with worse subsequent returns or larger adverse excursions
+   than comparable instruments? This is a caution hypothesis, not a short-selling strategy.
+
+#### Collection contract
+
+| Area | Fixed scope |
+| --- | --- |
+| Universe | Freeze the current bundled universe at pilot start; persist its symbol list and version. Retain all states, including `NORMAL`, for comparison. Record additions/removals as a new cohort. |
+| Cadence | One completed daily observation per symbol/session. Retain the weekday 22:30 Europe/Warsaw schedule, but verify the expected completed session for each listing and reject unfinished bars. Market holidays are not failed scans. |
+| Detection evidence | Store symbol, exchange/session date, capture timestamp in UTC, provider, rule/build version, universe version, state, reasons and all five input metrics. Retain the exact dated OHLCV input window or an immutable retrievable reference plus checksum. |
+| Price semantics | Record currency, exchange timezone, adjustment basis and corporate-action handling. Use consistent price series for symbol and benchmark; label price returns explicitly. Unsupported dividend/split treatment must remain a visible limitation. |
+| History | Preserve the first accepted signal. Identical reruns are no-ops; conflicting reruns are logged separately and cannot overwrite detection evidence. Provider corrections become separate revisions. |
+| Completeness | Persist expected, accepted, missing, stale and failed symbols per session, with reasons and retry history. Retry missing data without rewriting accepted observations. |
+| Themes | Continue the existing theme snapshots as secondary context. Freeze theme membership/version and retain available/expected member counts; theme effectiveness is a separate study. |
+| Boundaries | Keep media, strategist targets, fundamentals and portfolio-dependent ranking outside this pilot. No additional sources are required to answer its two questions. |
+
+The live snapshot adapter currently uses `ON CONFLICT ... DO UPDATE`, contrary to the README's
+frozen-observation contract. Fix this before starting the clean prospective cohort. Preserve existing
+rows as legacy evidence with unknown revision history; do not relabel them as immutable history.
+Detection metadata and retained input evidence also require implementation.
+
+#### Outcome contract
+
+- Keep the existing 7/30/90 **calendar-day** signal-close outcomes as descriptive diagnostics.
+  Record expected and actual target sessions and missing-data reasons. Do not skip a missing expected
+  session by selecting an arbitrary later available bar; reconcile provider gaps separately.
+- Add a separately versioned executable-proxy study: entry at the first regular-session open
+  strictly after capture, exit at the close of the first scheduled trading session on/after
+  entry-session date plus 7/30/90 calendar days. Require completed, exact dated bars. This is a
+  hypothetical execution assumption, not evidence of an actual fill.
+- Measure SPY over the same entry and exit timestamps/sessions where comparable. Flag incompatible
+  exchange sessions rather than silently aligning different dates. Keep missing benchmarks visible.
+- For that study retain entry/exit prices, dates, return, benchmark excess, worst adverse excursion
+  and best favourable excursion from intervening daily lows/highs. Exclude incomplete paths from
+  excursion statistics and report their count. Validate open/high/low inputs, not only close.
+- Report gross price returns and explicit assumed round-trip cost sensitivity at 0/10/25/50 basis
+  points. These are scenarios, not measured broker costs. Dividend effects and unmodelled execution
+  risks remain visible; do not label this as a total-return trading backtest.
+- Report all daily observations for state diagnostics. For the primary independent-entry proxy,
+  use the first entry into each state per symbol, suppress overlapping entries for that horizon,
+  and require a later exit/re-entry into the state before another eligible observation. Report
+  repeated/overlapping observations separately, not as independent trades.
+
+#### Recovery and measurement
+
+1. Inventory matured but unevaluated legacy observations and retry their outcomes with counts and
+   reason codes. Keep late-captured signals separate from prospective signals.
+2. Reconcile Neon/k3s history by symbol/date and retain source provenance. Conflicts need explicit
+   resolution; importing old data cannot create prospectively observed signals. No automatic database
+   merge is part of collection enablement.
+3. Freeze rules, universe and evaluation policy before the first clean cohort. Any change starts a
+   new version; do not optimize thresholds on these pilot results.
+4. Collect at least **60 completed market sessions**, then let the final cohort's **90-calendar-day**
+   outcomes mature. Review collection health weekly and descriptive 7/30-day results monthly.
+   This duration is an operational minimum, not proof of sufficient statistical power.
+5. Target at least **98% accepted symbol/session coverage** and **98% scored eligible outcomes**
+   after retries; publish both denominators, exclusions and unresolved gaps. A shortfall blocks a
+   final verdict rather than being hidden by filtering.
+6. Report each state/horizon with observation count, unique symbols, distinct signal dates, mean,
+   median, excess return, win rate, tail losses and excursions. Compare against SPY and same-date
+   `NORMAL`; add sector/volatility-matched comparisons only where point-in-time metadata exists.
+   Show sensitivity to removing the strongest symbol/date and to cost assumptions. Use inference
+   that accounts for dependence across symbols and dates; raw observation count is not sample size.
+7. A state with fewer than **30 distinct eligible symbols and 20 distinct signal dates** remains
+   inconclusive under the pilot's reporting floor. Even above that floor, require a consistent
+   effect across cohorts and uncertainty estimates before claiming evidence of usefulness.
+
+#### Practical output and completion
+
+Produce a dated daily research view with fresh `TRENDING` candidates, separate `EMERGING`/`HOT`
+sections, `EXTENDED` cautions, state transitions, reasons and input metrics. Display capture/session
+dates and stale/missing status. Missing scans cannot turn an old observation into a current idea.
+An all-universe caution list is sufficient; identifying held instruments belongs to the later
+portfolio-context stage. Telegram delivery is a separate feature, not a collection prerequisite.
+
+The pilot ends with one of three explicit conclusions per hypothesis: **supported**, **not supported**,
+or **inconclusive**. Support requires reliable collection and useful results under the declared
+comparisons and execution/cost assumptions; a positive average alone is insufficient. Extend collection
+when evidence is sparse. Broader sources and threshold tuning remain deferred until this review.
 
 ---
 

@@ -1314,7 +1314,7 @@ class PortfolioMetricsServiceTest {
   @DisplayName("calculate Total Profit Loss applies Capital Gains Tax On Current Year Gains")
   @Test
   void calculateTotalProfitLoss_appliesCapitalGainsTaxOnCurrentYearGains() {
-    int year = java.time.Year.now().getValue();
+    int year = 2026; // Matches the fixed ApplicationTime in setUp.
     when(closedPositionRepository.findClosed())
         .thenReturn(
             List.of(
@@ -1375,7 +1375,7 @@ class PortfolioMetricsServiceTest {
   @DisplayName("calculate Monthly Performance buckets By Year And Month")
   @Test
   void calculateMonthlyPerformance_bucketsByYearAndMonth() {
-    int year = java.time.Year.now().getValue();
+    int year = 2026; // Matches the fixed ApplicationTime in setUp.
     when(accountStatisticsRepository.findAll())
         .thenReturn(List.of(visibleAccountStats(1L, 1050.0, 75.0)));
     when(portfolioMonthlyPerformanceRepository.findAllByOrderByMonthAscPortfolioIdAsc())
@@ -1400,7 +1400,7 @@ class PortfolioMetricsServiceTest {
   @DisplayName("calculate Monthly Performance counts Distinct Visible Accounts Per Year Bucket")
   @Test
   void calculateMonthlyPerformance_countsDistinctVisibleAccountsPerYearBucket() {
-    int year = java.time.Year.now().getValue();
+    int year = 2026; // Matches the fixed ApplicationTime in setUp.
     when(accountStatisticsRepository.findAll())
         .thenReturn(
             List.of(

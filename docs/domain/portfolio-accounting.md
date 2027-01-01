@@ -150,7 +150,8 @@ it is not a forecast of future distributions.
 
 Reporting names these concepts separately: historical TWR is realized cash-flow-neutral
 performance; historical annualized TWR annualizes that observed TWR; expected annual return is the
-forward estimate derived from historical annualized TWR and the benchmark assumption; expected
+forward estimate blending the geometric mean of up to five completed calendar-year returns
+equally with the configured long-term benchmark assumption; expected
 annual investment result is capital base multiplied by expected annual total return. Cash income is
 dividends plus interest (or another explicitly distributable-income measure), and must not be used
 as a name for a total-return projection.

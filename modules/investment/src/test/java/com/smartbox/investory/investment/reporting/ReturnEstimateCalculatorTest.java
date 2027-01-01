@@ -12,6 +12,26 @@ class ReturnEstimateCalculatorTest {
   private static final BigDecimal BENCHMARK = new BigDecimal("0.08");
 
   @Test
+  void geometricForecastBlendsCompletedYearsWithBaseline() {
+    var forecast =
+        ReturnEstimateCalculator.geometricForecast(
+            2026,
+            Map.of(
+                2025, new BigDecimal("0.21"),
+                2026, new BigDecimal("-0.10"),
+                2027, new BigDecimal("0.90")),
+            new BigDecimal("0.07"));
+    // sqrt(1.21 * 0.90) - 1, then blend with 7%.
+    assertThat(forecast.value()).isEqualByComparingTo("0.05677581");
+  }
+
+  @Test
+  void geometricForecastUsesBaselineWithoutHistory() {
+    assertThat(ReturnEstimateCalculator.geometricForecast(2026, Map.of(), BENCHMARK).value())
+        .isEqualByComparingTo(BENCHMARK);
+  }
+
+  @Test
   void fiveYearsUsePortfolioOnly() {
     var result = calculate("1.61051", LocalDate.of(2021, 1, 1), LocalDate.of(2026, 1, 1));
 

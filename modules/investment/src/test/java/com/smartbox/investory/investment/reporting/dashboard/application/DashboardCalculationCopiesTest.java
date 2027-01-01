@@ -32,7 +32,10 @@ class DashboardPeriodProjectionTest {
     cached.setMonthlyPerformance(performance);
 
     Portfolio dashboard =
-        new DashboardPeriodViewService("2020-01-01").filter(cached, DashboardPeriod.YEAR_TO_DATE);
+        new DashboardPeriodViewService(
+                LocalDate.of(2020, 1, 1),
+                Clock.fixed(Instant.parse("2026-10-01T10:00:00Z"), ZoneId.of("Europe/Warsaw")))
+            .filter(cached, DashboardPeriod.YEAR_TO_DATE);
 
     assertThat(dashboard.getMonthlyPerformance().getCalculateMonthlyPerformance())
         .containsKey("2026-01");

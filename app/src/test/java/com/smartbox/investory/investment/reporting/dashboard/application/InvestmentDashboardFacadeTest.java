@@ -229,7 +229,14 @@ class InvestmentDashboardFacadeTest {
     when(portfolioMetricsService.calculateTotalProfitLoss(1L)).thenReturn(portfolio);
     when(benchmarkService.calculate(1L, null)).thenReturn(new Benchmark());
     InvestmentDashboardFacade facade =
-        newFacade(portfolioMetricsService, benchmarkService, new DashboardPeriodViewService());
+        newFacade(
+            portfolioMetricsService,
+            benchmarkService,
+            new DashboardPeriodViewService(
+                LocalDate.of(2020, 1, 1),
+                java.time.Clock.fixed(
+                    java.time.Instant.parse("2026-10-01T10:00:00Z"),
+                    java.time.ZoneId.of("Europe/Warsaw"))));
     for (DashboardPeriod period : List.of(DashboardPeriod.YEAR_TO_DATE, DashboardPeriod.MAX)) {
       DashboardPageView page =
           facade.loadDashboard(new DashboardQuery(List.of(), false, period, 1L));
@@ -617,8 +624,8 @@ class InvestmentDashboardFacadeTest {
     assertEquals(
         result.performance().summary().expectedAnnualReturn().value(),
         profileKpi.expectedAnnualReturn());
-    // The KPI starts in 2026, so all prior-year slots use fixed SPY returns.
-    assertEquals(new BigDecimal("0.1884"), profileKpi.expectedAnnualReturn());
+    // Completed SPY reference years are geometrically blended with the 7% baseline.
+    assertEquals(new BigDecimal("0.10668861"), profileKpi.expectedAnnualReturn());
     assertEquals(result.performance().summary().totalReturnStartDate(), profileKpi.startDate());
 
     Portfolio filtered = new Portfolio();
