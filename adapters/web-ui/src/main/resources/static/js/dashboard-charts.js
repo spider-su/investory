@@ -61,7 +61,7 @@ export function initDashboardCharts() {
     const board = initPerformanceBoard({
         ...common,
         selectedDashboardPeriod: data.selectedDashboardPeriod || 'YTD',
-        initialView: null
+        initialView: data.performanceBoard || null
     });
 
     const charts = [benchmark.benchmarkChart, benchmark.accountValueChart, monthly.monthlyChart].filter(Boolean);
