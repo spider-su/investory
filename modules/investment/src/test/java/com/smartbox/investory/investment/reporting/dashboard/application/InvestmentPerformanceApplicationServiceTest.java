@@ -157,6 +157,69 @@ class InvestmentPerformanceApplicationServiceTest {
     assertEquals(bd(5), view.kpis().benchmarkReturn());
   }
 
+  @Test
+  void partialMonthWithoutMatchingBenchmarkUsesLastCommonPeriodForKpis() {
+    Benchmark benchmark = benchmark();
+    benchmark.setLabels(List.of("2026-09", "2026-10"));
+    benchmark.setPortfolioCurve(List.of(100.0, 120.0));
+    benchmark.setBenchmarkCurve(java.util.Arrays.asList(50.0, null));
+    benchmark.setPortfolioReturnCurve(List.of(10.0, 12.0));
+    benchmark.setBenchmarkReturnCurve(java.util.Arrays.asList(5.0, null));
+    benchmark.setPartialPeriodAsOf(java.time.LocalDate.of(2026, 10, 1));
+    when(benchmarkService.calculate(1L, null)).thenReturn(benchmark);
+    var time =
+        new ClockApplicationTime(
+            Clock.fixed(Instant.parse("2026-10-01T12:00:00Z"), ZoneOffset.UTC),
+            ZoneId.of("Europe/Warsaw"));
+    var service = new InvestmentPerformanceApplicationService(benchmarkService, time);
+    var view =
+        service.load(
+            new PerformanceBoardQuery(
+                null,
+                PerformanceAggregation.MONTHLY,
+                PerformanceMetric.RETURN,
+                PerformanceStyle.LINE,
+                com.smartbox.investory.investment.api.reporting.DashboardPeriod.MAX,
+                1L));
+    assertEquals(List.of("2026-09", "2026-10"), view.labels());
+    assertEquals("2026-09", view.comparisonPeriod());
+    assertEquals(bd(10), view.kpis().portfolioReturn());
+    assertEquals(bd(5), view.kpis().benchmarkReturn());
+    assertEquals(bd(5), view.kpis().excessReturn());
+    assertNull(view.benchmarkValues().getLast());
+    assertNull(view.excessValues().getLast());
+  }
+
+  @Test
+  void datedPartialMonthWithBenchmarkUsesSamePeriodForAllKpis() {
+    Benchmark benchmark = benchmark();
+    benchmark.setLabels(List.of("2026-09", "2026-10"));
+    benchmark.setPortfolioCurve(List.of(100.0, 120.0));
+    benchmark.setBenchmarkCurve(List.of(50.0, 70.0));
+    benchmark.setPortfolioReturnCurve(List.of(10.0, 12.0));
+    benchmark.setBenchmarkReturnCurve(List.of(5.0, 7.0));
+    benchmark.setPartialPeriodAsOf(java.time.LocalDate.of(2026, 10, 1));
+    when(benchmarkService.calculate(1L, null)).thenReturn(benchmark);
+    var time =
+        new ClockApplicationTime(
+            Clock.fixed(Instant.parse("2026-10-01T12:00:00Z"), ZoneOffset.UTC),
+            ZoneId.of("Europe/Warsaw"));
+    var service = new InvestmentPerformanceApplicationService(benchmarkService, time);
+    var view =
+        service.load(
+            new PerformanceBoardQuery(
+                null,
+                PerformanceAggregation.MONTHLY,
+                PerformanceMetric.RETURN,
+                PerformanceStyle.LINE,
+                com.smartbox.investory.investment.api.reporting.DashboardPeriod.MAX,
+                1L));
+    assertEquals("2026-10", view.comparisonPeriod());
+    assertEquals(bd(12), view.kpis().portfolioReturn());
+    assertEquals(bd(7), view.kpis().benchmarkReturn());
+    assertEquals(bd(5), view.kpis().excessReturn());
+  }
+
   @DisplayName("missing Profit Boundary Returns Unavailable")
   @Test
   void missingProfitBoundaryReturnsUnavailable() {

@@ -65,6 +65,20 @@ public class BenchmarkMarketDataService {
     return cached;
   }
 
+  private java.time.Instant quoteAttempt;
+  private java.util.Optional<MarketDataProvider.LatestQuote> latestQuote =
+      java.util.Optional.empty();
+
+  /** Short-lived quote cache. Never infer a quote date from its fetch time. */
+  synchronized java.util.Optional<MarketDataProvider.LatestQuote> currentQuote() {
+    var now = applicationTime.now(applicationTime.businessZone()).toInstant();
+    if (quoteAttempt == null || !now.isBefore(quoteAttempt.plusSeconds(900))) {
+      latestQuote = marketDataProvider.fetchLatestQuote(symbol);
+      quoteAttempt = now;
+    }
+    return latestQuote;
+  }
+
   /** Refresh benchmark history with the market price job, including the current month-to-date. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   @CacheEvict(cacheNames = "benchmark", allEntries = true)

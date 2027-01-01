@@ -28,6 +28,18 @@ class BenchmarkMarketDataServiceTest {
           ZoneId.of("Europe/Warsaw"));
 
   @Test
+  void currentQuoteIsCachedWithoutChangingItsObservationDate() {
+    var quote =
+        new MarketDataProvider.LatestQuote(
+            "SPY", "USD", java.time.LocalDate.of(2026, 9, 30), 700.0);
+    when(marketDataProvider.fetchLatestQuote("SPY")).thenReturn(java.util.Optional.of(quote));
+    var service = new BenchmarkMarketDataService(repository, marketDataProvider, time);
+    assertThat(service.currentQuote()).contains(quote);
+    assertThat(service.currentQuote()).contains(quote);
+    verify(marketDataProvider, times(1)).fetchLatestQuote("SPY");
+  }
+
+  @Test
   void annualPriceReturnsRequireBothDecemberClosesAndExcludeCurrentYear() {
     when(repository.findBySymbolOrderByMonthDateAsc("SPY"))
         .thenReturn(

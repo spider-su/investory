@@ -1,6 +1,8 @@
 package com.smartbox.investory.ui.app;
 
 import com.smartbox.investory.investment.api.reporting.DashboardPeriod;
+import com.smartbox.investory.investment.api.reporting.InvestmentPerformanceApi;
+import com.smartbox.investory.investment.api.reporting.InvestmentPerformanceApi.PerformanceBoardQuery;
 import com.smartbox.investory.ui.common.BuildMetadata;
 import com.smartbox.investory.ui.investment.InvestmentDashboardClient;
 import com.smartbox.investory.ui.investment.InvestmentDashboardPageView;
@@ -17,14 +19,17 @@ public class HomeController {
 
   private final InvestmentDashboardClient investmentDashboardFacade;
   private final BuildMetadata buildMetadata;
+  private final InvestmentPerformanceApi performanceApi;
 
   public HomeController(
       InvestmentDashboardClient investmentDashboardFacade,
       BuildMetadata buildMetadata,
+      InvestmentPerformanceApi performanceApi,
       @Value("${app.ui.yahoo-url:}") String yahooFinanceUrl,
       @Value("${app.security.google.enabled:false}") boolean googleLoginEnabled) {
     this.investmentDashboardFacade = investmentDashboardFacade;
     this.buildMetadata = buildMetadata;
+    this.performanceApi = performanceApi;
     this.yahooFinanceUrl = yahooFinanceUrl;
     this.googleLoginEnabled = googleLoginEnabled;
   }
@@ -66,6 +71,18 @@ public class HomeController {
             new InvestmentDashboardQuery(
                 selectedAccountIds, benchmarkAccountsSubmitted, selectedPeriod, portfolioId));
     model.addAttribute("dashboard", dashboard);
+    model.addAttribute(
+        "performanceBoard",
+        performanceApi.load(
+            new PerformanceBoardQuery(
+                benchmarkAccountsSubmitted && !selectedAccountIds.isEmpty()
+                    ? selectedAccountIds
+                    : null,
+                null,
+                null,
+                null,
+                selectedPeriod,
+                portfolioId)));
     model.addAttribute("selectedPeriod", dashboard.selectedPeriod());
     model.addAttribute("periods", dashboard.periods());
     model.addAttribute("portfolioId", portfolioId);

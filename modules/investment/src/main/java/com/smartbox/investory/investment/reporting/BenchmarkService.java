@@ -46,6 +46,7 @@ public class BenchmarkService {
   private final BenchmarkAccountValueService accountValueService;
   private final BenchmarkMarketDataService marketDataService;
   private final YearMonth historyStart;
+  private final com.smartbox.investory.shared.time.ApplicationTime applicationTime;
 
   public BenchmarkService(
       AccountDailyRepository accountDailyRepository,
@@ -54,6 +55,7 @@ public class BenchmarkService {
       AccountStatisticsRepository accountStatisticsRepository,
       BenchmarkAccountValueService accountValueService,
       BenchmarkMarketDataService marketDataService,
+      com.smartbox.investory.shared.time.ApplicationTime applicationTime,
       @Value("${app.history-start:" + FinancialPolicyDefaults.HISTORY_START_TEXT + "}")
           String historyStart) {
     this.accountDailyRepository = accountDailyRepository;
@@ -62,6 +64,7 @@ public class BenchmarkService {
     this.accountStatisticsRepository = accountStatisticsRepository;
     this.accountValueService = accountValueService;
     this.marketDataService = marketDataService;
+    this.applicationTime = applicationTime;
     this.historyStart = parseHistoryStart(historyStart);
   }
 
@@ -160,6 +163,30 @@ public class BenchmarkService {
 
       NavigableMap<String, Double> closes =
           marketDataService.monthlyCloses(requiredCloseLabels(labels));
+      // A current-month cached close has no reliable market observation date. Compare it
+      // only with a dated quote matching the selected accounts' valuation date.
+      YearMonth currentMonth = YearMonth.from(applicationTime.now(applicationTime.businessZone()));
+      if (end.equals(currentMonth)) {
+        List<LocalDate> dates =
+            selectedRows.stream()
+                .filter(row -> YearMonth.from(row.getMonth()).equals(currentMonth))
+                .map(AccountMonthlyPerformanceEntity::getEndDate)
+                .distinct()
+                .toList();
+        LocalDate asOf = dates.size() == 1 ? dates.getFirst() : null;
+        benchmark.setPartialPeriodAsOf(asOf);
+        closes.remove(currentMonth.toString());
+        if (asOf != null) {
+          marketDataService
+              .currentQuote()
+              .filter(
+                  quote ->
+                      asOf.equals(quote.date())
+                          && quote.price() > 0
+                          && Double.isFinite(quote.price()))
+              .ifPresent(quote -> closes.put(currentMonth.toString(), quote.price()));
+        }
+      }
       Double spyBase = benchmarkBaseClose(labels, closes);
       BenchmarkMonthlyIndex monthlyIndex = BenchmarkMonthlyIndex.create(monthlyRows, labels);
       BenchmarkMonthlyIndex selectedMonthlyIndex =

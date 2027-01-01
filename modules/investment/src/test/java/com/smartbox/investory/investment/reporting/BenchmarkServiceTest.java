@@ -81,6 +81,7 @@ class BenchmarkServiceTest {
             new BenchmarkAccountValueService(currencyRateService),
             new BenchmarkMarketDataService(
                 benchmarkMonthlyCloseRepository, marketDataProvider, TIME),
+            TIME,
             "2026-01");
     org.mockito.Mockito.lenient()
         .when(accountRepository.findMapByIdIn(any()))
@@ -155,6 +156,37 @@ class BenchmarkServiceTest {
                 "account_daily missing"));
 
     assertThrows(DataAccessException.class, () -> benchmarkService.calculate(1L, null));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {4, 5})
+  void currentBenchmarkRequiresQuoteOnPortfolioValuationDate(int quoteDay) {
+    var august = monthlyPerformance(1L, "2026-08-01", 10000, 1000, 0);
+    var september = monthlyPerformance(1L, "2026-09-01", 11000, 110, 0);
+    september.setEndDate(LocalDate.of(2026, 9, 5));
+    when(accountDailyRepository.findByDateGreaterThanEqualOrderByDateAscAccountIdAsc(any()))
+        .thenReturn(List.of(monthly(1L, "2026-08-01", 10000, 11000)));
+    when(accountMonthlyPerformanceRepository.findByMonthGreaterThanEqualOrderByMonthAscAccountIdAsc(
+            any()))
+        .thenReturn(List.of(august, september));
+    when(benchmarkMonthlyCloseRepository.findBySymbolOrderByMonthDateAsc("SPY"))
+        .thenReturn(
+            List.of(
+                benchmarkClose("2025-12", 500),
+                benchmarkClose("2026-08", 550),
+                benchmarkClose("2026-09", 999)));
+    when(marketDataProvider.fetchLatestQuote("SPY"))
+        .thenReturn(
+            java.util.Optional.of(
+                new MarketDataProvider.LatestQuote(
+                    "SPY", "USD", LocalDate.of(2026, 9, quoteDay), 560)));
+    Benchmark benchmark = benchmarkService.calculate(1L, null);
+    assertEquals(LocalDate.of(2026, 9, 5), benchmark.getPartialPeriodAsOf());
+    if (quoteDay == 5) {
+      assertEquals(12.0, benchmark.getBenchmarkReturnCurve().getLast(), 0.01);
+    } else {
+      assertNull(benchmark.getBenchmarkReturnCurve().getLast());
+    }
   }
 
   @DisplayName("calculate builds Portfolio And Benchmark Curves")

@@ -31,12 +31,17 @@ import org.springframework.web.servlet.view.InternalResourceViewResolver;
 class HomeControllerTest {
 
   @Mock private InvestmentDashboardClient investmentDashboard;
+
+  @Mock
+  private com.smartbox.investory.investment.api.reporting.InvestmentPerformanceApi performanceApi;
+
   private MockMvc mockMvc;
 
   @BeforeEach
   void setUp() {
     HomeController controller =
-        new HomeController(investmentDashboard, BuildMetadata.development(), "", false);
+        new HomeController(
+            investmentDashboard, BuildMetadata.development(), performanceApi, "", false);
     InternalResourceViewResolver resolver = new InternalResourceViewResolver();
     resolver.setPrefix("/WEB-INF/views/");
     resolver.setSuffix(".jsp");
