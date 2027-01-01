@@ -8,11 +8,12 @@
   <th:block th:replace="~{fragments/theme-head :: theme}"></th:block>
   <link href="/css/planning.css" rel="stylesheet">
 </head>
-<body><a th:href="@{/portfolios/{id}/long-term-assets/reinvestments(id=${portfolioId})}">Bond reinvestment drafts</a>
+<body>
 <main class="iv-app iv-planning-page">
   <div th:replace="~{fragments/app-header :: planningHeader('assets', ${portfolioId}, 'Long-term asset summary', 'Long-term assets value', ${longTermHeaderTotal}, 'long-term assets', 'Net income / year', ${longTermHeaderIncome}, 'net', 'Annual yield', ${longTermHeaderYield}, 'net', ${currency}, 'assets', null, null, null)}"></div>
   <div class="alert alert-danger" role="alert" th:if="${error}" th:text="${error}">Validation error.</div>
 
+  <a class="btn btn-outline-primary mb-3" th:href="@{/portfolios/{id}/long-term-assets/reinvestments(id=${portfolioId})}">Bond reinvestment drafts</a>
   <div class="iv-long-term-assets-sections">
     <div th:each="group : ${groups}" th:if="${!#lists.isEmpty(group.assets)}"
          class="iv-planning-section iv-card card"

@@ -58,7 +58,7 @@ public class CashReserveCommandService {
         command.id() == null
             ? new CashReserveEntity()
             : cashReserves
-                .findByIdAndPortfolioId(command.id(), command.portfolioId())
+                .lockByPortfolioAndId(command.portfolioId(), command.id())
                 .orElseThrow(
                     () ->
                         new com.smartbox.investory.longterm.api.model.AssetNotFoundException(

@@ -39,10 +39,8 @@ public class LongTermAssetReadService {
   private static final Logger log = LoggerFactory.getLogger(LongTermAssetReadService.class);
   private final BondRepository bondRepository;
 
-  @org.springframework.beans.factory.annotation.Autowired(required = false)
-  private com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraftRepository
+  private final com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraftRepository
       reinvestmentDrafts;
-
   private final RealEstateRepository realEstateRepository;
   private final CashReserveRepository cashReserveRepository;
   private final PersonalAssetRepository personalAssetRepository;
@@ -52,6 +50,8 @@ public class LongTermAssetReadService {
 
   public LongTermAssetReadService(
       BondRepository bondRepository,
+      com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraftRepository
+          reinvestmentDrafts,
       RealEstateRepository realEstateRepository,
       CashReserveRepository cashReserveRepository,
       PersonalAssetRepository personalAssetRepository,
@@ -59,6 +59,7 @@ public class LongTermAssetReadService {
       CurrencyConversion conversion,
       PortfolioContextReader portfolios) {
     this.bondRepository = bondRepository;
+    this.reinvestmentDrafts = reinvestmentDrafts;
     this.realEstateRepository = realEstateRepository;
     this.cashReserveRepository = cashReserveRepository;
     this.personalAssetRepository = personalAssetRepository;
@@ -151,10 +152,17 @@ public class LongTermAssetReadService {
                         row.type() == LongTermAssetType.CASH_RESERVE
                             && (row.maturityDate() == null || !row.maturityDate().isAfter(date))))
             .toList();
+    var plans =
+        reinvestmentDrafts.findByPortfolio(portfolioId).stream()
+            .collect(
+                Collectors.toMap(
+                    com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraft
+                        ::getSourceBondId,
+                    java.util.function.Function.identity()));
     var projections =
         rows.stream()
             .filter(row -> row.type() != LongTermAssetType.PERSONAL_ASSET)
-            .map(row -> projection(row, date, currency, data))
+            .map(row -> projection(row, date, currency, data, plans.get(row.id())))
             .toList();
     return new LongTermAssetProfileSnapshotModel(
         new LongTermAssetProfileSummaryModel(
@@ -199,6 +207,11 @@ public class LongTermAssetReadService {
         archived
             ? bondRepository.findAllByPortfolioIdAndArchivedAtIsNotNullOrderByName(portfolioId)
             : bondRepository.findAllByPortfolioIdAndArchivedAtIsNullOrderByName(portfolioId);
+    if (!archived && date != null)
+      bonds =
+          java.util.stream.Stream.concat(
+                  bonds.stream(), bondRepository.archivedAfter(portfolioId, date).stream())
+              .toList();
     var estates =
         archived
             ? realEstateRepository.findAllByPortfolioIdAndArchivedAtIsNotNullOrderByName(
@@ -343,7 +356,12 @@ public class LongTermAssetReadService {
   }
 
   private AssetSummaryView cash(CashReserveEntity row, CurrencyType currency, LocalDate date) {
-    BigDecimal value = toBase(row.getValue(), row.getCurrency(), currency, date);
+    var balance =
+        row.getValue()
+            .subtract(
+                com.smartbox.investory.shared.util.BigDecimalUtils.zeroIfNull(
+                    cashReserveRepository.transfersAfter(row.getId(), date)));
+    BigDecimal value = toBase(balance, row.getCurrency(), currency, date);
     BigDecimal interestRate =
         row.getInterestRate() == null ? BigDecimal.ZERO : row.getInterestRate();
     BigDecimal gross = interestIncome(value, interestRate, row.getMaturityDate(), date);
@@ -439,14 +457,20 @@ public class LongTermAssetReadService {
   }
 
   private LongTermAssetProjectionModel projection(
-      AssetSummaryView row, LocalDate date, CurrencyType currency, ReadSet data) {
+      AssetSummaryView row,
+      LocalDate date,
+      CurrencyType currency,
+      ReadSet data,
+      com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraft draft) {
     List<LongTermAssetProjectionModel.Period> periods = new ArrayList<>();
     if ((row.type() == LongTermAssetType.BOND || row.type() == LongTermAssetType.CASH_RESERVE)
         && (row.maturityDate() == null || row.maturityDate().isAfter(date)))
       periods.add(
           new LongTermAssetProjectionModel.Period(
               date,
-              row.maturityDate() == null ? null : row.maturityDate().minusDays(1),
+              row.type() == LongTermAssetType.BOND || row.maturityDate() == null
+                  ? null
+                  : row.maturityDate().minusDays(1),
               row.annualEconomics().grossAnnualIncome(),
               BigDecimal.ZERO,
               null,
@@ -454,20 +478,14 @@ public class LongTermAssetReadService {
               false));
     com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment
         reinvestment = null;
-    if (row.type() == LongTermAssetType.BOND && reinvestmentDrafts != null) {
-      var draft = reinvestmentDrafts.findById(row.id()).orElse(null);
-      if (draft != null
-          && draft.getState()
-              == com.smartbox.investory.longterm.infrastructure.bond.BondReinvestmentDraft.State
-                  .DRAFT) {
-        var source =
-            data.bonds().stream().filter(b -> b.getId().equals(row.id())).findFirst().orElseThrow();
-        reinvestment =
-            new com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment(
-                toBase(draft.getValue(), source.getCurrency(), currency, date),
-                draft.getInterestRate(),
-                draft.getMaturityDate());
-      }
+    if (row.type() == LongTermAssetType.BOND && draft != null) {
+      var source =
+          data.bonds().stream().filter(b -> b.getId().equals(row.id())).findFirst().orElseThrow();
+      reinvestment =
+          new com.smartbox.investory.longterm.api.model.LongTermAssetProjectionModel.Reinvestment(
+              toBase(draft.getValue(), source.getCurrency(), currency, date),
+              draft.getInterestRate(),
+              draft.getMaturityDate());
     }
     List<RentalContractProjectionModel> rentalContracts =
         row.type() == LongTermAssetType.REAL_ESTATE

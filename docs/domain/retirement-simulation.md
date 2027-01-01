@@ -237,6 +237,12 @@ bondsExpectedEnd = bondsAfterSpending + bondTransfer
 ```
 
 Unused Bond capital is considered reinvested automatically and becomes the next year's Bond start.
+Cash-paying bonds retain their frozen yield across maturities. Spending consumes Cash first,
+then reduces bond principal pro rata; subsequent payouts scale with remaining principal.
+Only an explicit draft changes the allocation at the end of the source maturity year, after
+spending. Excess goes to Cash; increases use available Cash only. The funded amount earns
+the edited yield from the next year onward. Replacement expiration is handled manually in
+Long-Term. No redemption or rollover is income, and forecasts never activate holdings.
 Future Retirement does not maintain an individual bond ladder. Long-Term detail is used only to
 derive the reviewed starting capital and planning yield. The legacy `targetValue` carried on
 aggregate bucket records is not a reserve policy; reserve protection uses the year-specific

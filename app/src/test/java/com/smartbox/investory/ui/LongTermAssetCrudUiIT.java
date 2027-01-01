@@ -57,6 +57,60 @@ class LongTermAssetCrudUiIT extends FastDatabaseTest {
   }
 
   @Test
+  void editDraftWithoutChangingActualHoldings() {
+    long id =
+        jdbc.queryForObject(
+            "insert into bond(portfolio_id,name,currency,value,interest_rate,maturity_date) values (?, 'Test ladder', 'USD', 100, 0.045, '2025-12-30') returning id",
+            Long.class,
+            PORTFOLIO_ID);
+    try (BrowserContext context = authenticatedContext()) {
+      Page page = context.newPage();
+      open(page, "/portfolios/" + PORTFOLIO_ID + "/long-term-assets");
+      page.getByText("Bond reinvestment drafts").first().click();
+      var card =
+          page.locator("section").filter(new Locator.FilterOptions().setHasText("Test ladder"));
+      assertThat(card.locator("h2")).containsText("USD");
+      var value = card.locator("[name=value]");
+      var rate = card.locator("[name=rate]");
+      var maturity = card.locator("[name=maturity]");
+      assertThat(new BigDecimal(rate.inputValue())).isEqualByComparingTo("4.5");
+      for (String amount : java.util.List.of("90", "100")) {
+        value.fill(amount);
+        rate.fill("5.125");
+        maturity.fill("2031-06-30");
+        card.getByText("Save draft").click();
+        assertThat(page.getByRole(AriaRole.STATUS)).containsText("Draft saved");
+        assertThat(new BigDecimal(value.inputValue())).isEqualByComparingTo(amount);
+        assertThat(new BigDecimal(rate.inputValue())).isEqualByComparingTo("5.125");
+        assertThat(maturity).hasValue("2031-06-30");
+        assertThat(card.getByText("Confirm reinvestment")).isVisible();
+        assertThat(
+                jdbc.queryForObject(
+                    "select value from bond where id=? and archived_at is null",
+                    BigDecimal.class,
+                    id))
+            .isEqualByComparingTo("100");
+      }
+      card.getByText("Confirm reinvestment").click();
+      assertThat(page.getByRole(AriaRole.STATUS)).containsText("Reinvestment confirmed");
+      assertThat(card.getByText("Confirm reinvestment")).hasCount(0);
+      assertThat(
+              jdbc.queryForObject(
+                  "select interest_rate from bond where name='Test ladder' and portfolio_id=? and archived_at is null",
+                  BigDecimal.class,
+                  PORTFOLIO_ID))
+          .isEqualByComparingTo("0.05125");
+    } finally {
+      jdbc.update("delete from bond_reinvestment_draft where source_bond_id=?", id);
+      jdbc.update(
+          "delete from bond where portfolio_id=? and name='Test ladder' and (id=? or notes=?)",
+          PORTFOLIO_ID,
+          id,
+          "Reinvestment of bond " + id);
+    }
+  }
+
+  @Test
   @DisplayName("canonical property flow preserves facts and rental contract editing")
   void canonicalPropertyFlowPreservesFactsAndRentalContracts() throws IOException {
     try (BrowserContext context = authenticatedContext()) {

@@ -47,9 +47,9 @@ class LongTermAssetLifecycleServiceTest {
     var estate = new RealEstateEntity();
     var reserve = new CashReserveEntity();
     var personalAsset = new PersonalAssetEntity();
-    when(bonds.findByIdAndPortfolioId(1L, 7L)).thenReturn(Optional.of(bond));
+    when(bonds.lockByPortfolioAndId(7L, 1L)).thenReturn(Optional.of(bond));
     when(estates.findByIdAndPortfolioId(2L, 7L)).thenReturn(Optional.of(estate));
-    when(cash.findByIdAndPortfolioId(3L, 7L)).thenReturn(Optional.of(reserve));
+    when(cash.lockByPortfolioAndId(7L, 3L)).thenReturn(Optional.of(reserve));
     when(personal.findByIdAndPortfolioId(4L, 7L)).thenReturn(Optional.of(personalAsset));
 
     service.changeArchive(7L, 1L, date);
@@ -86,7 +86,7 @@ class LongTermAssetLifecycleServiceTest {
   void ambiguousIdentityFailsBeforeAnyMutation() {
     var bond = new BondEntity();
     var estate = new RealEstateEntity();
-    when(bonds.findByIdAndPortfolioId(2L, 7L)).thenReturn(Optional.of(bond));
+    when(bonds.lockByPortfolioAndId(7L, 2L)).thenReturn(Optional.of(bond));
     when(estates.findByIdAndPortfolioId(2L, 7L)).thenReturn(Optional.of(estate));
     assertThatThrownBy(() -> service.changeArchive(7L, 2L, LocalDate.of(2026, 9, 7)))
         .isInstanceOf(IllegalStateException.class)

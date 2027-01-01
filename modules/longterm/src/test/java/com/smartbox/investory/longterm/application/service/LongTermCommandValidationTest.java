@@ -97,7 +97,7 @@ class LongTermCommandValidationTest {
     existing.setId(9L);
     existing.setCurrency(CurrencyType.PLN);
     existing.setName("Original");
-    when(bondRows.findByIdAndPortfolioId(9L, 1L)).thenReturn(Optional.of(existing));
+    when(bondRows.lockByPortfolioAndId(1L, 9L)).thenReturn(Optional.of(existing));
     assertThatThrownBy(() -> bonds.update(bond(1L, 9L, CurrencyType.EUR)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("currency");

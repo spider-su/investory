@@ -4,16 +4,17 @@ import com.smartbox.investory.profile.api.model.EconomicBucket;
 import com.smartbox.investory.profile.api.model.InvestmentProfile;
 import com.smartbox.investory.profile.api.model.ProjectedLongTermAsset;
 import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
+import java.math.RoundingMode;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /** Forecast-only principal. Transfers occur at year end after projected spending. */
-final class BondReinvestmentLedger {
+public final class BondReinvestmentLedger {
   private final Map<Long, ProjectedLongTermAsset> assets = new LinkedHashMap<>();
   private Map<Long, BigDecimal> principal = new LinkedHashMap<>();
-  private final Map<Long, Boolean> handedOff = new LinkedHashMap<>();
+  private final Set<Long> handedOff = new HashSet<>();
 
   BondReinvestmentLedger(InvestmentProfile profile) {
     for (var asset : profile.longTermPlanningState().assets()) {
@@ -24,57 +25,75 @@ final class BondReinvestmentLedger {
     }
   }
 
+  /** Carry paid-down coupons and consumed overrides across the CURRENT / PROJECTED boundary. */
+  public static Map<Long, ProjectedLongTermAsset> closingFacts(
+      InvestmentProfile profile, com.smartbox.investory.retirement.api.model.SimulationYear year) {
+    var ledger = new BondReinvestmentLedger(profile);
+    if (ledger.assets.isEmpty()) return Map.of();
+    var funding = year.funding();
+    var available = year.fixedIncomeStart().add(year.capitalizedBondReturn());
+    ledger.closeYear(
+        year.year(),
+        available,
+        funding.longTermFunding(),
+        available.subtract(funding.longTermFunding()),
+        funding.reserveStart().subtract(funding.reserveWithdrawal()));
+    Map<Long, ProjectedLongTermAsset> facts = new LinkedHashMap<>();
+    for (var asset : ledger.assets.values()) {
+      var amount = ledger.principal.get(asset.id());
+      if (ledger.handedOff.contains(asset.id())) {
+        var draft = asset.reinvestment();
+        facts.put(
+            asset.id(),
+            new ProjectedLongTermAsset(
+                asset.id(),
+                asset.name(),
+                asset.bucket(),
+                asset.currency(),
+                amount,
+                asset.liquidity(),
+                java.util.List.of(
+                    new ProjectedLongTermAsset.Period(
+                        null,
+                        null,
+                        amount.multiply(draft.interestRate()),
+                        BigDecimal.ZERO,
+                        null,
+                        null,
+                        false)),
+                asset.rentalContracts(),
+                draft.maturityDate(),
+                null));
+      } else {
+        facts.put(asset.id(), asset.withCurrentValue(amount));
+      }
+    }
+    return facts;
+  }
+
   static boolean needed(InvestmentProfile profile) {
     return profile.longTermPlanningState().assets().stream()
-        .anyMatch(a -> a.reinvestment() != null);
+        .anyMatch(a -> a.bucket() == EconomicBucket.FIXED_INCOME && a.id() != null);
   }
 
   BigDecimal cashIncome(int year) {
     BigDecimal income = BigDecimal.ZERO;
-    LocalDate start = LocalDate.of(year, 1, 1), end = start.plusYears(1);
     for (var entry : assets.entrySet()) {
       var asset = entry.getValue();
       var amount = principal.get(entry.getKey());
       if (amount.signum() == 0) continue;
-      if (handedOff.containsKey(entry.getKey())) {
-        var draft = asset.reinvestment();
-        if (draft != null)
-          income =
-              income.add(
-                  amount
-                      .multiply(draft.interestRate())
-                      .multiply(fraction(start, end, draft.maturityDate())));
-      } else {
-        for (var period : asset.periods()) {
-          if (period.annualIncome() == null || asset.currentValue().signum() == 0) continue;
-          LocalDate from =
-              period.validFrom() == null || period.validFrom().isBefore(start)
-                  ? start
-                  : period.validFrom();
-          LocalDate to = period.validTo() == null ? end : period.validTo().plusDays(1);
-          if (to.isAfter(end)) to = end;
-          if (to.isAfter(from))
-            income =
-                income.add(
-                    period
-                        .annualIncome()
-                        .multiply(amount)
-                        .divide(asset.currentValue(), 12, java.math.RoundingMode.HALF_UP)
-                        .multiply(fraction(from, end, to)));
-        }
+      if (handedOff.contains(entry.getKey())) {
+        income = income.add(amount.multiply(asset.reinvestment().interestRate()));
+      } else if (asset.currentValue().signum() > 0) {
+        var payout =
+            com.smartbox.investory.retirement.api.model.FrozenBondCashFlowProjection
+                .periodCashIncome(asset, year);
+        income =
+            income.add(
+                payout.multiply(amount).divide(asset.currentValue(), 12, RoundingMode.HALF_UP));
       }
     }
     return income;
-  }
-
-  private static BigDecimal fraction(LocalDate start, LocalDate end, LocalDate until) {
-    if (until == null || !until.isBefore(end)) return BigDecimal.ONE;
-    if (!until.isAfter(start)) return BigDecimal.ZERO;
-    return BigDecimal.valueOf(ChronoUnit.DAYS.between(start, until))
-        .divide(
-            BigDecimal.valueOf(ChronoUnit.DAYS.between(start, end)),
-            12,
-            java.math.RoundingMode.HALF_UP);
   }
 
   /** Allocate withdrawals across tracked and newly allocated aggregate bond capital. */
@@ -94,10 +113,19 @@ final class BondReinvestmentLedger {
     all.remove(Long.MIN_VALUE);
     principal = all;
     BigDecimal bonds = bondsEnd, cash = cashEnd;
-    for (var entry : assets.entrySet()) {
+    // Release excess before funding increases, independent of source display order.
+    var overrides =
+        assets.entrySet().stream()
+            .filter(e -> e.getValue().reinvestment() != null)
+            .sorted(
+                java.util.Comparator.comparing(
+                        (Map.Entry<Long, ProjectedLongTermAsset> e) ->
+                            e.getValue().reinvestment().value().subtract(principal.get(e.getKey())))
+                    .thenComparing(Map.Entry::getKey))
+            .toList();
+    for (var entry : overrides) {
       var asset = entry.getValue();
-      if (asset.reinvestment() == null
-          || handedOff.containsKey(entry.getKey())
+      if (handedOff.contains(entry.getKey())
           || asset.maturityDate() == null
           || asset.maturityDate().getYear() > year) continue;
       BigDecimal remaining = principal.get(entry.getKey());
@@ -105,7 +133,7 @@ final class BondReinvestmentLedger {
       bonds = bonds.subtract(remaining).add(handoff.reinvested());
       cash = handoff.cashEnd();
       principal.put(entry.getKey(), handoff.reinvested());
-      handedOff.put(entry.getKey(), true);
+      handedOff.add(entry.getKey());
     }
     return new Transfer(bonds, cash);
   }
