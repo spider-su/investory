@@ -11,6 +11,9 @@ import lombok.Data;
 @Data
 public class Benchmark {
 
+  /** Observation date for the selected portfolio current month, if present. */
+  private java.time.LocalDate partialPeriodAsOf;
+
   private boolean available;
   private boolean portfolioPerformanceAvailable;
   private boolean benchmarkAvailable;

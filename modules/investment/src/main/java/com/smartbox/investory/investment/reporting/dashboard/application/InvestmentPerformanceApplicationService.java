@@ -73,7 +73,10 @@ public class InvestmentPerformanceApplicationService implements InvestmentPerfor
     List<String> allSourceLabels = benchmark.getLabels();
     YearMonth currentMonth = YearMonth.from(applicationTime.now(applicationTime.businessZone()));
     int completedMonthCount = allSourceLabels.size();
-    if (YearMonth.parse(allSourceLabels.getLast()).equals(currentMonth)) completedMonthCount--;
+    // Current month is an MTD observation, not a completed month. Exclude undated
+    // partial data; dated comparisons are checked by BenchmarkService.
+    if (YearMonth.parse(allSourceLabels.getLast()).equals(currentMonth)
+        && benchmark.getPartialPeriodAsOf() == null) completedMonthCount--;
     if (completedMonthCount == 0) {
       return new PerformanceBoardView(
           false, List.of(), List.of(), List.of(), List.of(), emptyKpis(), accounts);
@@ -154,8 +157,16 @@ public class InvestmentPerformanceApplicationService implements InvestmentPerfor
     List<Double> kpiBenchmark = trimCurve(benchmark.getBenchmarkReturnCurve(), completedMonthCount);
     List<Double> scopedKpiSource = scopedCurve(kpiSource, scopeStart, true);
     List<Double> scopedKpiBenchmark = scopedCurve(kpiBenchmark, scopeStart, true);
-    Double portfolioReturn = last(scopedKpiSource);
-    Double benchmarkReturn = last(scopedKpiBenchmark);
+    int comparisonIndex = scopedKpiSource.size() - 1;
+    // If MTD benchmark is absent, use the last common completed observation for
+    // all comparison KPIs. The chart still shows the portfolio MTD point.
+    if (comparisonIndex >= 0
+        && benchmark.getPartialPeriodAsOf() != null
+        && YearMonth.parse(scopedLabels.get(comparisonIndex)).equals(currentMonth)
+        && scopedKpiBenchmark.get(comparisonIndex) == null) comparisonIndex--;
+    Double portfolioReturn = comparisonIndex < 0 ? null : scopedKpiSource.get(comparisonIndex);
+    Double benchmarkReturn = comparisonIndex < 0 ? null : scopedKpiBenchmark.get(comparisonIndex);
+    String comparisonPeriod = comparisonIndex < 0 ? null : scopedLabels.get(comparisonIndex);
     List<Double> periodValues = periodValues(scopedKpiSource);
     PerformanceKpiView kpis =
         new PerformanceKpiView(
@@ -176,7 +187,9 @@ public class InvestmentPerformanceApplicationService implements InvestmentPerfor
         decimalValues(benchmarkValues),
         decimalValues(excessValues),
         kpis,
-        accounts);
+        accounts,
+        comparisonPeriod,
+        benchmark.getPartialPeriodAsOf());
   }
 
   @Override

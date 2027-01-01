@@ -86,6 +86,11 @@ function writePerformanceKpis(view) {
     write('performance-board-pl', kpis.portfolioProfitLoss, '', true);
     write('performance-board-spy', kpis.benchmarkReturn, '%', false);
     write('performance-board-excess', kpis.excessReturn, ' pp', false);
+    const comparison = document.getElementById('performance-board-comparison-period');
+    if (comparison) comparison.textContent = view.comparisonPeriod && kpis.excessReturn != null
+        ? 'Return comparison through ' + view.comparisonPeriod
+            + (view.partialPeriodAsOf?.startsWith(view.comparisonPeriod) ? ' (MTD, as of ' + view.partialPeriodAsOf + ')' : '')
+        : 'Return comparison unavailable';
     const showBenchmark = performanceBoardState.metric === 'return' && document.getElementById('performance-board-show-spy')?.checked;
     ['performance-board-spy-kpi', 'performance-board-excess-kpi'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = showBenchmark ? '' : 'none'; });
     const best = document.getElementById('performance-board-best');
@@ -126,7 +131,7 @@ async function renderPerformanceBoard(initialData = null) {
             performanceBoardChart = new Chart(performanceBoardEl.getContext('2d'), { type: bars ? 'bar' : 'line', data: { labels, datasets }, options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { x: { stacked: bars && performanceBoardState.metric === 'pl', grid: { display: false }, ticks: { color: tickColor, maxRotation: 0, autoSkip: true } }, y: { stacked: bars && performanceBoardState.metric === 'pl', grid: { color: gridColor, drawBorder: false }, ticks: { color: tickColor, callback: value => performanceBoardState.metric === 'return' ? percentValue(value) : amountFormatter.format(Math.round(value)) } } }, plugins: { legend: { display: true, position: 'top', align: 'end', labels: { usePointStyle: true, pointStyle: 'circle', boxWidth: 8, boxHeight: 8, color: chartTheme().legend, font: {size: 12} } }, tooltip: { callbacks: { label: performanceBoardTooltipLabel } } } } });
             enableKeyboardChart(performanceBoardChart, 'performance-board-chart', () => {});
         } else if (performanceBoardChart.config.type !== (bars ? 'bar' : 'line')) { performanceBoardChart.destroy(); performanceBoardChart = null; return renderPerformanceBoard(); } else { performanceBoardChart.data.labels = labels; performanceBoardChart.data.datasets = datasets; performanceBoardChart.update(); }
-        renderTable('performance-board-table', ['Period', ...datasets.map(dataset => dataset.label)], labels.map((label, index) => [label, ...datasets.map(dataset => { const value = dataset.data[index]; return value == null ? '—' : (Number(value) >= 0 ? '+' : '') + (unit === '%' ? percentValue(value) : amountFormatter.format(Math.round(value)) + ' ' + unit); })]));
+        renderTable('performance-board-table', ['Period', ...datasets.map(dataset => dataset.label)], labels.map((label, index) => [view.partialPeriodAsOf?.startsWith(label) ? label + ' (MTD, ' + view.partialPeriodAsOf + ')' : label, ...datasets.map(dataset => { const value = dataset.data[index]; return value == null ? '—' : (Number(value) >= 0 ? '+' : '') + (unit === '%' ? percentValue(value) : amountFormatter.format(Math.round(value)) + ' ' + unit); })]));
     } catch (error) { if (empty) empty.style.display = ''; if (content) content.style.display = 'none'; }
 }
 

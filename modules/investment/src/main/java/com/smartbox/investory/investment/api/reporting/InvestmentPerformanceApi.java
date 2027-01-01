@@ -37,7 +37,20 @@ public interface InvestmentPerformanceApi {
       List<BigDecimal> benchmarkValues,
       List<BigDecimal> excessValues,
       PerformanceKpiView kpis,
-      List<PerformanceAccount> accounts) {}
+      List<PerformanceAccount> accounts,
+      String comparisonPeriod,
+      java.time.LocalDate partialPeriodAsOf) {
+    public PerformanceBoardView(
+        boolean available,
+        List<String> labels,
+        List<PerformanceSeries> series,
+        List<BigDecimal> benchmarkValues,
+        List<BigDecimal> excessValues,
+        PerformanceKpiView kpis,
+        List<PerformanceAccount> accounts) {
+      this(available, labels, series, benchmarkValues, excessValues, kpis, accounts, null, null);
+    }
+  }
 
   record PerformanceSeries(Long accountId, String label, List<BigDecimal> values) {}
 

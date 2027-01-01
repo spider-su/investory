@@ -40,6 +40,7 @@
                 </div>
                 <div class="iv-empty" id="performance-board-empty" th:style="${benchmark.available} ? 'display:none' : ''">No performance history is available for this period.</div>
                 <div id="performance-board-content" th:style="${benchmark.available} ? '' : 'display:none'">
+                    <div class="iv-muted" id="performance-board-comparison-period" aria-live="polite">Loading return comparison…</div>
                     <div class="iv-chart"><canvas id="performance-board-chart" tabindex="0" role="img" aria-label="Selected portfolio performance. Use View as table for keyboard access."></canvas></div>
                     <details class="iv-chart-table"><summary>View as table</summary><div id="performance-board-table"></div></details>
                 </div>
