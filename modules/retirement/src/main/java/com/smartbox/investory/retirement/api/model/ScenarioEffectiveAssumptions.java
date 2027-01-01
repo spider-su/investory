@@ -19,12 +19,19 @@ public record ScenarioEffectiveAssumptions(
       int baselineYear) {
     SimulationScenarioSettings selected =
         SimulationScenarioSettings.forScenario(scenario, assumptions);
-    // Bond cash income is a spendable cash flow; the plan return applies separately to the
-    // defensive capital bucket. Keep this consistent for frozen assets and allocation-only plans.
-    BigDecimal capitalBondReturnRate = selected.fixedIncomeReturnRate();
+    // Frozen bonds with cash payouts do not also earn a synthetic capitalized plan yield.
+    // Allocation-only bonds still use the plan rate as their fallback.
+    BigDecimal capitalBondReturnRate =
+        PlanningBuckets.baseBondYield(profile, assumptions.fixedIncomeReturnRate(), baselineYear);
+    if (!new FrozenBondCashFlowProjection().hasFrozenBondAssets(profile)
+        || PlanningBuckets.hasSourceBondYield(profile, baselineYear)) {
+      capitalBondReturnRate =
+          capitalBondReturnRate.add(
+              selected.fixedIncomeReturnRate().subtract(assumptions.fixedIncomeReturnRate()));
+    }
     return new ScenarioEffectiveAssumptions(
         selected.inflationRate(),
-        assumptions.fixedIncomeReturnRate(),
+        capitalBondReturnRate,
         selected.effectiveRentalIncomeGrowthRate(),
         selected.effectiveSpendingGrowthRate(),
         selected.fixedIncomeReturnRate(),

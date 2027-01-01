@@ -20,6 +20,67 @@ import org.junit.jupiter.api.Test;
 
 class RetirementBondBoundaryIntegrationTest {
   @Test
+  void cashPayoutBondsDoNotAlsoAccrueThePlanYield() {
+    var live = profileWithRealEstateButMissingFrozenBonds();
+    var cashBond =
+        new ProjectedLongTermAsset(
+            2L,
+            "Cash payout bond",
+            EconomicBucket.FIXED_INCOME,
+            CurrencyType.PLN,
+            bd("800000"),
+            Liquidity.ILLIQUID,
+            List.of(
+                new ProjectedLongTermAsset.Period(
+                    null, null, bd("31800"), ZERO, null, null, false)),
+            List.of(),
+            null);
+    var profile =
+        new InvestmentProfile(
+            live.portfolioId(),
+            live.currency(),
+            live.marketPortfolioValue(),
+            live.longTermAssetValue(),
+            live.totalNetWorth(),
+            live.liquidAssets(),
+            live.illiquidAssets(),
+            live.allocations(),
+            live.currentRentalIncome(),
+            live.currentBondIncome(),
+            new ProfileAssetProjection(List.of(cashBond), ZERO, 2026, ProjectionSource.ACTUAL),
+            live.retirementReserve(),
+            live.investmentCapital(),
+            live.incomeSummary(),
+            live.allocationReconciliation());
+    var assumptions =
+        SimulationAssumptions.defaults(60, 61, 2026)
+            .withRetirementAge(60)
+            .withRecurringSpending(ZERO)
+            .withInflationRate(ZERO)
+            .withFixedIncomeReturnRate(bd("0.04"))
+            .withEquityReturnRate(ZERO);
+    var year =
+        new RetirementSimulationService()
+            .simulateRemainingYear(
+                profile, assumptions, SimulationScenario.BASE, 2026, BigDecimal.ONE);
+
+    assertThat(year.bondIncome()).isEqualByComparingTo("31800");
+    assertThat(year.capitalizedBondReturn()).isZero();
+    assertThat(year.fixedIncomeEnd()).isEqualByComparingTo("800000");
+    assertThat(
+            ScenarioEffectiveAssumptions.forScenario(
+                    profile, assumptions, SimulationScenario.CONSERVATIVE, 2026)
+                .capitalBondReturnRate())
+        .isZero();
+    var clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    var context = new ForwardSimulationContextFactory(clock);
+    var bridge = new CurrentYearProjectionBridge(clock, new RetirementSimulationService(), context);
+    var current = bridge.projectCurrentYearEnd(context.create(profile, assumptions), profile);
+    assertThat(current.projectedBondReturn()).isZero();
+    assertThat(current.expectedEnd(EconomicBucket.FIXED_INCOME)).isEqualByComparingTo("800000");
+  }
+
+  @Test
   void keepsBondCashIncomeSeparateWhileApplyingBondReturnToCapital() {
     var cashFlows = mock(FrozenBondCashFlowProjection.class);
     when(cashFlows.cashIncome(any(), any(), anyInt())).thenReturn(bd("31800"));
@@ -95,10 +156,7 @@ class RetirementBondBoundaryIntegrationTest {
     assertThat(firstProjected.realEstateStart())
         .isEqualByComparingTo(current.expectedEnd(EconomicBucket.REAL_ESTATE));
     assertThat(firstProjected.fixedIncomeEnd())
-        .isEqualByComparingTo(
-            firstProjected
-                .fixedIncomeStart()
-                .multiply(BigDecimal.ONE.add(forwardAssumptions.fixedIncomeReturnRate())));
+        .isEqualByComparingTo(firstProjected.fixedIncomeStart());
   }
 
   @Test

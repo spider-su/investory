@@ -109,7 +109,7 @@ public class CurrentYearProjectionBridge {
     BigDecimal projectedBondReturn = projected.capitalizedBondReturn();
     CurrentYearProjection.BucketBoundary bondBoundary = boundaries.get(EconomicBucket.FIXED_INCOME);
     BigDecimal fullYearBondReturn =
-        bondBoundary.startValue().multiply(effective.planBondReturnRate());
+        bondBoundary.startValue().multiply(effective.capitalBondReturnRate());
     BigDecimal additionalBondReturn = fullYearBondReturn.subtract(projectedBondReturn);
     boundaries.put(
         EconomicBucket.FIXED_INCOME,
