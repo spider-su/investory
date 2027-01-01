@@ -98,6 +98,35 @@ class NormalizedCashOperationRepositoryContractIT {
   }
 
   @Test
+  @DisplayName("Account funding includes IKE transfers without creating portfolio contributions")
+  void accountReportingIncludesInternalTransfers() {
+    jdbc.update(
+        "UPDATE investory.cash_operations SET operation='COMMISSION' WHERE account_id=?",
+        ACCOUNT_ID);
+    jdbc.update(
+        "UPDATE investory.cash_operations SET operation='DEPOSIT', comment='Transfer in operation on account with id 90000002' WHERE id=?",
+        OPERATION_IDS.get(0));
+    jdbc.update(
+        "UPDATE investory.cash_operations SET operation='DEPOSIT', comment='Transfer out operation on account with id 90000002' WHERE id=?",
+        OPERATION_IDS.get(3));
+    jdbc.execute("REFRESH MATERIALIZED VIEW investory.app_v_normalized_cash_operations");
+    jdbc.execute("REFRESH MATERIALIZED VIEW investory.app_v_account_statistics");
+
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT account_net_deposit FROM investory.app_v_account_statistics_reporting WHERE account_id=?",
+                BigDecimal.class,
+                ACCOUNT_ID))
+        .isEqualByComparingTo("2.85");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT sum(portfolio_flow_amount) FROM investory.app_v_normalized_cash_operation_flows WHERE account_id=?",
+                BigDecimal.class,
+                ACCOUNT_ID))
+        .isEqualByComparingTo("0");
+  }
+
+  @Test
   @DisplayName(
       "preserves Warsaw boundary dates, detail order, grouped sums, and null FX aggregates")
   void preservesDetailedAndGroupedReadContract() {
